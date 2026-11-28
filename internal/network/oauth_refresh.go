@@ -136,7 +136,7 @@ func (gateway *Gateway) dialOAuth(ctx context.Context, host string) (net.Conn, e
 			continue
 		}
 
-		return &networkHTTPSConn{Conn: connection, timeout: networkDialTimeout, gateway: gateway}, nil
+		return &networkHTTPSConn{Conn: connection, readTimeout: networkDialTimeout, writeTimeout: networkDialTimeout, gateway: gateway}, nil
 	}
 
 	return nil, lastErr

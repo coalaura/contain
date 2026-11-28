@@ -38,6 +38,8 @@ type networkHTTPSConn struct {
 	gateway *Gateway
 }
 
+var errNetworkHTTPSResponseTimeout = errors.New("response timed out")
+
 func (connection *networkHTTPSConn) Close() error {
 	connection.gateway.release(connection.Conn)
 
@@ -138,7 +140,10 @@ func (proxy *networkHTTPS) ServeHTTP(writer http.ResponseWriter, request *http.R
 	controller := http.NewResponseController(writer)
 	controller.EnableFullDuplex()
 
-	outgoing := request.Clone(request.Context())
+	ctx, cancel := context.WithCancelCause(request.Context())
+	defer cancel(nil)
+
+	outgoing := request.Clone(ctx)
 	outgoing.RequestURI = ""
 	outgoing.URL.Scheme = "https"
 	outgoing.URL.Host = net.JoinHostPort(proxy.identity, "443")
@@ -206,11 +211,38 @@ func (proxy *networkHTTPS) ServeHTTP(writer http.ResponseWriter, request *http.R
 	// A stream can be quiet between writes; HTTP/2 write deadlines also expire without a pending write.
 	controller.SetWriteDeadline(time.Time{})
 
+	// HTTP/1 read-ahead spans uploads and keep-alive reuse, so bound body reads here instead of raw socket reads.
+	// HTTP/2 uses connection PINGs for liveness, allowing quiet streams on a responsive connection.
+	var bodyTimer *time.Timer
+
+	if response.ProtoMajor == 1 {
+		bodyTimer = time.AfterFunc(networkIdle, func() {
+			cancel(errNetworkHTTPSResponseTimeout)
+		})
+
+		defer bodyTimer.Stop()
+	}
+
 	// Flush each bounded read. A blocked guest write stops upstream reads, preserving backpressure.
 	var data [16 * 1024]byte
 
 	for {
 		count, readErr := response.Body.Read(data[:])
+
+		if bodyTimer != nil {
+			bodyTimer.Stop()
+		}
+
+		// Cancellation can race with an upstream EOF; an aborted request is not a complete response.
+		cause := context.Cause(ctx)
+		if cause != nil {
+			if errors.Is(cause, errNetworkHTTPSResponseTimeout) {
+				event.reason = errNetworkHTTPSResponseTimeout.Error()
+			}
+
+			panic(http.ErrAbortHandler)
+		}
+
 		if count > 0 {
 			controller.SetWriteDeadline(time.Now().Add(networkIdle))
 
@@ -240,6 +272,10 @@ func (proxy *networkHTTPS) ServeHTTP(writer http.ResponseWriter, request *http.R
 			}
 
 			break
+		}
+
+		if bodyTimer != nil {
+			bodyTimer.Reset(networkIdle)
 		}
 	}
 
@@ -317,7 +353,7 @@ func (gateway *Gateway) interceptHTTPS(guest, upstream net.Conn, destination net
 				}
 			}
 
-			return &networkHTTPSConn{Conn: host, timeout: networkIdle, gateway: gateway}, nil
+			return &networkHTTPSConn{Conn: host, writeTimeout: networkIdle, gateway: gateway}, nil
 		},
 		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, ServerName: identity},
 		ForceAttemptHTTP2:      true,

@@ -71,7 +71,8 @@ type Gateway struct {
 // Deadline refreshes bound idle connections without imposing a total streaming lifetime.
 type networkIdleConn struct {
 	net.Conn
-	timeout       time.Duration
+	readTimeout   time.Duration
+	writeTimeout  time.Duration
 	deadlineMutex sync.Mutex
 	readDeadline  time.Time
 	writeDeadline time.Time
@@ -149,8 +150,12 @@ func (connection *networkIdleConn) SetWriteDeadline(deadline time.Time) error {
 }
 
 func (connection *networkIdleConn) Read(data []byte) (int, error) {
+	if connection.readTimeout == 0 {
+		return connection.Conn.Read(data)
+	}
+
 	connection.deadlineMutex.Lock()
-	deadline := networkDeadline(connection.readDeadline, connection.timeout)
+	deadline := networkDeadline(connection.readDeadline, connection.readTimeout)
 	connection.Conn.SetReadDeadline(deadline)
 	connection.deadlineMutex.Unlock()
 
@@ -158,8 +163,12 @@ func (connection *networkIdleConn) Read(data []byte) (int, error) {
 }
 
 func (connection *networkIdleConn) Write(data []byte) (int, error) {
+	if connection.writeTimeout == 0 {
+		return connection.Conn.Write(data)
+	}
+
 	connection.deadlineMutex.Lock()
-	deadline := networkDeadline(connection.writeDeadline, connection.timeout)
+	deadline := networkDeadline(connection.writeDeadline, connection.writeTimeout)
 	connection.Conn.SetWriteDeadline(deadline)
 	connection.deadlineMutex.Unlock()
 
@@ -828,45 +837,11 @@ func networkEndpointDestination(endpoint stack.TransportEndpointID) netip.AddrPo
 	return netip.AddrPortFrom(address.Unmap(), endpoint.LocalPort)
 }
 
-func relayNetwork(guest, host net.Conn, timeout time.Duration) {
-	finished := make(chan struct{})
-
-	guestIdle := &networkIdleConn{Conn: guest, timeout: timeout}
-	hostIdle := &networkIdleConn{Conn: host, timeout: timeout}
-
-	go func() {
-		defer close(finished)
-
-		var data [networkBuffer]byte
-
-		_, err := io.CopyBuffer(hostIdle, guestIdle, data[:])
-		finishNetworkWrite(host, guest, err)
-	}()
-
-	var data [networkBuffer]byte
-
-	_, err := io.CopyBuffer(guestIdle, hostIdle, data[:])
-	finishNetworkWrite(guest, host, err)
-
-	<-finished
-}
-
-func finishNetworkWrite(destination, source net.Conn, err error) {
-	if writer, ok := destination.(networkCloseWriter); ok && err == nil {
-		writer.CloseWrite()
-
-		return
-	}
-
-	destination.Close()
-	source.Close()
-}
-
 func relayNetworkDatagrams(guest, host net.Conn) {
 	finished := make(chan struct{})
 
-	guestIdle := &networkIdleConn{Conn: guest, timeout: 30 * time.Second}
-	hostIdle := &networkIdleConn{Conn: host, timeout: 30 * time.Second}
+	guestIdle := &networkIdleConn{Conn: guest, readTimeout: 30 * time.Second, writeTimeout: 30 * time.Second}
+	hostIdle := &networkIdleConn{Conn: host, readTimeout: 30 * time.Second, writeTimeout: 30 * time.Second}
 
 	go func() {
 		defer close(finished)
