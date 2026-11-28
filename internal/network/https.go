@@ -109,6 +109,7 @@ func (proxy *networkHTTPS) ServeHTTP(writer http.ResponseWriter, request *http.R
 	default:
 		event.status = http.StatusServiceUnavailable
 		event.reason = "request limit"
+
 		http.Error(writer, "gateway request limit", http.StatusServiceUnavailable)
 
 		return
