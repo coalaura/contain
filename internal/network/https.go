@@ -93,9 +93,15 @@ func (proxy *networkHTTPS) ServeHTTP(writer http.ResponseWriter, request *http.R
 	}
 
 	defer func() {
-		if request.Context().Err() != nil {
-			event.action = "CANCEL"
-			event.reason = "request canceled"
+		if event.action == "ERROR" && event.reason == "response interrupted" {
+			switch request.Context().Err() {
+			case context.Canceled:
+				event.action = "CANCEL"
+				event.reason = "request canceled"
+			case context.DeadlineExceeded:
+				event.action = "CANCEL"
+				event.reason = "request deadline exceeded"
+			}
 		}
 
 		proxy.gateway.logger.record(event)
@@ -164,10 +170,9 @@ func (proxy *networkHTTPS) ServeHTTP(writer http.ResponseWriter, request *http.R
 
 	response, err := proxy.transport.RoundTrip(outgoing)
 	if err != nil {
-		event.reason = networkHTTPSError(err)
-
 		if request.Context().Err() == nil {
 			event.status = http.StatusBadGateway
+			event.reason = networkHTTPSError(err)
 
 			http.Error(writer, networkHTTPSError(err), http.StatusBadGateway)
 		}
@@ -187,12 +192,19 @@ func (proxy *networkHTTPS) ServeHTTP(writer http.ResponseWriter, request *http.R
 
 	event.status = response.StatusCode
 
+	controller.SetWriteDeadline(time.Now().Add(networkIdle))
+
 	writer.WriteHeader(response.StatusCode)
 
 	err = controller.Flush()
 	if err != nil {
+		event.reason = networkHTTPSResponseError(err)
+
 		return
 	}
+
+	// A stream can be quiet between writes; HTTP/2 write deadlines also expire without a pending write.
+	controller.SetWriteDeadline(time.Time{})
 
 	// Flush each bounded read. A blocked guest write stops upstream reads, preserving backpressure.
 	var data [16 * 1024]byte
@@ -204,17 +216,25 @@ func (proxy *networkHTTPS) ServeHTTP(writer http.ResponseWriter, request *http.R
 
 			_, err = writer.Write(data[:count])
 			if err != nil {
+				event.reason = networkHTTPSResponseError(err)
+
 				return
 			}
 
 			err = controller.Flush()
 			if err != nil {
+				event.reason = networkHTTPSResponseError(err)
+
 				return
 			}
+
+			controller.SetWriteDeadline(time.Time{})
 		}
 
 		if readErr != nil {
 			if !errors.Is(readErr, io.EOF) {
+				event.reason = networkHTTPSResponseError(readErr)
+
 				// Do not present a truncated upstream body as a successful complete response.
 				panic(http.ErrAbortHandler)
 			}
@@ -222,6 +242,9 @@ func (proxy *networkHTTPS) ServeHTTP(writer http.ResponseWriter, request *http.R
 			break
 		}
 	}
+
+	// Bound the final chunk and trailers written by the server after this handler returns.
+	controller.SetWriteDeadline(time.Now().Add(networkIdle))
 
 	for name, values := range response.Trailer {
 		writer.Header()[http.TrailerPrefix+name] = values
@@ -251,10 +274,10 @@ func (gateway *Gateway) interceptHTTPS(guest, upstream net.Conn, destination net
 		},
 	}
 
-	idle := &networkIdleConn{Conn: guest, timeout: networkDialTimeout}
-	idle.SetDeadline(time.Now().Add(networkDialTimeout))
+	guest.SetDeadline(time.Now().Add(networkDialTimeout))
 
-	connection := tls.Server(idle, configuration)
+	// Let HTTP manage read deadlines: its disconnect probe must survive a one-way response stream.
+	connection := tls.Server(guest, configuration)
 
 	err := connection.HandshakeContext(gateway.ctx)
 	if err != nil {
@@ -268,8 +291,6 @@ func (gateway *Gateway) interceptHTTPS(guest, upstream net.Conn, destination net
 	gateway.logger.record(networkEvent{protocol: "TLS", action: "ACCEPT", target: identity, destination: destination})
 
 	connection.SetDeadline(time.Time{})
-
-	idle.timeout = networkIdle
 
 	var upstreamOnce sync.Once
 
@@ -369,6 +390,19 @@ func (gateway *Gateway) interceptHTTPS(guest, upstream net.Conn, destination net
 	proxy.mutex.Unlock()
 
 	proxy.handlers.Wait()
+}
+
+func networkHTTPSResponseError(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "response interrupted"
+	}
+
+	networkError, hasNetworkError := errors.AsType[net.Error](err)
+	if hasNetworkError && networkError.Timeout() {
+		return "response timed out"
+	}
+
+	return "response interrupted"
 }
 
 func networkHTTPSError(err error) string {
