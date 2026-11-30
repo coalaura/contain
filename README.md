@@ -168,11 +168,13 @@ Excess traffic is rejected or dropped rather than queued unboundedly.
 
 ### Host OpenCode credentials
 
-Set `machine.network.credentials: opencode` with `mode: isolated` or `mode: open` to use host API keys (OpenAI, OpenRouter, Anthropic, Groq, Mistral, DeepSeek) or host OAuth logins (OpenAI/ChatGPT, Anthropic) without exposing real secrets to the VM.
+Set `machine.network.credentials: opencode` with `mode: isolated` or `mode: open` to use host API keys or host OAuth logins (OpenAI/ChatGPT, Anthropic) without exposing real secrets to the VM. OpenAI, OpenRouter, Anthropic, Groq, Mistral and DeepSeek have built-in API key handlers. Other API key providers require `provider.<id>.options.baseURL` in host `opencode.json` or `opencode.jsonc` and use `Authorization: Bearer <key>`.
 
-`contain` reads host `OPENCODE_AUTH_CONTENT` first (matching OpenCode 1.19.6 auth CLI precedence), then `$XDG_DATA_HOME/opencode/auth.json` or `~/.local/share/opencode/auth.json`. It supports `type: oauth` (`access`, `refresh`, `expires` in Unix milliseconds, optional OpenAI `accountId`) and does not import SQLite integration credentials. Malformed entries, OAuth for other providers, `wellknown` entries and unrecognized providers fail startup.
+`contain` reads host `OPENCODE_AUTH_CONTENT` first (matching OpenCode 1.19.6 auth CLI precedence), then `$XDG_DATA_HOME/opencode/auth.json` or `~/.local/share/opencode/auth.json`. It supports `type: oauth` (`access`, `refresh`, `expires` in Unix milliseconds, optional OpenAI `accountId`) and does not import SQLite integration credentials. Malformed entries, OAuth for other providers, `wellknown` entries and providers without a built-in handler or configured base URL fail startup.
 
-The guest receives non-secret placeholder entries (with distant OAuth expiry) and, for OAuth, `OPENCODE_CONFIG_CONTENT` with placeholder SDK keys and OpenAI's Codex base URL; normal on-disk config still applies. Real keys, tokens, account IDs and the CA private key never enter the guest or gateway logs. Auth is replaced only for exact approved TLS identities and API paths over independently verified upstream TLS; IP policy still applies and redirects are never followed with injected auth.
+For additional providers, base URLs are read from `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`), then the current working directory, with `opencode.jsonc` overriding `opencode.json` in each location. `OPENCODE_CONFIG`, when set, is read last. Comments and trailing commas are supported. Base URLs must use HTTPS, a domain name and port 443 (explicit or implicit), with no user info, query or fragment. For example: `{"provider":{"custom":{"options":{"baseURL":"https://api.example.com/v1"}}}}`. The credential store entry must use the same provider ID.
+
+The guest receives non-secret placeholder entries (with distant OAuth expiry) and, for OAuth or additional providers, `OPENCODE_CONFIG_CONTENT` with placeholder SDK keys and the appropriate base URLs; normal on-disk config still applies. Real keys, tokens, account IDs and the CA private key never enter the guest or gateway logs. Auth is replaced only for exact approved TLS identities and API paths over independently verified upstream TLS; IP policy still applies and redirects are never followed with injected auth.
 
 #### Allowed endpoints
 
@@ -184,10 +186,11 @@ The guest receives non-secret placeholder entries (with distant OAuth expiry) an
 | Groq | API key | `POST /openai/v1/chat/completions`; `GET /openai/v1/models` | |
 | Mistral | API key | `POST /v1/chat/completions`, `/v1/fim/completions`; `GET /v1/models` | |
 | DeepSeek | API key | `POST /chat/completions`, `/v1/chat/completions`; `GET /models`, `/v1/models` | |
+| Configured additional provider | API key | The configured base path and all paths beneath it | Bearer auth; exact configured host; ambiguous matches are rejected |
 | OpenAI (`chatgpt.com`) | OAuth | `POST /backend-api/codex/responses`, `/backend-api/codex/responses/compact` | Adds host-managed `ChatGPT-Account-Id` when available; not an `api.openai.com` key (use a Responses/Codex-compatible model) |
 | Anthropic (`api.anthropic.com`) | OAuth | `POST /v1/messages`, `/v1/messages/count_tokens` | Replaces `X-Api-Key` with bearer auth and adds `anthropic-beta: oauth-2025-04-20` |
 
-Other operations on a provider with a loaded host key receive HTTP 403 (including file access, stored-response retrieval, batch jobs and account management) and encoded path aliases are rejected. All guest processes can use the permitted operations, so inference still consumes the host account's quota. For Anthropic OAuth, provider scopes, subscription eligibility and client restrictions still apply; `contain` does not impersonate Claude Code, rewrite prompts/tool names or translate incompatible protocols.
+Other operations on built-in providers with a loaded host key receive HTTP 403 (including file access, stored-response retrieval, batch jobs and account management). Additional providers authorize all operations within their configured base path; paths outside it and ambiguous credential matches receive HTTP 403. Encoded path aliases are rejected. All guest processes can use the permitted operations, so inference still consumes the host account's quota. For Anthropic OAuth, provider scopes, subscription eligibility and client restrictions still apply; `contain` does not impersonate Claude Code, rewrite prompts/tool names or translate incompatible protocols.
 
 #### OAuth refresh & isolation
 

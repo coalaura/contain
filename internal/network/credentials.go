@@ -14,43 +14,46 @@ import (
 )
 
 type networkProvider struct {
-	name string
-	host string
-	header string
-	bearer bool
+	name     string
+	host     string
+	header   string
+	bearer   bool
+	basePath string
+	generic  bool
 }
 
 type networkAuth struct {
-	Type string `json:"type"`
-	Key string `json:"key,omitempty"`
-	Access string `json:"access,omitempty"`
-	Refresh string `json:"refresh,omitempty"`
-	Expires int64 `json:"expires,omitempty"`
+	Type      string `json:"type"`
+	Key       string `json:"key,omitempty"`
+	Access    string `json:"access,omitempty"`
+	Refresh   string `json:"refresh,omitempty"`
+	Expires   int64  `json:"expires,omitempty"`
 	AccountID string `json:"accountId,omitempty"`
 }
 
 type Credentials struct {
-	keys map[string]string
-	placeholder string
-	oauth map[string]*oauthCredential
-	store *oauthStore
+	keys          map[string]string
+	providers     []networkProvider
+	placeholder   string
+	oauth         map[string]*oauthCredential
+	store         *oauthStore
 	configuration string
 }
 
-type oauthGuestConfiguration struct {
-	Provider map[string]oauthGuestProvider `json:"provider"`
+type credentialGuestConfiguration struct {
+	Provider map[string]credentialGuestProvider `json:"provider"`
 }
 
-type oauthGuestProvider struct {
-	Options oauthGuestOptions `json:"options"`
+type credentialGuestProvider struct {
+	Options credentialGuestOptions `json:"options"`
 }
 
-type oauthGuestOptions struct {
-	APIKey string `json:"apiKey"`
+type credentialGuestOptions struct {
+	APIKey  string `json:"apiKey"`
 	BaseURL string `json:"baseURL,omitempty"`
 }
 
-var errCredentialEndpoint = errors.New("host API credentials only authorize supported inference and model-list endpoints")
+var errCredentialEndpoint = errors.New("host API credentials only authorize approved provider endpoints")
 
 var networkProviders = []networkProvider{
 	{name: "openai", host: "api.openai.com", header: "Authorization", bearer: true},
@@ -74,8 +77,8 @@ func (credentials *Credentials) intercepts(hostname []byte) bool {
 		return false
 	}
 
-	for index := range networkProviders {
-		provider := &networkProviders[index]
+	for index := range credentials.providers {
+		provider := &credentials.providers[index]
 		configured := credentials.keys[provider.name] != "" || credentials.oauth[provider.name] != nil
 
 		if configured && bytes.EqualFold(hostname, []byte(provider.host)) {
@@ -125,35 +128,56 @@ func (credentials *Credentials) inject(request *http.Request, identity string, g
 		return nil
 	}
 
-	for index := range networkProviders {
-		provider := &networkProviders[index]
+	var (
+		selected    *networkProvider
+		matchedHost bool
+	)
+
+	for index := range credentials.providers {
+		provider := &credentials.providers[index]
 		key := credentials.keys[provider.name]
 
 		if key == "" || identity != provider.host {
 			continue
 		}
 
-		if !apiCredentialDestination(provider.name, request) {
+		matchedHost = true
+
+		if !provider.permits(request) {
+			continue
+		}
+
+		// Ambiguous destinations must never pick a credential by map iteration order.
+		if selected != nil {
 			return errCredentialEndpoint
 		}
 
-		if provider.bearer {
-			key = "Bearer " + key
-		}
+		selected = provider
+	}
 
-		request.Header.Set(provider.header, key)
+	if selected == nil {
+		if matchedHost {
+			return errCredentialEndpoint
+		}
 
 		return nil
 	}
+
+	key := credentials.keys[selected.name]
+
+	if selected.bearer {
+		key = "Bearer " + key
+	}
+
+	request.Header.Set(selected.header, key)
 
 	return nil
 }
 
 func LoadCredentials(adapter, dataDirectory string) (*Credentials, error) {
 	credentials := &Credentials{
-		keys: make(map[string]string),
 		placeholder: "{}",
-		oauth: make(map[string]*oauthCredential, 2),
+		oauth:       make(map[string]*oauthCredential, 2),
 	}
 
 	if adapter == "" || adapter == "none" {
@@ -191,21 +215,22 @@ func LoadCredentials(adapter, dataDirectory string) (*Credentials, error) {
 		return nil, errors.New("invalid host OpenCode credential JSON")
 	}
 
-	placeholders := make(map[string]networkAuth, len(networkProviders))
+	placeholders := make(map[string]networkAuth, len(stored))
+	configuration := credentialGuestConfiguration{Provider: make(map[string]credentialGuestProvider, len(stored))}
+	credentials.keys = make(map[string]string, len(stored))
+	credentials.providers = make([]networkProvider, 0, len(stored))
+
+	var baseURLs map[string]string
 
 	for name, auth := range stored {
-		supported := false
+		var provider networkProvider
 
 		for index := range networkProviders {
 			if networkProviders[index].name == name {
-				supported = true
+				provider = networkProviders[index]
 
 				break
 			}
-		}
-
-		if !supported {
-			return nil, fmt.Errorf("OpenCode provider %q: unsupported provider", name)
 		}
 
 		if auth.Type == "oauth" {
@@ -218,6 +243,7 @@ func LoadCredentials(adapter, dataDirectory string) (*Credentials, error) {
 			}
 
 			credentials.oauth[name] = &oauthCredential{auth: auth, gate: make(chan struct{}, 1)}
+			credentials.providers = append(credentials.providers, provider)
 			placeholders[name] = networkAuth{Type: "oauth", Access: "contain-host-managed", Refresh: "contain-host-managed", Expires: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli()}
 
 			continue
@@ -231,6 +257,24 @@ func LoadCredentials(adapter, dataDirectory string) (*Credentials, error) {
 			return nil, fmt.Errorf("OpenCode provider %q: invalid API key", name)
 		}
 
+		if provider.name == "" {
+			if baseURLs == nil {
+				baseURLs, err = loadOpenCodeBaseURLs()
+				if err != nil {
+					return nil, err
+				}
+			}
+
+			provider, err = genericNetworkProvider(name, baseURLs[name])
+			if err != nil {
+				return nil, err
+			}
+
+			options := credentialGuestOptions{APIKey: "contain-host-managed", BaseURL: baseURLs[name]}
+			configuration.Provider[name] = credentialGuestProvider{Options: options}
+		}
+
+		credentials.providers = append(credentials.providers, provider)
 		credentials.keys[name] = auth.Key
 		placeholders[name] = networkAuth{Type: "api", Key: "contain-host-managed"}
 	}
@@ -254,18 +298,18 @@ func LoadCredentials(adapter, dataDirectory string) (*Credentials, error) {
 
 		// Keep the OAuth client path active, but never give its refresh code a real token.
 		// The base URL also covers clients without a built-in Codex endpoint override.
-		configuration := oauthGuestConfiguration{Provider: make(map[string]oauthGuestProvider, len(credentials.oauth))}
-
 		for name := range credentials.oauth {
-			options := oauthGuestOptions{APIKey: "contain-host-managed"}
+			options := credentialGuestOptions{APIKey: "contain-host-managed"}
 
 			if name == "openai" {
 				options.BaseURL = "https://chatgpt.com/backend-api/codex"
 			}
 
-			configuration.Provider[name] = oauthGuestProvider{Options: options}
+			configuration.Provider[name] = credentialGuestProvider{Options: options}
 		}
+	}
 
+	if len(configuration.Provider) > 0 {
 		encoded, err = json.Marshal(configuration)
 		if err != nil {
 			return nil, err
