@@ -64,6 +64,18 @@ func create(ctx context.Context, command *cli.Command) error {
 		return err
 	}
 
+	lock, err := lockImage(directory)
+	if err != nil {
+		return err
+	}
+
+	defer lock.Close()
+
+	err = requireNewImage(directory)
+	if err != nil {
+		return err
+	}
+
 	staging, err := os.MkdirTemp(filepath.Dir(directory), ".image-*")
 	if err != nil {
 		return err

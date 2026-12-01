@@ -110,6 +110,13 @@ func removeImage(ctx context.Context, command *cli.Command) error {
 
 	defer root.Close()
 
+	lock, err := lockImage(filepath.Join(directory, name))
+	if err != nil {
+		return err
+	}
+
+	defer lock.Close()
+
 	info, err := root.Lstat(name)
 	if err != nil {
 		return fmt.Errorf("image %q: %w", name, err)

@@ -207,15 +207,16 @@ Do not mount or snapshot host credentials into the guest: known OpenCode credent
 ```sh
 contain [run] [options]
 contain create [--image NAME] [--size 8G] [--tools]
+contain repair [--image NAME] [--yes]
 contain list
 contain remove NAME
 ```
 
-`run` is the default subcommand: `contain --shell` is equivalent to `contain run --shell`. The session flags below belong to `run`; `create` has its own flags. Use `contain run --help` or `contain create --help` for command-specific help and `contain --version` for version information.
+`run` is the default subcommand: `contain --shell` is equivalent to `contain run --shell`. The session flags below belong to `run`; `create` and `repair` have their own flags. Use `contain run --help`, `contain create --help` or `contain repair --help` for command-specific help and `contain --version` for version information.
 
 | Flag | Description |
 | --- | --- |
-| `--image NAME`, `-i NAME` | Select an image from `~/.local/contain/images/` (default: `alpine`). Also available on `create`. |
+| `--image NAME`, `-i NAME` | Select an image from `~/.local/contain/images/` (default: `alpine`). Also available on `create` and `repair`. |
 | `--shell` | Start an interactive shell instead of the configured command. |
 | `--plain` | Start an interactive shell at `/`, skipping all workspace, configured and CLI mounts, snapshots and startup commands. Takes precedence over `--shell`, `--run` and `--mount`; can be combined with `--temporary` and `--dry-run`. |
 | `--run COMMAND` | Run a single-line shell command instead of the configured command. Cannot be combined with `--shell`. |
@@ -286,6 +287,18 @@ The completed `disk.raw`, `vmlinuz-virt`, `initramfs-virt` and private `network/
 
 `contain list` shows images alphabetically with `SIZE` (logical storage), `ALLOCATED` (host storage used), Alpine and kernel versions, and status. Storage totals include all regular image files in binary units; allocated storage reflects host space used by sparse files, while logical storage includes the full provisioned disk size. Versions are read directly from the disk and kernel files, with `unknown` shown when unavailable. Status is `ready` when `disk.raw`, `vmlinuz-virt` and `initramfs-virt` are present as nonempty regular files, otherwise `incomplete`; this is not a bootability check. `contain remove NAME` permanently deletes the entire image directory, including its disk, boot files and private CA, only after you type the exact full name at the confirmation prompt. Listing and removal do not require OpenVMM or a configuration file.
 
+### Disk repair
+
+Stop sessions using the image, then run `contain repair` (or `contain repair --image dev`). This boots an independent Alpine recovery VM, installs `e2fsprogs` into RAM and runs `e2fsck -f -p` against the unmounted `disk.raw`. It applies repairs considered safe by e2fsck and fails if errors remain. Review the repair log before retrying with `contain repair --yes` to answer yes to all repairs, including ones that can discard damaged data. A backup of `disk.raw` preserves the option of recovering that data separately.
+
+Repair requires an amd64 host, OpenVMM and internet access on both host and guest. Like creation, it uses unrestricted Consomme networking rather than the configured session gateway. It does not need working image boot files or load the VM configuration. Recovery files are temporary; logs remain in `~/.local/contain/logs/contain-repair-<session>.log`.
+
+Creation, sessions (including `--temporary`), repair and removal take an exclusive per-image OS lock and fail if another operation holds it. Persistent files in `images/.locks/` are lock handles, not indicators that an image is busy; do not delete them. Older contain binaries and manually launched VMs do not participate in this locking.
+
+Filesystem repair cannot fix application databases or free space occupied by valid files. If the disk is still full, use `contain --plain` after repair to remove unneeded guest files. `--readonly` only makes the workspace mount read-only; it does not make the guest disk read-only or repair it.
+
+### Manual image creation
+
 The `alpine/` directory also includes helper scripts for building an image on a Linux host:
 
 ```sh
@@ -310,4 +323,4 @@ Session logs are written to `~/.local/contain/logs/contain-<session>.log` and ne
 
 Headers, URL paths/queries, credentials and payloads are never logged and peer-controlled names are bounded and escaped. Logging is capped at 100 events per second, writing a suppressed-event count on the next event after the window ends or at shutdown.
 
-Each session keeps a current `.log` and previous `.1.log` for both session and network logs (at most four files total). When a current file reaches `logs.max_size_mib` (default 10 MiB, range 1-1024), `.1.log` is deleted, `.log` becomes `.1.log` and a new `.log` is opened. Installer logs use the same rotation with a fixed 10 MiB limit because `contain create` does not load the VM configuration. Completed sessions' logs remain on disk and rotation limits apply separately per session.
+Each session keeps a current `.log` and previous `.1.log` for both session and network logs (at most four files total). When a current file reaches `logs.max_size_mib` (default 10 MiB, range 1-1024), `.1.log` is deleted, `.log` becomes `.1.log` and a new `.log` is opened. Installer and repair logs use the same rotation with a fixed 10 MiB limit because `contain create` and `contain repair` do not load the VM configuration. Completed sessions' logs remain on disk and rotation limits apply separately per session.

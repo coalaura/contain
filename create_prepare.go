@@ -22,8 +22,6 @@ func prepareAlpine(ctx context.Context, directory string, size int64, machine *M
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
-	client := &http.Client{Timeout: 5 * time.Minute}
-
 	var (
 		workers  sync.WaitGroup
 		baseURL  string
@@ -31,7 +29,6 @@ func prepareAlpine(ctx context.Context, directory string, size int64, machine *M
 	)
 
 	log.Stepf("Creating ext4 disk (%d bytes) and private network CA...\n", size)
-	log.Stepln("Resolving latest stable Alpine release...")
 
 	// Fixed fan-out: disk and CA work alongside at most three ISO range downloads.
 	workers.Go(func() {
@@ -53,33 +50,9 @@ func prepareAlpine(ctx context.Context, directory string, size int64, machine *M
 	})
 
 	workers.Go(func() {
-		release, err := imagecreate.ResolveAlpine(ctx, client)
-		if err != nil {
-			cancel(err)
+		var err error
 
-			return
-		}
-
-		baseURL = imagecreate.AlpineMirror + "/" + release.Branch
-		archive := filepath.Join(directory, "netboot.iso")
-
-		log.Stepf("Downloading Alpine %s installer kernel, initramfs and modloop...\n", release.Version)
-
-		err = imagecreate.DownloadAlpine(ctx, client, &release, archive)
-		if err != nil {
-			cancel(err)
-
-			return
-		}
-
-		err = imagecreate.ExtractNetboot(archive, machine.kernel, machine.initrd, modloop)
-		if err != nil {
-			cancel(err)
-
-			return
-		}
-
-		err = os.Remove(archive)
+		baseURL, err = downloadAlpine(ctx, machine, modloop)
 		if err != nil {
 			cancel(err)
 		}
@@ -94,4 +67,36 @@ func prepareAlpine(ctx context.Context, directory string, size int64, machine *M
 	}
 
 	return baseURL, publicCA, nil
+}
+
+func downloadAlpine(ctx context.Context, machine *MachineConfig, modloop string) (string, error) {
+	client := &http.Client{Timeout: 5 * time.Minute}
+
+	log.Stepln("Resolving latest stable Alpine release...")
+
+	release, err := imagecreate.ResolveAlpine(ctx, client)
+	if err != nil {
+		return "", err
+	}
+
+	archive := filepath.Join(filepath.Dir(machine.kernel), "netboot.iso")
+
+	log.Stepf("Downloading Alpine %s boot environment...\n", release.Version)
+
+	err = imagecreate.DownloadAlpine(ctx, client, &release, archive)
+	if err != nil {
+		return "", err
+	}
+
+	err = imagecreate.ExtractNetboot(archive, machine.kernel, machine.initrd, modloop)
+	if err != nil {
+		return "", err
+	}
+
+	err = os.Remove(archive)
+	if err != nil {
+		return "", err
+	}
+
+	return imagecreate.AlpineMirror + "/" + release.Branch, nil
 }

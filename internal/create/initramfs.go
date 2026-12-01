@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-type installerFile struct {
+type initramfsEntry struct {
 	name string
 	mode uint32
 	body string
@@ -27,6 +27,10 @@ func AppendInstaller(path, repository, marker, kernel string, tools bool, public
 		return err
 	}
 
+	return appendInitramfs(path, files)
+}
+
+func appendInitramfs(path string, files []initramfsEntry) error {
 	output, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		return err
@@ -58,7 +62,7 @@ func AppendInstaller(path, repository, marker, kernel string, tools bool, public
 	return output.Close()
 }
 
-func installerFiles(repository, marker, kernel string, tools bool, publicCA []byte) ([]installerFile, error) {
+func installerFiles(repository, marker, kernel string, tools bool, publicCA []byte) ([]initramfsEntry, error) {
 	err := ValidateKernel(kernel)
 	if err != nil {
 		return nil, err
@@ -79,15 +83,15 @@ func installerFiles(repository, marker, kernel string, tools bool, publicCA []by
 	script = strings.ReplaceAll(script, "@KERNEL@", kernel)
 	script = strings.ReplaceAll(script, "@KERNEL_PACKAGE@", packageName)
 
-	files := make([]installerFile, 0, 4)
-	files = append(files, installerFile{name: "contain.crt", mode: 0100644, body: string(publicCA)})
-	files = append(files, installerFile{name: "contain-install.sh", mode: 0100755, body: script})
-	files = append(files, installerFile{name: "etc/apk/repositories", mode: 0100644, body: repositories})
+	files := make([]initramfsEntry, 0, 4)
+	files = append(files, initramfsEntry{name: "contain.crt", mode: 0100644, body: string(publicCA)})
+	files = append(files, initramfsEntry{name: "contain-install.sh", mode: 0100755, body: script})
+	files = append(files, initramfsEntry{name: "etc/apk/repositories", mode: 0100644, body: repositories})
 
 	if tools {
 		body := strings.ReplaceAll(toolsScript, "\r\n", "\n")
 
-		files = append(files, installerFile{name: "contain-tools.sh", mode: 0100755, body: body})
+		files = append(files, initramfsEntry{name: "contain-tools.sh", mode: 0100755, body: body})
 	}
 
 	return files, nil

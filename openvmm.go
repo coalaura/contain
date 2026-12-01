@@ -24,6 +24,13 @@ const (
 )
 
 func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) error {
+	lock, err := lockImage(config.Machine.directory)
+	if err != nil {
+		return err
+	}
+
+	defer lock.Close()
+
 	sessionID := sessionlog.NewID()
 
 	log.Stepln("Starting VM...")

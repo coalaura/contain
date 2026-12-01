@@ -43,7 +43,7 @@ func main() {
 	cmd := &cli.Command{
 		Name:            "contain",
 		Usage:           "Run tools and agents in an isolated Linux workspace",
-		UsageText:       "contain [run] [options]\ncontain create [--image NAME] [--size 8G] [--kernel virt|lts|stable] [--tools]\ncontain list\ncontain remove NAME",
+		UsageText:       "contain [run] [options]\ncontain create [--image NAME] [--size 8G] [--kernel virt|lts|stable] [--tools]\ncontain repair [--image NAME] [--yes]\ncontain list\ncontain remove NAME",
 		Version:         version,
 		HideHelpCommand: true,
 		DefaultCommand:  "run",
@@ -117,6 +117,20 @@ func main() {
 					},
 				},
 				Action: create,
+			},
+			{
+				Name:      "repair",
+				Usage:     "Repair an offline ext4 guest disk in a temporary recovery VM",
+				UsageText: "contain repair [--image NAME] [--yes]",
+				Flags: []cli.Flag{
+					imageFlag(),
+					&cli.BoolFlag{
+						Name:    "yes",
+						Aliases: []string{"y"},
+						Usage:   "Answer yes to all filesystem repairs, including potentially destructive ones (default: safe repairs only)",
+					},
+				},
+				Action: repair,
 			},
 			{
 				Name:      "list",
