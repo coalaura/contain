@@ -27,6 +27,7 @@ type Resize struct {
 	control      Connection
 	cancel       context.CancelFunc
 	events       chan struct{}
+	shutdown     chan chan error
 	stopWatching func()
 	done         chan struct{}
 	err          error
@@ -38,6 +39,25 @@ func (resize *Resize) Close() error {
 	<-resize.done
 
 	return resize.err
+}
+
+func (resize *Resize) Shutdown(ctx context.Context) error {
+	result := make(chan error, 1)
+
+	select {
+	case resize.shutdown <- result:
+	case <-resize.done:
+		return errors.New("guest control channel is closed")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (resize *Resize) notify() {
@@ -60,6 +80,13 @@ func (resize *Resize) monitor(ctx context.Context, descriptor int, size terminal
 		select {
 		case <-ctx.Done():
 			return
+		case result := <-resize.shutdown:
+			var frame [4]byte
+
+			resize.err = nil
+			result <- exchangeTerminalResize(ctx, resize.control, frame[:])
+
+			return
 		case <-resize.events:
 		}
 
@@ -74,7 +101,7 @@ func (resize *Resize) monitor(ctx context.Context, descriptor int, size terminal
 				resize.err = err
 			}
 
-			return
+			continue
 		}
 
 		size = current
@@ -93,10 +120,11 @@ func StartResize(ctx context.Context, control Connection, descriptor int) (*Resi
 	resizeCtx, cancel := context.WithCancel(ctx)
 
 	resize := &Resize{
-		control: control,
-		cancel:  cancel,
-		events:  make(chan struct{}, 1),
-		done:    make(chan struct{}),
+		control:  control,
+		cancel:   cancel,
+		events:   make(chan struct{}, 1),
+		shutdown: make(chan chan error),
+		done:     make(chan struct{}),
 	}
 
 	// Subscribe before taking the initial snapshot so a startup resize is not lost.

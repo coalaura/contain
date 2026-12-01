@@ -115,6 +115,12 @@ func startGuestService(arguments ...string) error {
 }
 
 func serveResize(controlPath, terminalPath string, ready *os.File) error {
+	// The control helper must survive memory pressure in the interactive workload.
+	err := os.WriteFile("/proc/self/oom_score_adj", []byte("-1000"), 0)
+	if err != nil {
+		return fmt.Errorf("protect guest control helper from OOM: %w", err)
+	}
+
 	control, err := os.OpenFile(controlPath, os.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return fmt.Errorf("open resize channel: %w", err)
@@ -162,13 +168,19 @@ func serveResize(controlPath, terminalPath string, ready *os.File) error {
 		}
 
 		// Each frame is uint16 columns, uint16 rows, both little-endian.
+		// Zero dimensions request shutdown through PID 1, independently of hvc0.
 		size := unix.Winsize{
 			Col: binary.LittleEndian.Uint16(frame[0:2]),
 			Row: binary.LittleEndian.Uint16(frame[2:4]),
 		}
 		reply[0] = 1
 
-		if size.Col != 0 && size.Row != 0 {
+		if size.Col == 0 && size.Row == 0 {
+			err = requestGuestShutdown()
+			if err == nil {
+				reply[0] = 0
+			}
+		} else if size.Col != 0 && size.Row != 0 {
 			err = unix.IoctlSetWinsize(int(terminal.Fd()), unix.TIOCSWINSZ, &size)
 			if err == nil {
 				reply[0] = 0
@@ -180,6 +192,24 @@ func serveResize(controlPath, terminalPath string, ready *os.File) error {
 			return err
 		}
 	}
+}
+
+func requestGuestShutdown() error {
+	// The marker only enables Alpine's accelerated clean shutdown. Failure to
+	// create it must not prevent PID 1 from running its normal shutdown sequence.
+	os.WriteFile("/run/contain-poweroff", nil, 0600)
+
+	init, err := os.Readlink("/proc/1/exe")
+	if err != nil {
+		return err
+	}
+
+	if init == "/bin/busybox" || init == "/usr/bin/busybox" {
+		// BusyBox poweroff sends SIGUSR2 to init. Avoid forking under memory pressure.
+		return unix.Kill(1, unix.SIGUSR2)
+	}
+
+	return exec.Command("poweroff").Run()
 }
 
 func configureSerial(descriptor int) error {

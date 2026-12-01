@@ -38,6 +38,18 @@ func (buffer *consoleInputBuffer) key(output io.Writer, event *consoleInputRecor
 	}
 
 	control := modifiers&(windows.LEFT_CTRL_PRESSED|windows.RIGHT_CTRL_PRESSED) != 0
+	alt := modifiers&(windows.LEFT_ALT_PRESSED|windows.RIGHT_ALT_PRESSED) != 0
+
+	// Native console records may retain modifiers instead of providing a VT sequence.
+	if down && control && alt && key == 'X' {
+		err := buffer.appendRune(output, 0x1b)
+		if err != nil {
+			return err
+		}
+
+		return buffer.appendRune(output, 0x18)
+	}
+
 	null := control && (key == ' ' || key == '2' || key == 0xc0)
 
 	if character == 0 && !null {

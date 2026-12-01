@@ -16,6 +16,8 @@ import (
 	"github.com/coalaura/contain/internal/sessionlog"
 	"github.com/coalaura/contain/internal/snapshot"
 	"github.com/coalaura/contain/internal/terminal"
+
+	"golang.org/x/term"
 )
 
 const (
@@ -222,13 +224,14 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, mounts []m
 	// During startup, let the helper report setup errors before terminating the VM.
 	// The gateway independently closes all host connections on transport failure.
 	watchNetwork := make(chan struct{})
+	shutdownRequested := make(chan struct{})
 
 	var networkErr error
 
 	go func() {
 		defer close(watchNetwork)
 
-		networkErr = waitNetworkShutdown(processCtx, gateway.Done(), exited)
+		networkErr = waitNetworkShutdown(processCtx, gateway.Done(), exited, shutdownRequested)
 		if networkErr != nil {
 			stopConsole()
 			stopProcess()
@@ -265,6 +268,24 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, mounts []m
 		defer resize.Close()
 	}
 
+	shutdownDone := make(chan struct{})
+
+	var shutdownErr error
+
+	go func() {
+		defer close(shutdownDone)
+
+		shutdownErr = waitHostShutdown(processCtx, shutdownRequested, exited, resize, os.Stderr, hostShutdownGrace)
+		if shutdownErr != nil {
+			stopProcess()
+		}
+	}()
+
+	defer func() {
+		stopProcess()
+		<-shutdownDone
+	}()
+
 	// A fast command may power off before its readiness marker is read. Keep
 	// draining buffered console output even after the OpenVMM process exits.
 	err = con.startCommand(ctx, command)
@@ -276,16 +297,16 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, mounts []m
 
 	log.Successf("Guest ready in %s.\n", took)
 
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		log.Subln("Press Ctrl+Alt+X to request shutdown from the host.")
+	}
+
 	status := newGuestStatusWriter(os.Stdout, con.exitMarker)
 
-	relayErr := relayTerminal(ctx, con, exited, resize, status)
+	relayErr := relayTerminal(ctx, con, exited, resize, shutdownRequested, status)
 	relayErr = errors.Join(relayErr, status.Flush())
 
 	con.Close()
-
-	if resize != nil {
-		relayErr = errors.Join(relayErr, resize.Close())
-	}
 
 	// A console can disconnect without OpenVMM exiting. Give poweroff time to
 	// finish, then let deferred cancellation terminate and reap the process.
@@ -294,17 +315,38 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, mounts []m
 
 	select {
 	case <-exited:
-		<-watchNetwork
-
-		return guestSessionResult(status.status, relayErr, networkErr, processErr)
+	case <-shutdownRequested:
+		// The host shutdown controller owns the deadline even if hvc0 closes early.
+		<-shutdownDone
+		<-exited
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
 		return errors.Join(relayErr, errors.New("guest console disconnected without VM shutdown"))
 	}
+
+	<-watchNetwork
+	<-shutdownDone
+
+	if resize != nil {
+		relayErr = errors.Join(relayErr, resize.Close())
+	}
+
+	select {
+	case <-shutdownRequested:
+		// An explicit poweroff can terminate the command before its EXIT trap runs.
+		// Preserve the shutdown failure rather than reporting its forced cancellation.
+		if ctx.Err() == nil && errors.Is(networkErr, context.Canceled) {
+			networkErr = nil
+		}
+
+		return errors.Join(relayErr, shutdownErr, networkErr, processErr)
+	default:
+		return guestSessionResult(status.status, relayErr, shutdownErr, networkErr, processErr)
+	}
 }
 
-func waitNetworkShutdown(ctx context.Context, disconnected, exited <-chan struct{}) error {
+func waitNetworkShutdown(ctx context.Context, disconnected, exited, shutdown <-chan struct{}) error {
 	select {
 	case <-exited:
 		return nil
@@ -323,6 +365,13 @@ func waitNetworkShutdown(ctx context.Context, disconnected, exited <-chan struct
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-shutdown:
+		select {
+		case <-exited:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	case <-timer.C:
 		return errors.New("guest network disconnected without VM shutdown")
 	}

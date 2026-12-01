@@ -14,10 +14,11 @@ import (
 	"golang.org/x/term"
 )
 
-func relayTerminal(ctx context.Context, con *console, exited <-chan struct{}, resize *terminal.Resize, output io.Writer) error {
+func relayTerminal(ctx context.Context, con *console, exited <-chan struct{}, resize *terminal.Resize, shutdown chan struct{}, output io.Writer) error {
 	fd := int(os.Stdin.Fd())
+	interactive := term.IsTerminal(fd)
 
-	if term.IsTerminal(fd) {
+	if interactive {
 		state, err := term.MakeRaw(fd)
 		if err != nil {
 			return err
@@ -28,9 +29,27 @@ func relayTerminal(ctx context.Context, con *console, exited <-chan struct{}, re
 
 	inputCtx, stopInput := context.WithCancel(ctx)
 	inputDone := make(chan error, 1)
+	forwardDone := make(chan error, 1)
+	inputWriter := con.Writer()
+
+	if interactive {
+		input := terminal.NewInput(shutdown)
+		inputWriter = input
+
+		go func() {
+			err := input.Forward(inputCtx, con.Writer())
+			forwardDone <- err
+
+			if err != nil && inputCtx.Err() == nil {
+				con.Close()
+			}
+		}()
+	} else {
+		forwardDone <- nil
+	}
 
 	go func() {
-		err := terminal.RelayInput(inputCtx, con.Writer(), resize)
+		err := terminal.RelayInput(inputCtx, inputWriter, resize)
 		inputDone <- err
 
 		if err != nil && inputCtx.Err() == nil {
@@ -70,6 +89,7 @@ func relayTerminal(ctx context.Context, con *console, exited <-chan struct{}, re
 	<-watchDone
 
 	inputErr := <-inputDone
+	forwardErr := <-forwardDone
 
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -77,6 +97,10 @@ func relayTerminal(ctx context.Context, con *console, exited <-chan struct{}, re
 
 	if errors.Is(inputErr, context.Canceled) {
 		inputErr = nil
+	}
+
+	if errors.Is(forwardErr, context.Canceled) {
+		forwardErr = nil
 	}
 
 	if errors.Is(outputErr, os.ErrDeadlineExceeded) {
@@ -87,7 +111,7 @@ func relayTerminal(ctx context.Context, con *console, exited <-chan struct{}, re
 		}
 	}
 
-	return errors.Join(relayError(inputErr), relayError(outputErr))
+	return errors.Join(relayError(inputErr), relayError(forwardErr), relayError(outputErr))
 }
 
 func startTerminalResize(ctx context.Context, con *console, address string, descriptor int) (*terminal.Resize, error) {
