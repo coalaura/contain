@@ -96,6 +96,10 @@ func (cleanup *cleaner) clearHome(ctx context.Context, directory string) error {
 }
 
 func (cleanup *cleaner) directoryExists(directory string) (bool, error) {
+	return cleanup.inspectDirectory(directory, false)
+}
+
+func (cleanup *cleaner) inspectDirectory(directory string, strict bool) (bool, error) {
 	parent := "."
 
 	// Inspect each component without following symlinks, including symlinked home/cache roots.
@@ -113,6 +117,10 @@ func (cleanup *cleaner) directoryExists(directory string) (bool, error) {
 			}
 
 			if !entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
+				if strict {
+					return false, fmt.Errorf("/%s: %s is not a directory or is a symlink", directory, path.Join(parent, component))
+				}
+
 				return false, nil
 			}
 
@@ -170,6 +178,10 @@ func (cleanup *cleaner) clean(ctx context.Context) error {
 
 // Run removes known caches from an exclusively locked, offline disk, then punches free blocks.
 func Run(ctx context.Context, disk *os.File) (Result, error) {
+	return run(ctx, disk, nil, true)
+}
+
+func run(ctx context.Context, disk *os.File, directories []string, reclaim bool) (Result, error) {
 	diskLayout, err := readLayout(disk, true)
 	if err != nil {
 		return Result{}, err
@@ -180,7 +192,21 @@ func Run(ctx context.Context, disk *os.File) (Result, error) {
 		return Result{}, err
 	}
 
-	err = prepareReclaim(disk)
+	if directories != nil {
+		needed, err := inspectDirectories(ctx, disk, diskLayout, directories)
+		if err != nil || !needed {
+			return Result{}, err
+		}
+	}
+
+	if reclaim {
+		err = prepareReclaim(disk)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+
+	err = ctx.Err()
 	if err != nil {
 		return Result{}, err
 	}
@@ -198,7 +224,13 @@ func Run(ctx context.Context, disk *os.File) (Result, error) {
 	}
 
 	cleanup := &cleaner{filesystem: filesystem}
-	err = cleanup.clean(ctx)
+
+	if directories == nil {
+		err = cleanup.clean(ctx)
+	} else {
+		err = cleanup.clearDirectories(ctx, directories)
+	}
+
 	closeErr := filesystem.Close()
 
 	err = errors.Join(err, closeErr, disk.Sync())
@@ -217,7 +249,10 @@ func Run(ctx context.Context, disk *os.File) (Result, error) {
 	}
 
 	cleanup.result.FreedBytes = (int64(after.freeBlocks) - int64(diskLayout.freeBlocks)) * blockSize
-	err = after.reclaim(ctx, disk)
+
+	if reclaim {
+		err = after.reclaim(ctx, disk)
+	}
 
 	return cleanup.result, errors.Join(err, disk.Sync())
 }

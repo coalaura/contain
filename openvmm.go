@@ -24,12 +24,22 @@ const (
 )
 
 func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) error {
+	err := validateStartupClean(config.Machine.Clean, mounts)
+	if err != nil {
+		return err
+	}
+
 	lock, err := lockImage(config.Machine.directory)
 	if err != nil {
 		return err
 	}
 
 	defer lock.Close()
+
+	err = cleanStartup(ctx, temporary)
+	if err != nil {
+		return err
+	}
 
 	sessionID := sessionlog.NewID()
 

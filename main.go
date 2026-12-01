@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 
@@ -268,7 +269,12 @@ func run(ctx context.Context, command *cli.Command) error {
 	}
 
 	if command.Bool("dry-run") {
-		return printDryRun(command.Writer, config.Machine.disk, mounts, snapshots, ports, startupCommand, temporary)
+		err = validateStartupClean(config.Machine.Clean, mounts)
+		if err != nil {
+			return err
+		}
+
+		return printDryRun(command.Writer, config.Machine.disk, mounts, snapshots, ports, startupCommand, temporary, config.Machine.Clean)
 	}
 
 	err = RunOpenVMM(ctx, mounts, snapshots, startupCommand, temporary)
@@ -282,7 +288,7 @@ func run(ctx context.Context, command *cli.Command) error {
 	return nil
 }
 
-func printDryRun(output io.Writer, diskPath string, mounts []mount.Mount, snapshots []snapshot.Snapshot, ports []network.Port, command string, temporary bool) error {
+func printDryRun(output io.Writer, diskPath string, mounts []mount.Mount, snapshots []snapshot.Snapshot, ports []network.Port, command string, temporary bool, directories []string) error {
 	inspections := mount.InspectTargets(diskPath, mounts)
 	writer := tabwriter.NewWriter(output, 0, 4, 2, ' ', 0)
 
@@ -391,5 +397,18 @@ func printDryRun(output io.Writer, diskPath string, mounts []mount.Mount, snapsh
 	}
 
 	_, err = fmt.Fprintf(output, "\nDisk:\n  %s\n\nCommand (in %s):\n  %s\n", diskMode, directory, command)
+	if err != nil {
+		return err
+	}
+
+	cleanup := strings.Join(directories, ", ")
+
+	if temporary {
+		cleanup = "(skipped for --temporary)"
+	} else if len(directories) == 0 {
+		cleanup = "(disabled)"
+	}
+
+	_, err = fmt.Fprintf(output, "\nStartup cleanup (offline, before boot):\n  %s\n", cleanup)
 	return err
 }

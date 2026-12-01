@@ -31,6 +31,7 @@ type MachineConfig struct {
 	Processors int               `yaml:"processors"`
 	Memory     int               `yaml:"memory"`
 	Command    string            `yaml:"command"`
+	Clean      []string          `yaml:"clean"`
 	Login      ConfigLogin       `yaml:"login"`
 	Network    network.Config    `yaml:"network"`
 	DNS        network.DNSConfig `yaml:"dns"`
@@ -109,6 +110,7 @@ func (c *Config) Store() error {
 			"$.machine.processors": {yaml.HeadComment(" amount of processors to assign to the vm")},
 			"$.machine.memory":     {yaml.HeadComment(" amount of memory to assign to the vm (in GiB)")},
 			"$.machine.command":    {yaml.HeadComment(" optional single-line shell command in /workspace/{basename}; shuts down the vm on exit (skipped with --shell)")},
+			"$.machine.clean":      {yaml.HeadComment(" guest directories cleared offline before startup; defaults to [/tmp], [] disables; skipped with --temporary")},
 
 			"$.machine.login":          {yaml.HeadComment("")},
 			"$.machine.login.username": {yaml.HeadComment(" guest console login username")},
@@ -148,6 +150,7 @@ func DefaultConfig() *Config {
 		Machine: MachineConfig{
 			Processors: max(1, min(4, MaxProcs-2)),
 			Memory:     4,
+			Clean:      []string{"/tmp"},
 			Network:    network.DefaultConfig(),
 			DNS:        network.DefaultDNSConfig(),
 			Login: ConfigLogin{

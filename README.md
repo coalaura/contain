@@ -36,6 +36,8 @@ machine:
     username: root
     password: alpine
   command: "opencode" # optional; shuts down the VM on exit
+  clean: # guest directory contents cleared offline before startup; [] disables
+    - /tmp
   network:
     mode: isolated # open | isolated | closed
     default: deny # allow | deny
@@ -67,6 +69,10 @@ snapshots:
 ```
 
 When `machine.command` is set, it runs in Bash inside `/workspace/{basename}` and shuts down the guest when it exits. Leave it empty to start an interactive shell instead; exiting with `exit` or Ctrl+D also shuts down the guest, including when using `--shell`. After a clean shutdown, `contain` returns the guest command or shell's exit status, including Bash's `128 + signal` status for terminated commands. Startup, transport and shutdown failures, missing guest status reports and canceled sessions return a nonzero status. Bash history is temporarily disabled during initialization so internal setup and shutdown commands stay out of history, then restored before handing over the terminal.
+
+`machine.clean` defaults to `[/tmp]` when omitted, including in existing configurations. An explicit list replaces that default; `clean: []` disables startup cleanup. Before OpenVMM starts, the host locks the image and clears these directories directly through diskfs, preserving the target directories' ownership and permissions. Missing directories are skipped. Paths must be canonical absolute guest directories other than `/`, cannot overlap each other, host mounts or `/proc`, `/sys`, `/dev` and `/run`, and cannot contain symlinked path components. Symlinks inside a cleaned directory are unlinked without following them. For example, add `/root/.cache/go-build` to clear the Go build cache on each startup.
+
+Startup cleanup uses the same clean-filesystem requirements as `contain clean` and stops startup on failure; an interrupted deletion requires `contain repair`. It frees space inside the guest, without reclaiming host allocation. `--temporary` skips cleanup to leave the base image untouched, and `--dry-run` only reports the configured paths. Use `contain clean` for broader cache cleanup and host-space reclamation.
 
 ### Mounts & snapshots
 
