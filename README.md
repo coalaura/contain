@@ -208,15 +208,16 @@ Do not mount or snapshot host credentials into the guest: known OpenCode credent
 contain [run] [options]
 contain create [--image NAME] [--size 8G] [--tools]
 contain repair [--image NAME] [--yes]
+contain clean [--image NAME]
 contain list
 contain remove NAME
 ```
 
-`run` is the default subcommand: `contain --shell` is equivalent to `contain run --shell`. The session flags below belong to `run`; `create` and `repair` have their own flags. Use `contain run --help`, `contain create --help` or `contain repair --help` for command-specific help and `contain --version` for version information.
+`run` is the default subcommand: `contain --shell` is equivalent to `contain run --shell`. The session flags below belong to `run`; `create`, `repair` and `clean` have their own flags. Use `contain <command> --help` for command-specific help and `contain --version` for version information.
 
 | Flag | Description |
 | --- | --- |
-| `--image NAME`, `-i NAME` | Select an image from `~/.local/contain/images/` (default: `alpine`). Also available on `create` and `repair`. |
+| `--image NAME`, `-i NAME` | Select an image from `~/.local/contain/images/` (default: `alpine`). Also available on `create`, `repair` and `clean`. |
 | `--shell` | Start an interactive shell instead of the configured command. |
 | `--plain` | Start an interactive shell at `/`, skipping all workspace, configured and CLI mounts, snapshots and startup commands. Takes precedence over `--shell`, `--run` and `--mount`; can be combined with `--temporary` and `--dry-run`. |
 | `--run COMMAND` | Run a single-line shell command instead of the configured command. Cannot be combined with `--shell`. |
@@ -293,9 +294,17 @@ Stop sessions using the image, then run `contain repair` (or `contain repair --i
 
 Repair requires an amd64 host, OpenVMM and internet access on both host and guest. Like creation, it uses unrestricted Consomme networking rather than the configured session gateway. It does not need working image boot files or load the VM configuration. Recovery files are temporary; logs remain in `~/.local/contain/logs/contain-repair-<session>.log`.
 
-Creation, sessions (including `--temporary`), repair and removal take an exclusive per-image OS lock and fail if another operation holds it. Persistent files in `images/.locks/` are lock handles, not indicators that an image is busy; do not delete them. Older contain binaries and manually launched VMs do not participate in this locking.
+Creation, sessions (including `--temporary`), repair, cleanup and removal take an exclusive per-image OS lock and fail if another operation holds it. Persistent files in `images/.locks/` are lock handles, not indicators that an image is busy; do not delete them. Older contain binaries and manually launched VMs do not participate in this locking.
 
-Filesystem repair cannot fix application databases or free space occupied by valid files. If the disk is still full, use `contain --plain` after repair to remove unneeded guest files. `--readonly` only makes the workspace mount read-only; it does not make the guest disk read-only or repair it.
+Filesystem repair cannot fix application databases or free space occupied by valid files. If the disk is still full, use `contain clean` after repair to clear common caches, or `contain --plain` to remove other unneeded guest files. `--readonly` only makes the workspace mount read-only; it does not make the guest disk read-only or repair it.
+
+### Disk cleanup
+
+Stop sessions using the image, then run `contain clean` (or `contain clean --image dev`). Cleanup edits the offline ext4 disk directly on Windows or Linux, without OpenVMM, WSL, downloads or a configuration file. It clears the contents of `/tmp`, `/var/tmp` and `/var/cache/apk`. For `/root` and directories directly under `/home`, it clears `.cache/go-build`, `.cache/pip`, `.cache/uv`, `.cache/yarn`, `.cache/opencode`, `.npm/_cacache`, `.npm/_logs`, `.npm/_npx`, `.bun/install/cache` and `go/pkg/mod`. Cache directories themselves retain their permissions. Symlinked cache paths are skipped; symlinks inside caches are unlinked without following them, and hard-linked files outside the cleared directories retain their contents.
+
+Cleanup then reclaims host allocation for free ext4 blocks using sparse-file operations. It reports guest space freed and the change in host allocation; the provisioned disk size stays the same. Installed tools, application data such as OpenCode databases, and host workspaces are outside the cleanup targets. Tools may download packages or rebuild caches during the next session.
+
+Cleanup supports cleanly unmounted, 4 KiB-block ext4 images, including images produced by `contain create`. Unsupported filesystem features or entries stop cleanup. Filesystem changes are marked dirty until they finish and are flushed; if deletion is interrupted or fails, run `contain repair` before using the image again. Cleanup does not repair filesystem damage.
 
 ### Manual image creation
 

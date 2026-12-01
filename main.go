@@ -43,7 +43,7 @@ func main() {
 	cmd := &cli.Command{
 		Name:            "contain",
 		Usage:           "Run tools and agents in an isolated Linux workspace",
-		UsageText:       "contain [run] [options]\ncontain create [--image NAME] [--size 8G] [--kernel virt|lts|stable] [--tools]\ncontain repair [--image NAME] [--yes]\ncontain list\ncontain remove NAME",
+		UsageText:       "contain [run] [options]\ncontain create [--image NAME] [--size 8G] [--kernel virt|lts|stable] [--tools]\ncontain repair [--image NAME] [--yes]\ncontain clean [--image NAME]\ncontain list\ncontain remove NAME",
 		Version:         version,
 		HideHelpCommand: true,
 		DefaultCommand:  "run",
@@ -131,6 +131,13 @@ func main() {
 					},
 				},
 				Action: repair,
+			},
+			{
+				Name:      "clean",
+				Usage:     "Clear guest caches and temporary files, then reclaim unused disk allocation without a VM",
+				UsageText: "contain clean [--image NAME]",
+				Flags:     []cli.Flag{imageFlag()},
+				Action:    clean,
 			},
 			{
 				Name:      "list",
