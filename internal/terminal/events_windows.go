@@ -42,12 +42,46 @@ func (buffer *consoleInputBuffer) key(output io.Writer, event *consoleInputRecor
 
 	// Native console records may retain modifiers instead of providing a VT sequence.
 	if down && control && alt && key == 'X' {
+		if input, ok := output.(*Input); ok {
+			input.RequestShutdown()
+
+			return nil
+		}
+
 		err := buffer.appendRune(output, 0x1b)
 		if err != nil {
 			return err
 		}
 
 		return buffer.appendRune(output, 0x18)
+	}
+
+	// An actual Ctrl+X key is not Alt+Ctrl+X, even immediately after an Esc key.
+	if down && control && !alt && key == 'X' {
+		if input, ok := output.(*Input); ok {
+			if buffer.surrogate != 0 {
+				buffer.surrogate = 0
+
+				err := buffer.appendRune(output, utf8.RuneError)
+				if err != nil {
+					return err
+				}
+			}
+
+			err := buffer.flush(output)
+			if err != nil {
+				return err
+			}
+
+			for range repeats {
+				_, err = input.WriteKey([]byte{0x18})
+				if err != nil {
+					return err
+				}
+			}
+
+			return nil
+		}
 	}
 
 	null := control && (key == ' ' || key == '2' || key == 0xc0)
