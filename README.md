@@ -57,15 +57,20 @@ logs:
 mounts:
   - host: /path/to/downloads
     guest: /projects/downloads
-  - host: ~/.config/opencode
-    guest: ~/.config/opencode
+  - guest: ~/.config/opencode/plugins
+    host: ~\.config\opencode\plugins
     readonly: true
-    writable:
-      - context-mode
+  - guest: ~/.config/opencode/skills
+    host: ~\.config\opencode\skills
+    readonly: true
 
 snapshots:
-  - host: /path/to/preferences.json
-    guest: ~/.config/example/preferences.json
+  - guest: ~/.config/opencode/AGENTS.md
+    host: ~/.config/opencode/AGENTS.md
+  - guest: ~/.config/opencode/opencode.jsonc
+    host: ~/.config/opencode/opencode.jsonc
+  - guest: ~/.config/opencode/tui.jsonc
+    host: ~/.config/opencode/tui.jsonc
 ```
 
 When `machine.command` is set, it runs in Bash inside `/workspace/{basename}` and shuts down the guest when it exits. Leave it empty to start an interactive shell instead; exiting with `exit` or Ctrl+D also shuts down the guest, including when using `--shell`. After a clean shutdown, `contain` returns the guest command or shell's exit status, including Bash's `128 + signal` status for terminated commands. Startup, transport and shutdown failures, missing guest status reports and canceled sessions return a nonzero status. Bash history is temporarily disabled during initialization so internal setup and shutdown commands stay out of history, then restored before handing over the terminal.
