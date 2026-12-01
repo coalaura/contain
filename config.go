@@ -130,8 +130,8 @@ func (c *Config) Store() error {
 			"$.machine.dns.primary":   {yaml.HeadComment(" host resolver upstream: IP:port, domain:port or https://... DoH URL")},
 			"$.machine.dns.secondary": {yaml.HeadComment(" fallback DNS upstream; empty disables fallback")},
 
-			"$.mounts":    {yaml.HeadComment("", " additional mounts: host, guest and optional readonly (default false)", " guest: a direct child of /projects, ~/.config, ~/.local, ~/.local/share, ~/.local/state or ~/.local/bin", " writable lists existing relative subdirectories exported read/write; requires readonly: true")},
-			"$.snapshots": {yaml.HeadComment("", " files copied once per session: host and guest (absolute path or ~/...; guest ~ means /root)", " replaces guest files with private (0600) copies; destinations overlapping host mounts are rejected")},
+			"$.mounts":    {yaml.HeadComment("", " additional mounts: host, guest and optional readonly (default false)", " guest: a directory beneath /projects, ~/.config or ~/.local; nested paths are allowed", " writable lists existing relative subdirectories exported read/write; requires readonly: true")},
+			"$.snapshots": {yaml.HeadComment("", " files or directories copied once per session: host and guest (absolute path or ~/...; guest ~ means /root)", " directory snapshots replace the entire guest destination; file copies are private (0600)", " destinations overlapping host mounts or other snapshots are rejected")},
 		}
 	)
 

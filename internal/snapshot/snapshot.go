@@ -20,6 +20,7 @@ type Config struct {
 type Snapshot struct {
 	HostPath  string
 	GuestPath string
+	Directory bool
 }
 
 func Resolve(configured []Config, mounts []mount.Mount) ([]Snapshot, error) {
@@ -57,11 +58,11 @@ func Resolve(configured []Config, mounts []mount.Mount) ([]Snapshot, error) {
 			return nil, fmt.Errorf("snapshots[%d].host: %w", index, err)
 		}
 
-		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("snapshots[%d].host must be a regular file", index)
+		if !info.Mode().IsRegular() && !info.IsDir() {
+			return nil, fmt.Errorf("snapshots[%d].host must be a regular file or directory", index)
 		}
 
-		snapshots = append(snapshots, Snapshot{HostPath: host, GuestPath: target})
+		snapshots = append(snapshots, Snapshot{HostPath: host, GuestPath: target, Directory: info.IsDir()})
 	}
 
 	return snapshots, nil
@@ -84,7 +85,12 @@ func Prepare(imageDirectory string, snapshots []Snapshot) (string, func(), error
 	for index := range snapshots {
 		destination := filepath.Join(directory, strconv.Itoa(index))
 
-		err = copySnapshot(snapshots[index].HostPath, destination)
+		if snapshots[index].Directory {
+			err = archiveDirectory(snapshots[index].HostPath, destination)
+		} else {
+			err = copySnapshot(snapshots[index].HostPath, destination)
+		}
+
 		if err != nil {
 			cleanup()
 

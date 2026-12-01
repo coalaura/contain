@@ -76,13 +76,25 @@ Startup cleanup uses the same clean-filesystem requirements as `contain clean` a
 
 ### Mounts & snapshots
 
-The current working directory is mounted read/write by default at `/workspace/{basename}`, using the host directory's name (for example, `/workspace/contain`). Use `--readonly` to export and mount the workspace read-only; additional mounts keep their configured access. `--plain` skips the workspace entirely. Filesystem roots use `/workspace/root`. Additional mounts require an explicit `guest` directory one level below `/projects`, `~/.config`, `~/.local`, `~/.local/share`, `~/.local/state` or `~/.local/bin` (for example, `guest: ~/.local/share/opencode` mounts directly at `/root/.local/share/opencode`). Replace older `name` + `target` entries with the full `guest` path. Setting `writable` on a `readonly: true` mount exports existing relative subdirectories read/write without making the whole mount writable.
+The current working directory is mounted read/write by default at `/workspace/{basename}`, using the host directory's name (for example, `/workspace/contain`). Use `--readonly` to export and mount the workspace read-only; additional mounts keep their configured access. `--plain` skips the workspace entirely. Filesystem roots use `/workspace/root`. Additional mounts require an explicit `guest` directory beneath `/projects`, `~/.config` or `~/.local`, including deeper paths such as `~/.config/opencode/plugins` or `~/.local/share/opencode`. Replace older `name` + `target` entries with the full `guest` path. Setting `writable` on a `readonly: true` mount exports existing relative subdirectories read/write without making the whole mount writable.
 
 Host paths expand `~` to the host user's home (including `~\.config\opencode` on Windows), including in `--mount`. Guest `~` expands to `/root`, the home in the supported Alpine root session; absolute equivalents work too and dry-run prints the resolved absolute guest paths.
 
-`snapshots` copies individual host files (including empty files) into the guest once per session before the shell or command starts. `guest` accepts any absolute file path or `~/...`; missing parent directories are created and existing files are replaced with private (`0600`) copies. Guest edits are never synced back to the host. Copies remain on persistent guest disks until replaced at the next startup or are discarded by `--temporary`.
+`snapshots` copies host files or directories into the guest once per session before the shell or command starts. `guest` accepts any absolute destination path or `~/...`; missing parent directories are created and individual files are replaced with private (`0600`) copies. Directory snapshots include nested and hidden entries, empty directories and symlinks (copied as links, without following them). The new tree is staged first, then the existing guest destination is fully removed and replaced, so stale guest files never survive a refresh. Directory copies are private to the guest user and retain source executable bits. Guest edits are never synced back to the host. Copies remain on persistent guest disks until replaced at the next startup or are discarded by `--temporary`.
 
-Host sources, guest path syntax and configured overlaps are validated before starting the VM, including during dry-run. Paths must be canonical (no traversal, trailing slashes or control characters), snapshots cannot overlap mounts or other snapshots and mounts cannot overlap except for explicit `writable` overrides. Validation checks configured paths only and does not resolve guest symlinks or inspect existing mounts, so guest parent directories must not redirect configured paths into host mounts.
+Host sources, guest path syntax and configured overlaps are validated before starting the VM, including during dry-run. Paths must be canonical (no traversal, trailing slashes or control characters), snapshots cannot overlap mounts or other snapshots and mounts cannot overlap except for explicit `writable` overrides. Snapshot copying also rejects symlinked guest parent directories, destinations containing existing mounts and destinations inside virtio-fs mounts. Mount validation checks configured paths only, so guest parent directories must not redirect mount destinations elsewhere.
+
+For separate skills snapshots and read-only plugin mounts:
+
+```yaml
+snapshots:
+  - guest: ~/.config/opencode/skills
+    host: ~\.config\opencode\skills
+mounts:
+  - guest: ~/.config/opencode/plugins
+    host: ~\.config\opencode\plugins
+    readonly: true
+```
 
 ### Networking
 

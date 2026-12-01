@@ -33,7 +33,7 @@ func guestSnapshotCommand(snapshots []snapshot.Snapshot) string {
 
 	for index := range snapshots {
 		target := snapshots[index].GuestPath
-		size += len(target) + 3*strings.Count(target, "'") + 6
+		size += len(target) + 3*strings.Count(target, "'") + 16
 	}
 
 	var command strings.Builder
@@ -44,6 +44,13 @@ func guestSnapshotCommand(snapshots []snapshot.Snapshot) string {
 
 	for index := range snapshots {
 		command.WriteString(" \\\n")
+
+		if snapshots[index].Directory {
+			command.WriteString("directory ")
+		} else {
+			command.WriteString("file ")
+		}
+
 		command.WriteString(shellQuote(snapshots[index].GuestPath))
 	}
 

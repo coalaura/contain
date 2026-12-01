@@ -50,12 +50,9 @@ func Validate(mounts []Mount) error {
 		}
 
 		if mount.ParentPath == "" && index > 0 {
-			root := path.Dir(mount.GuestPath)
-
-			switch root {
-			case guestProjectsRoot, guestConfigRoot, guestLocalRoot, guestLocalRoot + "/share", guestLocalRoot + "/state", guestLocalRoot + "/bin":
-			default:
-				return fmt.Errorf("additional guest mount path %q must be a direct child of /projects, ~/.config, ~/.local, ~/.local/share, ~/.local/state or ~/.local/bin", mount.GuestPath)
+			allowed := strings.HasPrefix(mount.GuestPath, guestProjectsRoot+"/") || strings.HasPrefix(mount.GuestPath, guestConfigRoot+"/") || strings.HasPrefix(mount.GuestPath, guestLocalRoot+"/")
+			if !allowed {
+				return fmt.Errorf("additional guest mount path %q must be beneath /projects, ~/.config or ~/.local", mount.GuestPath)
 			}
 		}
 

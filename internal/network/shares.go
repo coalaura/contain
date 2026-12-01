@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-func ValidateShares(dataDirectory, imageDirectory string, directories, files []string) error {
+func ValidateShares(dataDirectory, imageDirectory string, directories, snapshots []string) error {
 	auth, err := networkAuthPath()
 	if err != nil {
 		return err
@@ -40,14 +40,14 @@ func ValidateShares(dataDirectory, imageDirectory string, directories, files []s
 			}
 		}
 
-		for _, file := range files {
-			source, sourceErr := canonicalNetworkPath(file)
+		for _, snapshot := range snapshots {
+			source, sourceErr := canonicalNetworkPath(snapshot)
 			if sourceErr != nil {
 				return sourceErr
 			}
 
-			if networkPathsContain(private, source) || sameNetworkFile(filename, file) {
-				return fmt.Errorf("snapshot %q exposes host-only image data, network credentials or CA material", file)
+			if networkPathsContain(private, source) || networkPathsContain(source, private) || sameNetworkFile(filename, snapshot) {
+				return fmt.Errorf("snapshot %q exposes host-only image data, network credentials or CA material", snapshot)
 			}
 		}
 	}
