@@ -477,7 +477,13 @@ func (gateway *Gateway) serve() {
 	connection, err := gateway.listener.Accept()
 	gateway.listener.Close()
 
-	if err != nil || !gateway.track(connection) {
+	if err != nil {
+		gateway.logTransportEnd("accept", err)
+
+		return
+	}
+
+	if !gateway.track(connection) {
 		return
 	}
 
@@ -491,11 +497,19 @@ func (gateway *Gateway) serve() {
 
 	_, err = io.ReadFull(connection, handshake[:])
 	if err != nil || string(handshake[:]) != "CONTAIN1" {
+		if err == nil {
+			err = errors.New("invalid handshake")
+		}
+
+		gateway.logTransportEnd("handshake_read", err)
+
 		return
 	}
 
 	_, err = connection.Write(handshake[:])
 	if err != nil {
+		gateway.logTransportEnd("handshake_write", err)
+
 		return
 	}
 
@@ -518,17 +532,23 @@ func (gateway *Gateway) serve() {
 
 		_, err = io.ReadFull(connection, size[:])
 		if err != nil {
+			gateway.logTransportEnd("frame_header", err)
+
 			return
 		}
 
 		length := int(binary.BigEndian.Uint16(size[:]))
 		if length > len(frame) {
+			gateway.logTransportEnd("frame_header", errors.New("oversize guest packet"))
+
 			return
 		}
 
 		if length == 0 {
 			err = gateway.writeFrame(nil)
 			if err != nil {
+				gateway.logTransportEnd("heartbeat_write", err)
+
 				return
 			}
 
@@ -537,6 +557,8 @@ func (gateway *Gateway) serve() {
 
 		_, err = io.ReadFull(connection, frame[:length])
 		if err != nil {
+			gateway.logTransportEnd("frame_payload", err)
+
 			return
 		}
 
@@ -601,6 +623,7 @@ func (gateway *Gateway) writePackets() {
 		packet.DecRef()
 
 		if err != nil {
+			gateway.logTransportEnd("packet_write", err)
 			gateway.transport.Close()
 
 			return

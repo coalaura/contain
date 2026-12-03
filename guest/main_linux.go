@@ -17,6 +17,17 @@ import (
 
 func main() {
 	arguments := os.Args[1:]
+	if len(arguments) == 1 && (arguments[0] == "--health" || arguments[0] == "--serve-health") {
+		err := runHealthHelper(arguments[0] == "--serve-health")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+
+			os.Exit(1)
+		}
+
+		return
+	}
+
 	if len(arguments) == 1 && (arguments[0] == "--network" || arguments[0] == "--serve-network") {
 		err := runNetworkHelper(arguments[0] == "--serve-network")
 		if err != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"strconv"
@@ -61,18 +62,31 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 
 	log.Subf("Network log: %s\n", networkOutput.Name())
 
-	err = runOpenVMM(ctx, output, networkOutput, mounts, snapshots, command, temporary)
+	healthOutput, err := sessionlog.New(paths.LogsDirectory, "contain-health-"+sessionID+".log", config.Logs.MaxBytes())
+	if err != nil {
+		return errors.Join(fmt.Errorf("create health log: %w", err), output.Close(), networkOutput.Close())
+	}
+
+	log.Subf("Health log: %s\n", healthOutput.Name())
+
+	logger := slog.New(slog.NewJSONHandler(healthOutput, nil))
+	logger.Info("session_start", "processors", config.Machine.Processors, "memory_gib", config.Machine.Memory)
+
+	err = runOpenVMM(ctx, output, networkOutput, logger, mounts, snapshots, command, temporary)
 	if err != nil {
 		fmt.Fprintln(output, err)
 	}
 
+	logger.Info("session_end", "error", err)
+
 	closeErr := output.Close()
 	networkCloseErr := networkOutput.Close()
+	healthCloseErr := healthOutput.Close()
 
-	return errors.Join(err, closeErr, networkCloseErr)
+	return errors.Join(err, closeErr, networkCloseErr, healthCloseErr)
 }
 
-func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) error {
+func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *slog.Logger, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) error {
 	err := validateNetworkShares(mounts, snapshots)
 	if err != nil {
 		return err
@@ -108,6 +122,13 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, mounts []m
 
 	defer cleanup()
 
+	healthAddress, cleanupHealth, err := consoleAddress()
+	if err != nil {
+		return err
+	}
+
+	defer cleanupHealth()
+
 	descriptor := terminal.Descriptor()
 
 	helperDirectory, cleanupHelper, err := prepareGuestHelper(config.Machine.directory, authority.PublicCertificate())
@@ -137,7 +158,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, mounts []m
 
 	defer cleanupSnapshots()
 
-	args, err := openVMMArgs(address, resizeAddress, helperDirectory, snapshotDirectory, gateway.Path(), mounts, temporary)
+	args, err := openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, gateway.Path(), mounts, temporary)
 	if err != nil {
 		return err
 	}
@@ -173,6 +194,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, mounts []m
 	}
 
 	stdinReader.Close()
+	logger.Info("vm_started", "pid", cmd.Process.Pid)
 
 	exited := make(chan struct{})
 
@@ -180,12 +202,27 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, mounts []m
 
 	go func() {
 		processErr = cmd.Wait()
+		exitCode := -1
+
+		if cmd.ProcessState != nil {
+			exitCode = cmd.ProcessState.ExitCode()
+		}
+
+		logger.Info("vm_exited", "pid", cmd.Process.Pid, "exit_code", exitCode, "exit_code_hex", fmt.Sprintf("0x%08x", uint32(exitCode)), "elapsed_seconds", time.Since(start).Seconds(), "cancellation_requested", processCtx.Err() != nil, "error", processErr)
 
 		close(exited)
 		stopConsole()
 	}()
 
 	defer func() {
+		if processCtx.Err() == nil {
+			select {
+			case <-exited:
+			default:
+				logger.Info("vm_stop_requested", "reason", "session_cleanup")
+			}
+		}
+
 		stopProcess()
 		<-exited
 
@@ -218,6 +255,9 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, mounts []m
 		return err
 	}
 
+	stopHealth := startGuestHealth(consoleCtx, con, healthAddress, logger)
+	defer stopHealth()
+
 	err = gateway.WaitReady(consoleCtx)
 	if err != nil {
 		return err
@@ -233,8 +273,10 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, mounts []m
 	go func() {
 		defer close(watchNetwork)
 
-		networkErr = waitNetworkShutdown(processCtx, gateway.Done(), exited, shutdownRequested)
+		networkErr = waitNetworkShutdown(processCtx, gateway.Done(), exited, shutdownRequested, logger)
 		if networkErr != nil {
+			logger.Warn("network_watch_ended", "error", networkErr)
+
 			stopConsole()
 			stopProcess()
 		}
@@ -277,8 +319,10 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, mounts []m
 	go func() {
 		defer close(shutdownDone)
 
-		shutdownErr = waitHostShutdown(processCtx, shutdownRequested, exited, resize, os.Stderr, hostShutdownGrace)
+		shutdownErr = waitHostShutdown(processCtx, shutdownRequested, exited, resize, os.Stderr, hostShutdownGrace, logger)
 		if shutdownErr != nil {
+			logger.Warn("host_shutdown_failed", "error", shutdownErr)
+
 			stopProcess()
 		}
 	}()
@@ -299,6 +343,8 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, mounts []m
 
 	log.Successf("Guest ready in %s.\n", took)
 
+	logger.Info("guest_ready", "elapsed_seconds", time.Since(start).Seconds())
+
 	if term.IsTerminal(int(os.Stdin.Fd())) {
 		log.Subln("Press Ctrl+Alt+X to request shutdown from the host.")
 	}
@@ -307,6 +353,8 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, mounts []m
 
 	relayErr := relayTerminal(ctx, con, exited, resize, shutdownRequested, status)
 	relayErr = errors.Join(relayErr, status.Flush())
+
+	logger.Info("console_relay_ended", "error", relayErr, "command_status", status.status, "shutdown_requested", channelClosed(shutdownRequested), "vm_exited", channelClosed(exited), "context_error", ctx.Err())
 
 	con.Close()
 
@@ -348,7 +396,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, mounts []m
 	}
 }
 
-func waitNetworkShutdown(ctx context.Context, disconnected, exited, shutdown <-chan struct{}) error {
+func waitNetworkShutdown(ctx context.Context, disconnected, exited, shutdown <-chan struct{}, logger *slog.Logger) error {
 	select {
 	case <-exited:
 		return nil
@@ -356,6 +404,8 @@ func waitNetworkShutdown(ctx context.Context, disconnected, exited, shutdown <-c
 		return ctx.Err()
 	case <-disconnected:
 	}
+
+	logger.Info("network_disconnected", "shutdown_requested", channelClosed(shutdown))
 
 	// Poweroff stops the guest network helper before the VM exits. The gateway
 	// has already closed host connections, so allow guest shutdown to finish.
@@ -379,7 +429,7 @@ func waitNetworkShutdown(ctx context.Context, disconnected, exited, shutdown <-c
 	}
 }
 
-func openVMMArgs(address, resizeAddress, helperDirectory, snapshotDirectory, vsockPath string, mounts []mount.Mount, temporary bool) ([]string, error) {
+func openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, vsockPath string, mounts []mount.Mount, temporary bool) ([]string, error) {
 	err := mount.Validate(mounts)
 	if err != nil {
 		return nil, err
@@ -393,6 +443,10 @@ func openVMMArgs(address, resizeAddress, helperDirectory, snapshotDirectory, vso
 
 	if strings.ContainsAny(resizeAddress, ",=\x00") {
 		return nil, fmt.Errorf("OpenVMM cannot represent resize channel path %q: commas, equals signs and NUL are unsupported", resizeAddress)
+	}
+
+	if healthAddress == "" || strings.ContainsAny(healthAddress, ",=\x00") {
+		return nil, errors.New("invalid health channel path")
 	}
 
 	if strings.ContainsAny(helperDirectory, ",\x00") {
@@ -414,6 +468,14 @@ func openVMMArgs(address, resizeAddress, helperDirectory, snapshotDirectory, vso
 
 	if resizeAddress != "" {
 		args = append(args, "--com2", "listen="+resizeAddress)
+	}
+
+	for index, argument := range args {
+		if argument == "--com1" {
+			args[index+1] = "listen=" + healthAddress
+
+			break
+		}
 	}
 
 	args = append(args, "--pcie-root-port", "rc0:guest", "--virtio-fs", "pcie_port=guest:contain_guest,"+helperDirectory+",ro")
@@ -514,4 +576,13 @@ func balancedBrackets(value string) bool {
 	}
 
 	return depth == 0
+}
+
+func channelClosed(channel <-chan struct{}) bool {
+	select {
+	case <-channel:
+		return true
+	default:
+		return false
+	}
 }

@@ -59,7 +59,7 @@ func (logger *networkLogger) record(event networkEvent) {
 		logger.count = 0
 	}
 
-	if logger.count == networkLogRate {
+	if logger.count >= networkLogRate && event.protocol != "GATEWAY" {
 		logger.suppressed++
 
 		return
@@ -162,6 +162,24 @@ func (logger *networkLogger) flushSuppressed(now time.Time) {
 func (gateway *Gateway) logConnection(protocol string, destination netip.AddrPort, err error) {
 	action, reason := networkLogResult(err)
 	gateway.logger.record(networkEvent{protocol: protocol, action: action, destination: destination, reason: reason})
+}
+
+func (gateway *Gateway) logTransportEnd(stage string, err error) {
+	_, reason := networkLogResult(err)
+
+	if errors.Is(err, io.EOF) {
+		reason = "eof"
+	} else if errors.Is(err, io.ErrUnexpectedEOF) {
+		reason = "truncated_frame"
+	}
+
+	action := "DISCONNECTED"
+
+	if gateway.ctx.Err() != nil {
+		action = "CLOSED"
+	}
+
+	gateway.logger.record(networkEvent{protocol: "GATEWAY", action: action, target: stage, reason: reason})
 }
 
 func (gateway *Gateway) logDNS(query *dnsmessage.Message, response []byte, started time.Time, source string) {
