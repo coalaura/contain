@@ -44,7 +44,7 @@ func main() {
 	cmd := &cli.Command{
 		Name:            "contain",
 		Usage:           "Run tools and agents in an isolated Linux workspace",
-		UsageText:       "contain [run] [options]\ncontain create [--image NAME] [--size 8G] [--kernel virt|lts|stable] [--tools]\ncontain repair [--image NAME] [--yes]\ncontain clean [--image NAME]\ncontain list\ncontain remove NAME",
+		UsageText:       "contain [run] [options]\ncontain create [--image NAME] [--size 8G] [--kernel virt|lts|stable] [--tools]\ncontain resize [--image NAME] --size SIZE\ncontain repair [--image NAME] [--yes]\ncontain clean [--image NAME]\ncontain list\ncontain remove NAME",
 		Version:         version,
 		HideHelpCommand: true,
 		DefaultCommand:  "run",
@@ -118,6 +118,21 @@ func main() {
 					},
 				},
 				Action: create,
+			},
+			{
+				Name:      "resize",
+				Usage:     "Grow or shrink an offline ext4 guest disk in a temporary recovery VM",
+				UsageText: "contain resize [--image NAME] --size SIZE",
+				Flags: []cli.Flag{
+					imageFlag(),
+					&cli.StringFlag{
+						Name:     "size",
+						Aliases:  []string{"s"},
+						Usage:    "New disk size in bytes or with a K, M, G or T suffix (binary units; minimum 512M)",
+						Required: true,
+					},
+				},
+				Action: resize,
 			},
 			{
 				Name:      "repair",
