@@ -188,6 +188,8 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, mounts []m
 	defer func() {
 		stopProcess()
 		<-exited
+
+		warnDiskUsage(output)
 	}()
 
 	log.Subln("Connecting to guest console...")

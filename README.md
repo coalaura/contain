@@ -32,6 +32,7 @@ On first run, `contain` writes a default configuration file to `~/.config/contai
 machine:
   processors: 4
   memory: 4 # GiB (1-32)
+  disk_warning_percent: 85 # warn after shutdown at this usage; 0 disables
   login:
     username: root
     password: alpine
@@ -80,6 +81,8 @@ In an interactive session, **Ctrl+Alt+X** requests shutdown from the host, even 
 `machine.clean` defaults to `[/tmp]` when omitted, including in existing configurations. An explicit list replaces that default; `clean: []` disables startup cleanup. Before OpenVMM starts, the host locks the image and clears these directories directly through diskfs, preserving the target directories' ownership and permissions. Missing directories are skipped. Paths must be canonical absolute guest directories other than `/`, cannot overlap each other, host mounts or `/proc`, `/sys`, `/dev` and `/run`, and cannot contain symlinked path components. Symlinks inside a cleaned directory are unlinked without following them. For example, add `/root/.cache/go-build` to clear the Go build cache on each startup.
 
 Startup cleanup uses the same clean-filesystem requirements as `contain clean` and stops startup on failure; an interrupted deletion requires `contain repair`. It frees space inside the guest, without reclaiming host allocation. `--temporary` skips cleanup to leave the base image untouched; `--plain` disables startup cleanup entirely, including its validation and dry-run preview. Otherwise, `--dry-run` only reports the configured paths. Use `contain clean` for broader cache cleanup and host-space reclamation.
+
+`machine.disk_warning_percent` defaults to `85`, including in existing configurations. After the VM exits, contain prints a host-side warning such as `Image "alpine" disk 85% full.` when filesystem usage reaches this percentage. Set it to `1`-`100`, or `0` to disable the check. Usage is measured from the stored image's allocated filesystem blocks, not host disk allocation; `--temporary` checks the unchanged base image. The warning is also saved in the session log and does not change the guest exit status. If the filesystem is not cleanly unmounted or usage cannot be read, the reason is recorded in the session log instead.
 
 ### Mounts & snapshots
 

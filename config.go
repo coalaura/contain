@@ -28,13 +28,14 @@ type MachineConfig struct {
 	initrd    string
 	kernel    string
 
-	Processors int               `yaml:"processors"`
-	Memory     int               `yaml:"memory"`
-	Command    string            `yaml:"command"`
-	Clean      []string          `yaml:"clean"`
-	Login      ConfigLogin       `yaml:"login"`
-	Network    network.Config    `yaml:"network"`
-	DNS        network.DNSConfig `yaml:"dns"`
+	Processors         int               `yaml:"processors"`
+	Memory             int               `yaml:"memory"`
+	DiskWarningPercent int               `yaml:"disk_warning_percent"`
+	Command            string            `yaml:"command"`
+	Clean              []string          `yaml:"clean"`
+	Login              ConfigLogin       `yaml:"login"`
+	Network            network.Config    `yaml:"network"`
+	DNS                network.DNSConfig `yaml:"dns"`
 }
 
 type Config struct {
@@ -81,6 +82,10 @@ func (c *Config) Init(image string) error {
 		return errors.New("machine.memory has to be 1G or more")
 	}
 
+	if c.Machine.DiskWarningPercent < 0 || c.Machine.DiskWarningPercent > 100 {
+		return errors.New("machine.disk_warning_percent must be between 0 and 100 (0 disables warnings)")
+	}
+
 	// validate guest image files
 	directory := filepath.Join(paths.ImagesDirectory, image)
 	disk := filepath.Join(directory, "disk.raw")
@@ -107,10 +112,11 @@ func (c *Config) Store() error {
 			"$.logs":              {yaml.HeadComment("", " session logs keep the current file and one previous file")},
 			"$.logs.max_size_mib": {yaml.HeadComment(" maximum size per log file in MiB (1-1024)")},
 
-			"$.machine.processors": {yaml.HeadComment(" amount of processors to assign to the vm")},
-			"$.machine.memory":     {yaml.HeadComment(" amount of memory to assign to the vm (in GiB)")},
-			"$.machine.command":    {yaml.HeadComment(" optional single-line shell command in /workspace/{basename}; shuts down the vm on exit (skipped with --shell)")},
-			"$.machine.clean":      {yaml.HeadComment(" guest directories cleared offline before startup; defaults to [/tmp], [] disables; skipped with --temporary")},
+			"$.machine.processors":           {yaml.HeadComment(" amount of processors to assign to the vm")},
+			"$.machine.memory":               {yaml.HeadComment(" amount of memory to assign to the vm (in GiB)")},
+			"$.machine.disk_warning_percent": {yaml.HeadComment(" warn after shutdown at this image disk usage percentage (1-100); 0 disables")},
+			"$.machine.command":              {yaml.HeadComment(" optional single-line shell command in /workspace/{basename}; shuts down the vm on exit (skipped with --shell)")},
+			"$.machine.clean":                {yaml.HeadComment(" guest directories cleared offline before startup; defaults to [/tmp], [] disables; skipped with --temporary")},
 
 			"$.machine.login":          {yaml.HeadComment("")},
 			"$.machine.login.username": {yaml.HeadComment(" guest console login username")},
@@ -148,11 +154,12 @@ func (c *Config) Store() error {
 func DefaultConfig() *Config {
 	return &Config{
 		Machine: MachineConfig{
-			Processors: max(1, min(4, MaxProcs-2)),
-			Memory:     4,
-			Clean:      []string{"/tmp"},
-			Network:    network.DefaultConfig(),
-			DNS:        network.DefaultDNSConfig(),
+			Processors:         max(1, min(4, MaxProcs-2)),
+			Memory:             4,
+			DiskWarningPercent: 85,
+			Clean:              []string{"/tmp"},
+			Network:            network.DefaultConfig(),
+			DNS:                network.DefaultDNSConfig(),
 			Login: ConfigLogin{
 				Username: "root",
 				Password: "alpine",
