@@ -79,7 +79,7 @@ In an interactive session, **Ctrl+Alt+X** requests shutdown from the host, even 
 
 `machine.clean` defaults to `[/tmp]` when omitted, including in existing configurations. An explicit list replaces that default; `clean: []` disables startup cleanup. Before OpenVMM starts, the host locks the image and clears these directories directly through diskfs, preserving the target directories' ownership and permissions. Missing directories are skipped. Paths must be canonical absolute guest directories other than `/`, cannot overlap each other, host mounts or `/proc`, `/sys`, `/dev` and `/run`, and cannot contain symlinked path components. Symlinks inside a cleaned directory are unlinked without following them. For example, add `/root/.cache/go-build` to clear the Go build cache on each startup.
 
-Startup cleanup uses the same clean-filesystem requirements as `contain clean` and stops startup on failure; an interrupted deletion requires `contain repair`. It frees space inside the guest, without reclaiming host allocation. `--temporary` skips cleanup to leave the base image untouched, and `--dry-run` only reports the configured paths. Use `contain clean` for broader cache cleanup and host-space reclamation.
+Startup cleanup uses the same clean-filesystem requirements as `contain clean` and stops startup on failure; an interrupted deletion requires `contain repair`. It frees space inside the guest, without reclaiming host allocation. `--temporary` skips cleanup to leave the base image untouched; `--plain` disables startup cleanup entirely, including its validation and dry-run preview. Otherwise, `--dry-run` only reports the configured paths. Use `contain clean` for broader cache cleanup and host-space reclamation.
 
 ### Mounts & snapshots
 
@@ -244,7 +244,7 @@ contain remove NAME
 | --- | --- |
 | `--image NAME`, `-i NAME` | Select an image from `~/.local/contain/images/` (default: `alpine`). Also available on `create`, `repair` and `clean`. |
 | `--shell` | Start an interactive shell instead of the configured command. |
-| `--plain` | Start an interactive shell at `/`, skipping all workspace, configured and CLI mounts, snapshots and startup commands. Takes precedence over `--shell`, `--run` and `--mount`; can be combined with `--temporary` and `--dry-run`. |
+| `--plain` | Start an interactive shell at `/`, skipping all workspace, configured and CLI mounts, snapshots, startup cleanup and startup commands. Takes precedence over `--shell`, `--run` and `--mount`; can be combined with `--temporary` and `--dry-run`. |
 | `--run COMMAND` | Run a single-line shell command instead of the configured command. Cannot be combined with `--shell`. |
 | `--mount HOST[:NAME][:ro\|rw]` | Add a session-only mount under `/projects/<name>`. Repeatable; defaults to read/write and infers `NAME` from the host directory basename. |
 | `--readonly` | Mount the workspace read-only instead of read/write. |

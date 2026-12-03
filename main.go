@@ -59,7 +59,7 @@ func main() {
 					&cli.BoolFlag{
 						Name:    "plain",
 						Aliases: []string{"p"},
-						Usage:   "Start a shell at / without mounts, snapshots or a startup command",
+						Usage:   "Start a shell at / without mounts, snapshots, startup cleanup or a startup command",
 					},
 					&cli.BoolFlag{
 						Name:    "shell",
@@ -199,6 +199,10 @@ func run(ctx context.Context, command *cli.Command) error {
 	config, err = LoadConfig(image)
 	if err != nil {
 		return err
+	}
+
+	if plain {
+		config.Machine.Clean = nil
 	}
 
 	config.Machine.Network.Ports = append(config.Machine.Network.Ports, command.StringSlice("publish")...)
