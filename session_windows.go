@@ -16,10 +16,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const (
-	jobActiveProcessZero = 4
-	jobNewProcess        = 6
-)
+const jobNewProcess = 6
 
 type sessionJobAccounting struct {
 	userTime       int64
@@ -193,6 +190,14 @@ func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
 
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED}
 
+	canceled, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		windows.CloseHandle(port)
+		windows.CloseHandle(job)
+
+		return nil, err
+	}
+
 	var (
 		launch         sync.Mutex
 		termination    time.Time
@@ -213,6 +218,7 @@ func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
 
 		if termination.IsZero() {
 			termination = time.Now()
+			terminationErr = windows.SetEvent(canceled)
 		}
 
 		err := windows.TerminateJobObject(job, 1)
@@ -227,6 +233,7 @@ func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
 
 		windows.CloseHandle(port)
 		windows.CloseHandle(job)
+		windows.CloseHandle(canceled)
 
 		return nil, err
 	}
@@ -242,6 +249,7 @@ func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
 		killErr := cmd.Process.Kill()
 		terminationErr = errors.Join(terminationErr, killErr)
 		termination = time.Now()
+		terminationErr = errors.Join(terminationErr, windows.SetEvent(canceled))
 	}
 
 	launch.Unlock()
@@ -250,12 +258,13 @@ func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
 
 	go func() {
 		defer windows.CloseHandle(port)
+		defer windows.CloseHandle(canceled)
 
 		if process != 0 {
 			defer windows.CloseHandle(process)
 		}
 
-		waitErr := waitSessionProcess(process, &launch, &termination)
+		waitErr := waitSessionProcess(process, canceled, &launch, &termination)
 
 		launch.Lock()
 
@@ -280,35 +289,43 @@ func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
 	return done, nil
 }
 
-func waitSessionProcess(process windows.Handle, mutex *sync.Mutex, termination *time.Time) error {
-	for {
-		status, err := windows.WaitForSingleObject(process, 10)
-		if err != nil {
-			return fmt.Errorf("wait for OpenVMM: %w", err)
-		}
+func waitSessionProcess(process, canceled windows.Handle, mutex *sync.Mutex, termination *time.Time) error {
+	handles := []windows.Handle{process, canceled}
 
-		if status == windows.WAIT_OBJECT_0 {
-			return nil
-		}
-
-		mutex.Lock()
-		timedOut := !termination.IsZero() && time.Since(*termination) >= shutdownGrace
-		mutex.Unlock()
-
-		if timedOut {
-			return errors.New("OpenVMM did not exit after termination")
-		}
+	status, err := windows.WaitForMultipleObjects(handles, false, windows.INFINITE)
+	if err != nil {
+		return fmt.Errorf("wait for OpenVMM: %w", err)
 	}
+
+	if status == windows.WAIT_OBJECT_0 {
+		return nil
+	}
+
+	if status != windows.WAIT_OBJECT_0+1 {
+		return fmt.Errorf("unexpected OpenVMM wait status: %d", status)
+	}
+
+	mutex.Lock()
+	remaining := max(shutdownGrace-time.Since(*termination), 0)
+	mutex.Unlock()
+
+	timeout := uint32((remaining + time.Millisecond - 1) / time.Millisecond)
+
+	status, err = windows.WaitForSingleObject(process, timeout)
+	if err != nil {
+		return fmt.Errorf("confirm OpenVMM termination: %w", err)
+	}
+
+	if status != windows.WAIT_OBJECT_0 {
+		return errors.New("OpenVMM did not exit after termination")
+	}
+
+	return nil
 }
 
 func waitSessionJob(job, port windows.Handle) error {
 	deadline := time.Now().Add(shutdownGrace)
 	processes := make([]windows.Handle, 0, 8)
-
-	var (
-		observed uint32
-		zero     bool
-	)
 
 	defer func() {
 		for _, process := range processes {
@@ -330,10 +347,7 @@ func waitSessionJob(job, port windows.Handle) error {
 		}
 
 		if err == nil {
-			switch message {
-			case jobNewProcess:
-				observed++
-
+			if message == jobNewProcess {
 				process, openErr := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 				if openErr != nil && !errors.Is(openErr, windows.ERROR_INVALID_PARAMETER) {
 					return fmt.Errorf("open OpenVMM worker for exit confirmation: %w", openErr)
@@ -357,10 +371,14 @@ func waitSessionJob(job, port windows.Handle) error {
 						windows.CloseHandle(process)
 					}
 				}
-			case jobActiveProcessZero:
-				zero = true
 			}
 		}
+
+		// Notifications are best-effort hints for retaining process handles,
+		// not a completion ledger. Drain available hints before accepting the
+		// authoritative active count, even if NEW_PROCESS or ACTIVE_PROCESS_ZERO
+		// notifications were lost.
+		drained := errors.Is(err, windows.WAIT_TIMEOUT)
 
 		var accounting sessionJobAccounting
 
@@ -369,7 +387,7 @@ func waitSessionJob(job, port windows.Handle) error {
 			return fmt.Errorf("query OpenVMM job completion: %w", err)
 		}
 
-		if (zero || accounting.total == 0) && accounting.active == 0 && observed == accounting.total {
+		if drained && accounting.active == 0 {
 			allExited := true
 
 			for _, process := range processes {
@@ -391,7 +409,7 @@ func waitSessionJob(job, port windows.Handle) error {
 		}
 
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("OpenVMM job completion unconfirmed: %d active processes, %d of %d process notifications", accounting.active, observed, accounting.total)
+			return fmt.Errorf("OpenVMM job completion unconfirmed: %d active processes", accounting.active)
 		}
 	}
 }

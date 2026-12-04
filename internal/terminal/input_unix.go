@@ -158,5 +158,11 @@ func WriteFile(ctx context.Context, file *os.File, data []byte) (int, error) {
 		file.SetWriteDeadline(time.Time{})
 	}()
 
-	return file.Write(data)
+	count, err := file.Write(data)
+
+	if ctx.Err() != nil && errors.Is(err, os.ErrDeadlineExceeded) {
+		return count, ctx.Err()
+	}
+
+	return count, err
 }

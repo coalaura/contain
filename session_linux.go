@@ -48,6 +48,11 @@ func isolateSupervisor() error {
 }
 
 func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+
 	var (
 		process        sync.Mutex
 		termination    time.Time
@@ -55,10 +60,12 @@ func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
 	)
 
 	reaped := false
+	pidfd := -1
 
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid:   true,
 		Pdeathsig: syscall.SIGKILL,
+		PidFD:     &pidfd,
 	}
 
 	cmd.Cancel = func() error {
@@ -71,6 +78,7 @@ func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
 
 		if termination.IsZero() {
 			termination = time.Now()
+			_, terminationErr = writer.Write([]byte{1})
 		}
 
 		err := killSessionGroup(cmd.Process.Pid)
@@ -83,6 +91,9 @@ func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
 	done := make(chan error, 1)
 
 	go func() {
+		defer reader.Close()
+		defer writer.Close()
+
 		// PR_SET_PDEATHSIG watches the creating Linux thread, not the Go
 		// process. Keep that thread alive and locked until the child is reaped.
 		runtime.LockOSThread()
@@ -95,32 +106,13 @@ func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
 			return
 		}
 
-		// Observe exit without reaping: the PID/PGID cannot be reused before
-		// remaining workers in the group have been killed.
-		var info unix.Siginfo
-
-		for {
-			err = unix.Waitid(unix.P_PID, cmd.Process.Pid, &info, unix.WEXITED|unix.WNOWAIT|unix.WNOHANG, nil)
-			if errors.Is(err, unix.EINTR) {
-				continue
-			}
-
-			process.Lock()
-			timedOut := !termination.IsZero() && time.Since(termination) >= shutdownGrace
-			process.Unlock()
-
-			if err != nil || info.Signo != 0 {
-				break
-			}
-
-			if timedOut {
-				err = errors.New("OpenVMM did not exit after SIGKILL")
-
-				break
-			}
-
-			time.Sleep(10 * time.Millisecond)
+		if pidfd >= 0 {
+			defer unix.Close(pidfd)
 		}
+
+		// pidfd readiness observes exit without reaping: the PID/PGID cannot
+		// be reused before remaining workers in the group have been killed.
+		err = waitSessionProcess(pidfd, reader, &process, &termination)
 
 		process.Lock()
 
@@ -144,8 +136,59 @@ func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
 		done <- cmd.Wait()
 	}()
 
-	err := <-started
+	err = <-started
 	return done, err
+}
+
+func waitSessionProcess(pidfd int, canceled *os.File, mutex *sync.Mutex, termination *time.Time) error {
+	if pidfd < 0 {
+		return errors.New("OpenVMM pidfd is unavailable")
+	}
+
+	poll := []unix.PollFd{
+		{Fd: int32(pidfd), Events: unix.POLLIN},
+		{Fd: int32(canceled.Fd()), Events: unix.POLLIN},
+	}
+
+	for {
+		timeout := -1
+
+		mutex.Lock()
+
+		if !termination.IsZero() {
+			remaining := max(shutdownGrace-time.Since(*termination), 0)
+			timeout = int((remaining + time.Millisecond - 1) / time.Millisecond)
+		}
+
+		mutex.Unlock()
+
+		count, err := unix.Poll(poll, timeout)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+
+		if err != nil {
+			return fmt.Errorf("wait for OpenVMM: %w", err)
+		}
+
+		if poll[0].Revents&unix.POLLIN != 0 {
+			return nil
+		}
+
+		if count == 0 {
+			return errors.New("OpenVMM did not exit after SIGKILL")
+		}
+
+		if poll[0].Revents != 0 || poll[1].Revents & ^int16(unix.POLLIN) != 0 {
+			return errors.New("unexpected OpenVMM wait events")
+		}
+
+		// The cancellation byte is only a wakeup. Stop watching it and use
+		// the original termination deadline for the remaining pidfd wait.
+		if poll[1].Revents != 0 {
+			poll[1].Fd = -1
+		}
+	}
 }
 
 func killSessionGroup(pid int) error {

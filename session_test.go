@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -135,8 +136,8 @@ func TestSessionBlockedInputCancellation(t *testing.T) {
 
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Fatal("blocked input write succeeded without a reader")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("blocked input write returned %v, want context cancellation", err)
 		}
 	case <-time.After(time.Second):
 		// Unblock the writer before closing its handle on synchronous Windows pipes.
