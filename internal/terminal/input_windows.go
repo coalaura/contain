@@ -72,55 +72,12 @@ func relayRedirectedInput(ctx context.Context, output io.Writer, resize *Resize)
 }
 
 func relayStreamInput(ctx context.Context, output io.Writer) error {
-	// Redirected reads can be synchronous. Pin their thread so cancellation cannot
-	// interrupt unrelated I/O, and finish cancellation before releasing it.
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-
-	var thread windows.Handle
-
-	process := windows.CurrentProcess()
-
-	err := windows.DuplicateHandle(process, windows.CurrentThread(), process, &thread, 0, false, windows.DUPLICATE_SAME_ACCESS)
+	stop, err := cancelSynchronousInput(ctx, os.Stdin, false)
 	if err != nil {
 		return err
 	}
 
-	defer windows.CloseHandle(thread)
-
-	done := make(chan struct{})
-	canceled := make(chan struct{})
-
-	stop := context.AfterFunc(ctx, func() {
-		defer close(canceled)
-
-		// Redirected stdin may use the runtime poller instead of synchronous I/O.
-		os.Stdin.SetReadDeadline(time.Now())
-
-		// Retry to cover cancellation between the context check and Read.
-		ticker := time.NewTicker(10 * time.Millisecond)
-		defer ticker.Stop()
-
-		for {
-			cancelSynchronousIO.Call(uintptr(thread))
-
-			select {
-			case <-done:
-				return
-			case <-ticker.C:
-			}
-		}
-	})
-
-	defer func() {
-		close(done)
-
-		if !stop() {
-			<-canceled
-		}
-
-		os.Stdin.SetReadDeadline(time.Time{})
-	}()
+	defer stop()
 
 	var buffer [4096]byte
 
@@ -150,4 +107,91 @@ func relayStreamInput(ctx context.Context, output io.Writer) error {
 			return err
 		}
 	}
+}
+
+func WriteFile(ctx context.Context, file *os.File, data []byte) (int, error) {
+	stop, err := cancelSynchronousInput(ctx, file, true)
+	if err != nil {
+		return 0, err
+	}
+
+	defer stop()
+
+	if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+
+	count, err := file.Write(data)
+
+	if ctx.Err() != nil {
+		return count, ctx.Err()
+	}
+
+	return count, err
+}
+
+func cancelSynchronousInput(ctx context.Context, file *os.File, writing bool) (func(), error) {
+	// Redirected reads can be synchronous. Pin their thread so cancellation cannot
+	// interrupt unrelated I/O, and finish cancellation before releasing it.
+	runtime.LockOSThread()
+
+	var thread windows.Handle
+
+	process := windows.CurrentProcess()
+
+	err := windows.DuplicateHandle(process, windows.CurrentThread(), process, &thread, 0, false, windows.DUPLICATE_SAME_ACCESS)
+	if err != nil {
+		runtime.UnlockOSThread()
+
+		return nil, err
+	}
+
+	done := make(chan struct{})
+	canceled := make(chan struct{})
+
+	stop := context.AfterFunc(ctx, func() {
+		defer close(canceled)
+
+		// Redirected stdin may use the runtime poller instead of synchronous I/O.
+		if file != nil {
+			if writing {
+				file.SetWriteDeadline(time.Now())
+			} else {
+				file.SetReadDeadline(time.Now())
+			}
+		}
+
+		// Retry to cover cancellation between the context check and Read.
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+
+		for {
+			cancelSynchronousIO.Call(uintptr(thread))
+
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+			}
+		}
+	})
+
+	return func() {
+		close(done)
+
+		if !stop() {
+			<-canceled
+		}
+
+		if file != nil {
+			if writing {
+				file.SetWriteDeadline(time.Time{})
+			} else {
+				file.SetReadDeadline(time.Time{})
+			}
+		}
+
+		windows.CloseHandle(thread)
+		runtime.UnlockOSThread()
+	}, nil
 }

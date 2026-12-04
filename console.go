@@ -66,6 +66,10 @@ func (c *console) waitSignal(ctx context.Context, timeout time.Duration, detect 
 }
 
 func (c *console) readUntil(ctx context.Context, timeout time.Duration, match func(byte) (bool, consoleSignal)) (consoleSignal, []byte, error) {
+	if ctx.Err() != nil {
+		return signalNone, nil, ctx.Err()
+	}
+
 	deadline := time.Now().Add(timeout)
 
 	d, ok := ctx.Deadline()
@@ -122,6 +126,10 @@ func (c *console) sendLine(ctx context.Context, text string) error {
 }
 
 func (c *console) send(ctx context.Context, text string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
 	deadline := time.Now().Add(5 * time.Second)
 
 	d, ok := ctx.Deadline()
@@ -193,17 +201,17 @@ func ConnectConsole(ctx context.Context, address string, output io.Writer) (*con
 }
 
 func InitializeGuest(ctx context.Context, con *console, login ConfigLogin, mounts []mount.Mount) error {
+	err := mount.Validate(mounts)
+	if err != nil {
+		return err
+	}
+
 	if login.Username == "" {
 		login.Username = "root"
 	}
 
 	if strings.ContainsAny(login.Username, "\r\n\x00") || login.Username == "" {
 		return errors.New("invalid guest username")
-	}
-
-	err := mount.Validate(mounts)
-	if err != nil {
-		return err
 	}
 
 	_, err = con.waitSignal(ctx, 90*time.Second, func(prompt *consolePrompt) consoleSignal {
@@ -299,10 +307,14 @@ func InitializeGuest(ctx context.Context, con *console, login ConfigLogin, mount
 		return fmt.Errorf("prepare guest shutdown: %w", err)
 	}
 
+	return nil
+}
+
+func initializeGuestMounts(ctx context.Context, con *console, mounts []mount.Mount) error {
 	directory := "/"
 
 	if len(mounts) > 0 {
-		err = mountGuestFilesystems(ctx, con, mounts)
+		err := mountGuestFilesystems(ctx, con, mounts)
 		if err != nil {
 			return err
 		}
@@ -310,7 +322,7 @@ func InitializeGuest(ctx context.Context, con *console, login ConfigLogin, mount
 		directory = mounts[0].GuestPath
 	}
 
-	err = con.runShell(ctx, "cd "+shellQuote(directory))
+	err := con.runShell(ctx, "cd "+shellQuote(directory))
 	if err != nil {
 		return fmt.Errorf("change guest directory to %s: %w", directory, err)
 	}

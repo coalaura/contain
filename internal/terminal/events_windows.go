@@ -3,6 +3,7 @@ package terminal
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -159,7 +160,7 @@ func watchTerminalResize(resize *Resize) func() {
 	return func() {}
 }
 
-func relayConsoleInput(ctx context.Context, input windows.Handle, output io.Writer, resize *Resize) error {
+func relayConsoleInput(ctx context.Context, input windows.Handle, output io.Writer, resize *Resize) (result error) {
 	var mode uint32
 
 	err := windows.GetConsoleMode(input, &mode)
@@ -179,7 +180,22 @@ func relayConsoleInput(ctx context.Context, input windows.Handle, output io.Writ
 		return err
 	}
 
-	defer windows.SetConsoleMode(input, mode)
+	defer func() {
+		if ctx.Err() != nil {
+			result = nil
+		}
+
+		result = errors.Join(result, windows.SetConsoleMode(input, mode))
+	}()
+
+	// Another attached console reader can consume readiness before our read.
+	// Cancel the pinned ReadConsoleInputW as well as the readiness wait.
+	stopIO, err := cancelSynchronousInput(ctx, nil, false)
+	if err != nil {
+		return err
+	}
+
+	defer stopIO()
 
 	canceled, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {

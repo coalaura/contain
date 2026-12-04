@@ -195,8 +195,12 @@ func main() {
 
 	exitCode := 0
 	guestExit, guestExited := errors.AsType[guestExitError](err)
+	_, cleanupFailed := errors.AsType[*processCleanupError](err)
 
-	if session != nil && session.failure != nil {
+	if cleanupFailed {
+		reportSessionError(err)
+		exitCode = 1
+	} else if session != nil && session.failure != nil {
 		reportSessionError(session.failure)
 		exitCode = 1
 	} else if errors.Is(err, context.Canceled) {

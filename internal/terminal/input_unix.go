@@ -7,11 +7,60 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strconv"
+	"time"
 
 	"golang.org/x/sys/unix"
+	"golang.org/x/term"
 )
 
-func RelayInput(ctx context.Context, output io.Writer, resize *Resize) error {
+func RelayInput(ctx context.Context, output io.Writer, resize *Resize) (result error) {
+	descriptor := int(os.Stdin.Fd())
+	interactive := term.IsTerminal(descriptor)
+
+	if interactive {
+		// stdin and stdout can share an open file description. Reopen the tty
+		// so nonblocking reads do not also make terminal output nonblocking.
+		input, err := unix.Open("/proc/self/fd/"+strconv.Itoa(descriptor), unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+
+		defer unix.Close(input)
+
+		descriptor = input
+	}
+
+	flags, err := unix.FcntlInt(uintptr(descriptor), unix.F_GETFL, 0)
+	if err != nil {
+		return err
+	}
+
+	err = unix.SetNonblock(descriptor, true)
+	if err != nil {
+		return err
+	}
+
+	defer func() {
+		_, restoreErr := unix.FcntlInt(uintptr(descriptor), unix.F_SETFL, flags)
+		result = errors.Join(result, restoreErr)
+	}()
+
+	if interactive {
+		state, err := term.MakeRaw(descriptor)
+		if err != nil {
+			return err
+		}
+
+		defer func() {
+			if ctx.Err() != nil {
+				result = nil
+			}
+
+			result = errors.Join(result, term.Restore(descriptor, state))
+		}()
+	}
+
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return err
@@ -38,7 +87,7 @@ func RelayInput(ctx context.Context, output io.Writer, resize *Resize) error {
 
 	// A cancellation pipe wakes the blocking wait without periodic timeouts.
 	poll := []unix.PollFd{
-		{Fd: int32(os.Stdin.Fd()), Events: unix.POLLIN},
+		{Fd: int32(descriptor), Events: unix.POLLIN},
 		{Fd: int32(reader.Fd()), Events: unix.POLLIN},
 	}
 
@@ -60,7 +109,13 @@ func RelayInput(ctx context.Context, output io.Writer, resize *Resize) error {
 			return ctx.Err()
 		}
 
-		count, err := os.Stdin.Read(buffer[:])
+		// Read nonblocking after poll: another attached terminal reader can
+		// consume the readiness notification before this goroutine runs.
+		count, err := unix.Read(descriptor, buffer[:])
+		if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
+			continue
+		}
+
 		if count > 0 {
 			_, writeErr := output.Write(buffer[:count])
 			if writeErr != nil {
@@ -69,11 +124,39 @@ func RelayInput(ctx context.Context, output io.Writer, resize *Resize) error {
 		}
 
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-
 			return err
 		}
+
+		if count == 0 {
+			return nil
+		}
 	}
+}
+
+func WriteFile(ctx context.Context, file *os.File, data []byte) (int, error) {
+	if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+
+	err := file.SetWriteDeadline(time.Time{})
+	if err != nil {
+		return 0, err
+	}
+
+	done := make(chan struct{})
+
+	stop := context.AfterFunc(ctx, func() {
+		file.SetWriteDeadline(time.Now())
+		close(done)
+	})
+
+	defer func() {
+		if !stop() {
+			<-done
+		}
+
+		file.SetWriteDeadline(time.Time{})
+	}()
+
+	return file.Write(data)
 }

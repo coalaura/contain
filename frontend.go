@@ -20,12 +20,21 @@ type sessionPipe struct {
 	writer *os.File
 }
 
+type sessionInputWriter struct {
+	ctx  context.Context
+	file *os.File
+}
+
+func (writer sessionInputWriter) Write(data []byte) (int, error) {
+	return terminal.WriteFile(writer.ctx, writer.file, data)
+}
+
 func (pipe sessionPipe) close() {
 	pipe.reader.Close()
 	pipe.writer.Close()
 }
 
-func runFrontend(ctx context.Context) error {
+func runFrontend(ctx context.Context) (result error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
@@ -35,6 +44,26 @@ func runFrontend(ctx context.Context) error {
 	// stdio and two control endpoints are duplicated into the supervisor.
 	var pipes [5]sessionPipe
 
+	defer func() {
+		closed := make(chan struct{})
+
+		go func() {
+			defer close(closed)
+
+			for _, pipe := range pipes {
+				if pipe.reader != nil {
+					pipe.close()
+				}
+			}
+		}()
+
+		select {
+		case <-closed:
+		case <-time.After(shutdownGrace):
+			result = errors.Join(result, errors.New("session pipes did not close after cancellation"))
+		}
+	}()
+
 	for index := range pipes {
 		reader, writer, pipeErr := newSessionPipe()
 		if pipeErr != nil {
@@ -42,7 +71,6 @@ func runFrontend(ctx context.Context) error {
 		}
 
 		pipes[index] = sessionPipe{reader: reader, writer: writer}
-		defer pipes[index].close()
 	}
 
 	input := pipes[0]
@@ -73,13 +101,16 @@ func runFrontend(ctx context.Context) error {
 	ready.writer.Close()
 
 	requested := make(chan struct{})
+	inputCtx, stopInput := context.WithCancel(context.Background())
+	defer stopInput()
 
 	var once sync.Once
 
 	request := func() {
 		once.Do(func() {
 			close(requested)
-			lifetime.writer.Close()
+			stopInput()
+			go lifetime.writer.Close()
 		})
 	}
 
@@ -119,24 +150,38 @@ func runFrontend(ctx context.Context) error {
 		}
 	}()
 
-	inputCtx, stopInput := context.WithCancel(context.Background())
-	defer stopInput()
-
 	var (
-		state  *term.State
-		resize *terminal.Resize
+		inputDone chan struct{}
+		resize    *terminal.Resize
 	)
 
 	defer func() {
 		request()
 
-		if resize != nil {
-			resize.Close()
+		stopped := make(chan error, 1)
+
+		go func() {
+			if inputDone != nil {
+				<-inputDone
+			}
+
+			var err error
+
+			if resize != nil {
+				err = resize.Close()
+			}
+
+			stopped <- err
+		}()
+
+		select {
+		case err := <-stopped:
+			result = errors.Join(result, err)
+		case <-time.After(shutdownGrace):
+			result = errors.Join(result, errors.New("terminal input did not stop after cancellation"))
 		}
 
-		if state != nil {
-			term.Restore(int(os.Stdin.Fd()), state)
-		}
+		result = errors.Join(result, supervisorResult(nil, failures))
 	}()
 
 	contextDone := ctx.Done()
@@ -166,22 +211,19 @@ func runFrontend(ctx context.Context) error {
 			stopInput()
 
 			// Allow the supervisor's grace period and bounded cleanup to complete.
-			timer = time.NewTimer(hostShutdownGrace + 3*shutdownGrace)
+			timer = time.NewTimer(hostShutdownGrace + 6*shutdownGrace)
 			deadline = timer.C
 		case <-deadline:
-			cmd.Process.Kill()
+			killErr := cmd.Process.Kill()
 
-			return errors.New("session supervisor did not finish shutdown")
+			return errors.Join(errors.New("session supervisor did not finish shutdown"), killErr)
 		case <-started:
 			started = nil
 
-			if term.IsTerminal(int(os.Stdin.Fd())) {
-				state, err = term.MakeRaw(int(os.Stdin.Fd()))
-				if err != nil {
-					fail(err)
+			if channelClosed(requested) || ctx.Err() != nil {
+				request()
 
-					continue
-				}
+				continue
 			}
 
 			descriptor := terminal.Descriptor()
@@ -192,10 +234,7 @@ func runFrontend(ctx context.Context) error {
 					binary.LittleEndian.PutUint16(frame[:2], uint16(columns))
 					binary.LittleEndian.PutUint16(frame[2:], uint16(rows))
 
-					_, writeErr := lifetime.writer.Write(frame[:])
-					if writeErr != nil {
-						request()
-					}
+					_, writeErr := terminal.WriteFile(inputCtx, lifetime.writer, frame[:])
 
 					return writeErr
 				})
@@ -209,9 +248,17 @@ func runFrontend(ctx context.Context) error {
 				}()
 			}
 
-			go forwardSessionInput(inputCtx, input.writer, resize, state != nil, request, fail)
+			inputDone = make(chan struct{})
+			interactive := term.IsTerminal(int(os.Stdin.Fd()))
+
+			go func() {
+				defer close(inputDone)
+
+				forwardSessionInput(inputCtx, input.writer, resize, interactive, request, fail)
+			}()
 		case waitErr := <-exited:
 			stopInput()
+
 			// A terminal writer may be blocked indefinitely. It must not hold up
 			// exit status propagation or terminal restoration after the VM exits.
 			drain := time.NewTimer(shutdownGrace)
@@ -233,9 +280,14 @@ func runFrontend(ctx context.Context) error {
 func forwardSessionInput(ctx context.Context, output *os.File, resize *terminal.Resize, interactive bool, request func(), fail func(error)) {
 	defer output.Close()
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	writer := sessionInputWriter{ctx: ctx, file: output}
+
 	if !interactive {
-		err := terminal.RelayInput(ctx, output, resize)
-		if err != nil && ctx.Err() == nil {
+		err := terminal.RelayInput(ctx, writer, resize)
+		if err != nil && !errors.Is(err, context.Canceled) {
 			fail(err)
 		}
 
@@ -244,6 +296,7 @@ func forwardSessionInput(ctx context.Context, output *os.File, resize *terminal.
 
 	shutdown := make(chan struct{})
 	input := terminal.NewInput(shutdown)
+	forwardDone := make(chan struct{})
 
 	go func() {
 		select {
@@ -254,22 +307,26 @@ func forwardSessionInput(ctx context.Context, output *os.File, resize *terminal.
 	}()
 
 	go func() {
-		err := input.Forward(ctx, output)
+		defer close(forwardDone)
+
+		err := input.Forward(ctx, writer)
 		if err != nil && ctx.Err() == nil {
 			fail(err)
 		}
 	}()
 
 	err := terminal.RelayInput(ctx, input, resize)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		fail(err)
+	}
 
 	if ctx.Err() == nil {
-		if err != nil {
-			fail(err)
-		}
-
 		// EOF on an actual terminal is a hangup; redirected EOF only ends input.
 		request()
 	}
+
+	cancel()
+	<-forwardDone
 }
 
 func forwardSessionOutput(output io.Writer, input io.Reader, fail func(error), done chan<- struct{}) {
@@ -301,7 +358,10 @@ func supervisorResult(err error, failures <-chan error) error {
 
 func reportSessionError(err error) {
 	report := func() {
-		if errors.Is(err, context.Canceled) {
+		_, cleanupFailed := errors.AsType[*processCleanupError](err)
+		if cleanupFailed {
+			log.Errorln(err)
+		} else if errors.Is(err, context.Canceled) {
 			log.Infoln("Session canceled.")
 		} else {
 			log.Errorln(err)

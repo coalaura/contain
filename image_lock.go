@@ -35,5 +35,18 @@ func lockImage(directory string) (*os.File, error) {
 		return nil, fmt.Errorf("image %q is in use by another contain operation; stop it before continuing", name)
 	}
 
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+
+		return nil, err
+	}
+
+	if info.Size() != 0 {
+		file.Close()
+
+		return nil, fmt.Errorf("image %q has unconfirmed OpenVMM cleanup; verify its workers have exited, then clear the contents of %s before retrying", name, file.Name())
+	}
+
 	return file, nil
 }

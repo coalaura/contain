@@ -12,7 +12,7 @@ import (
 
 const hostShutdownGrace = 30 * time.Second
 
-func waitHostShutdown(ctx context.Context, requested, exited <-chan struct{}, ready <-chan *terminal.Resize, output io.Writer, grace time.Duration, logger *slog.Logger) error {
+func waitHostShutdown(ctx context.Context, requested, exited <-chan struct{}, ready <-chan *terminal.Resize, output io.Writer, grace time.Duration, requestedAt *time.Time, logger *slog.Logger) error {
 	select {
 	case <-exited:
 		return nil
@@ -21,7 +21,7 @@ func waitHostShutdown(ctx context.Context, requested, exited <-chan struct{}, re
 	case <-requested:
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(ctx, grace)
+	shutdownCtx, cancel := context.WithDeadline(ctx, requestedAt.Add(grace))
 	defer cancel()
 
 	logger.Info("host_shutdown_requested", "grace_seconds", grace.Seconds())
@@ -54,7 +54,7 @@ func waitHostShutdown(ctx context.Context, requested, exited <-chan struct{}, re
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-shutdownCtx.Done():
-			return fmt.Errorf("guest did not shut down within %s; VM was forcibly stopped", grace)
+			return fmt.Errorf("guest did not shut down within %s; requesting forced termination", grace)
 		case err := <-done:
 			done = nil
 

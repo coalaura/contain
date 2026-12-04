@@ -24,6 +24,10 @@ const (
 )
 
 func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) error {
+	if channelClosed(session.requested) {
+		return nil
+	}
+
 	err := validateStartupClean(config.Machine.Clean, mounts)
 	if err != nil {
 		return err
@@ -35,6 +39,10 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 	}
 
 	defer lock.Close()
+
+	if channelClosed(session.requested) {
+		return nil
+	}
 
 	err = cleanStartup(ctx, temporary)
 	if err != nil {
@@ -73,6 +81,15 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 	logger.Info("session_start", "processors", config.Machine.Processors, "memory_gib", config.Machine.Memory)
 
 	err = runOpenVMM(ctx, output, networkOutput, logger, mounts, snapshots, command, temporary)
+
+	_, unsafe := errors.AsType[*processCleanupError](err)
+	if unsafe {
+		// The OS releases locks when the supervisor exits, even if a worker is
+		// stuck in the kernel. Leave a fail-closed marker in the existing lock.
+		_, markErr := lock.WriteString("OpenVMM cleanup could not be confirmed. Verify workers have exited before clearing this file.\n")
+		err = errors.Join(err, markErr, lock.Sync())
+	}
+
 	if err != nil {
 		fmt.Fprintln(output, err)
 	}
@@ -88,7 +105,22 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 	return errors.Join(err, closeErr, networkCloseErr, healthCloseErr)
 }
 
-func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *slog.Logger, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) error {
+func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *slog.Logger, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) (result error) {
+	startupCtx, stopStartup := session.startupContext(ctx)
+	defer stopStartup()
+
+	if startupCtx.Err() != nil {
+		return startupCtx.Err()
+	}
+
+	cleanupSafe := true
+
+	cleanupIfSafe := func(cleanup func()) {
+		if cleanupSafe {
+			cleanup()
+		}
+	}
+
 	err := validateNetworkShares(mounts, snapshots)
 	if err != nil {
 		return err
@@ -110,47 +142,59 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		return err
 	}
 
+	if startupCtx.Err() != nil {
+		return startupCtx.Err()
+	}
+
 	gateway, err := network.Start(ctx, config.Machine.Network, config.Machine.DNS, authority, credentials, networkOutput)
 	if err != nil {
 		return err
 	}
 
-	defer gateway.Close()
+	defer func() {
+		if cleanupSafe {
+			gateway.Close()
+		}
+	}()
 
 	address, cleanup, err := consoleAddress()
 	if err != nil {
 		return err
 	}
 
-	defer cleanup()
+	defer cleanupIfSafe(cleanup)
 
 	healthAddress, cleanupHealth, err := consoleAddress()
 	if err != nil {
 		return err
 	}
 
-	defer cleanupHealth()
+	defer cleanupIfSafe(cleanupHealth)
 
 	helperDirectory, cleanupHelper, err := prepareGuestHelper(config.Machine.directory, authority.PublicCertificate())
 	if err != nil {
 		return err
 	}
 
-	defer cleanupHelper()
+	defer cleanupIfSafe(cleanupHelper)
 
 	resizeAddress, cleanupResize, err := consoleAddress()
 	if err != nil {
 		return err
 	}
 
-	defer cleanupResize()
+	defer cleanupIfSafe(cleanupResize)
+
+	if startupCtx.Err() != nil {
+		return startupCtx.Err()
+	}
 
 	snapshotDirectory, cleanupSnapshots, err := snapshot.Prepare(config.Machine.directory, snapshots)
 	if err != nil {
 		return err
 	}
 
-	defer cleanupSnapshots()
+	defer cleanupIfSafe(cleanupSnapshots)
 
 	args, err := openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, gateway.Path(), mounts, temporary)
 	if err != nil {
@@ -181,6 +225,10 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 	cmd.Stdin = stdinReader
 
 	start := time.Now()
+
+	if startupCtx.Err() != nil {
+		return startupCtx.Err()
+	}
 
 	processDone, err := startSessionProcess(cmd)
 	if err != nil {
@@ -220,6 +268,14 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		stopProcess()
 		<-exited
 
+		_, unsafe := errors.AsType[*processCleanupError](processErr)
+		if unsafe {
+			cleanupSafe = false
+			result = errors.Join(result, processErr)
+
+			return
+		}
+
 		warnDiskUsage(output)
 	}()
 
@@ -234,6 +290,8 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	log.Subln("Initializing guest...")
 
+	// Authentication and the helper export are needed to bring up the shutdown
+	// channel. Optional initialization starts only after that channel is ready.
 	err = InitializeGuest(consoleCtx, con, config.Machine.Login, mounts)
 	if err != nil {
 		return startupError(ctx, exited, &processErr, err)
@@ -252,7 +310,12 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	defer func() {
 		if !startupComplete && channelClosed(session.requested) {
-			relayTerminal(ctx, con, exited, session.stdout)
+			result = relayTerminal(ctx, con, exited, session.stdout)
+
+			// A guest may close its console before poweroff finishes. The original
+			// shutdown deadline still owns escalation, not startup's cleanup defer.
+			<-exited
+			result = errors.Join(result, processErr)
 		}
 	}()
 
@@ -260,32 +323,53 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		return nil
 	}
 
-	err = copyGuestSnapshots(consoleCtx, con, snapshots)
-	if err != nil {
-		return startupError(ctx, exited, &processErr, err)
-	}
-
-	err = initializeGuestNetwork(consoleCtx, con)
+	err = initializeGuestMounts(startupCtx, con, mounts)
 	if err != nil {
 		return err
 	}
 
-	stopHealth := startGuestHealth(consoleCtx, con, healthAddress, logger)
+	if channelClosed(session.requested) {
+		return nil
+	}
+
+	err = copyGuestSnapshots(startupCtx, con, snapshots)
+	if err != nil {
+		return startupError(ctx, exited, &processErr, err)
+	}
+
+	if channelClosed(session.requested) {
+		return nil
+	}
+
+	err = initializeGuestNetwork(startupCtx, con)
+	if err != nil {
+		return err
+	}
+
+	if channelClosed(session.requested) {
+		return nil
+	}
+
+	stopHealth := startGuestHealth(startupCtx, con, healthAddress, logger)
 	defer stopHealth()
 
-	err = gateway.WaitReady(consoleCtx)
+	err = gateway.WaitReady(startupCtx)
 	if err != nil {
 		return err
 	}
 
 	if adapter == "opencode" {
-		err = con.runShell(consoleCtx, "export OPENCODE_AUTH_CONTENT="+shellQuote(credentials.Placeholder()))
+		if channelClosed(session.requested) {
+			return nil
+		}
+
+		err = con.runShell(startupCtx, "export OPENCODE_AUTH_CONTENT="+shellQuote(credentials.Placeholder()))
 		if err != nil {
 			return err
 		}
 
 		if credentials.Configuration() != "" {
-			err = con.runShell(consoleCtx, "export OPENCODE_CONFIG_CONTENT="+shellQuote(credentials.Configuration()))
+			err = con.runShell(startupCtx, "export OPENCODE_CONFIG_CONTENT="+shellQuote(credentials.Configuration()))
 			if err != nil {
 				return err
 			}
@@ -294,7 +378,11 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	// A fast command may power off before its readiness marker is read. Keep
 	// draining buffered console output even after the OpenVMM process exits.
-	err = con.startCommand(ctx, command)
+	if channelClosed(session.requested) {
+		return nil
+	}
+
+	err = con.startCommand(startupCtx, command)
 	if err != nil {
 		return startupError(ctx, exited, &processErr, err)
 	}

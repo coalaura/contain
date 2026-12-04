@@ -4,15 +4,38 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+const (
+	jobActiveProcessZero = 4
+	jobNewProcess        = 6
+)
+
+type sessionJobAccounting struct {
+	userTime       int64
+	kernelTime     int64
+	periodUserTime int64
+	periodKernel   int64
+	pageFaults     uint32
+	total          uint32
+	active         uint32
+	terminated     uint32
+}
+
+type sessionJobCompletion struct {
+	key  uintptr
+	port windows.Handle
+}
 
 var isProcessInJob = windows.NewLazySystemDLL("kernel32.dll").NewProc("IsProcessInJob")
 
@@ -151,9 +174,32 @@ func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
 		return nil, err
 	}
 
+	port, err := windows.CreateIoCompletionPort(windows.InvalidHandle, 0, 0, 1)
+	if err != nil {
+		windows.CloseHandle(job)
+
+		return nil, err
+	}
+
+	completion := sessionJobCompletion{key: 1, port: port}
+
+	_, err = windows.SetInformationJobObject(job, windows.JobObjectAssociateCompletionPortInformation, uintptr(unsafe.Pointer(&completion)), uint32(unsafe.Sizeof(completion)))
+	if err != nil {
+		windows.CloseHandle(port)
+		windows.CloseHandle(job)
+
+		return nil, err
+	}
+
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED}
 
-	var launch sync.Mutex
+	var (
+		launch         sync.Mutex
+		termination    time.Time
+		terminationErr error
+	)
+
+	closed := false
 
 	launch.Lock()
 
@@ -161,43 +207,193 @@ func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
 		launch.Lock()
 		defer launch.Unlock()
 
-		return windows.TerminateJobObject(job, 1)
+		if closed {
+			return os.ErrProcessDone
+		}
+
+		if termination.IsZero() {
+			termination = time.Now()
+		}
+
+		err := windows.TerminateJobObject(job, 1)
+		terminationErr = errors.Join(terminationErr, err)
+
+		return err
 	}
 
 	err = cmd.Start()
 	if err != nil {
 		launch.Unlock()
 
+		windows.CloseHandle(port)
 		windows.CloseHandle(job)
 
 		return nil, err
 	}
 
-	err = assignSessionProcess(job, uint32(cmd.Process.Pid))
-	launch.Unlock()
+	process, openErr := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(cmd.Process.Pid))
+	if openErr == nil {
+		err = assignSessionProcess(job, uint32(cmd.Process.Pid))
+	} else {
+		err = openErr
+	}
 
 	if err != nil {
-		cmd.Process.Kill()
-		cmd.Wait()
-		windows.CloseHandle(job)
-
-		return nil, err
+		killErr := cmd.Process.Kill()
+		terminationErr = errors.Join(terminationErr, killErr)
+		termination = time.Now()
 	}
+
+	launch.Unlock()
 
 	done := make(chan error, 1)
 
 	go func() {
-		err := cmd.Wait()
+		defer windows.CloseHandle(port)
+
+		if process != 0 {
+			defer windows.CloseHandle(process)
+		}
+
+		waitErr := waitSessionProcess(process, &launch, &termination)
+
+		launch.Lock()
 
 		// Kill remaining workers even after normal root exit, before callers
 		// release image locks or remove the session's temporary files.
-		windows.TerminateJobObject(job, 1)
-		windows.CloseHandle(job)
+		killErr := windows.TerminateJobObject(job, 1)
+		cleanupErr := errors.Join(waitErr, terminationErr, killErr, waitSessionJob(job, port))
+		closed = true
+		closeErr := windows.CloseHandle(job)
 
-		done <- err
+		launch.Unlock()
+
+		if cleanupErr != nil {
+			done <- errors.Join(err, &processCleanupError{err: errors.Join(cleanupErr, closeErr)})
+
+			return
+		}
+
+		done <- errors.Join(err, cmd.Wait(), closeErr)
 	}()
 
 	return done, nil
+}
+
+func waitSessionProcess(process windows.Handle, mutex *sync.Mutex, termination *time.Time) error {
+	for {
+		status, err := windows.WaitForSingleObject(process, 10)
+		if err != nil {
+			return fmt.Errorf("wait for OpenVMM: %w", err)
+		}
+
+		if status == windows.WAIT_OBJECT_0 {
+			return nil
+		}
+
+		mutex.Lock()
+		timedOut := !termination.IsZero() && time.Since(*termination) >= shutdownGrace
+		mutex.Unlock()
+
+		if timedOut {
+			return errors.New("OpenVMM did not exit after termination")
+		}
+	}
+}
+
+func waitSessionJob(job, port windows.Handle) error {
+	deadline := time.Now().Add(shutdownGrace)
+	processes := make([]windows.Handle, 0, 8)
+
+	var (
+		observed uint32
+		zero     bool
+	)
+
+	defer func() {
+		for _, process := range processes {
+			windows.CloseHandle(process)
+		}
+	}()
+
+	for {
+		var (
+			message uint32
+			key     uintptr
+			pid     uintptr
+		)
+
+		// Job notifications put a PID, not an OVERLAPPED pointer, in this slot.
+		err := windows.GetQueuedCompletionStatus(port, &message, &key, (**windows.Overlapped)(unsafe.Pointer(&pid)), 10)
+		if err != nil && !errors.Is(err, windows.WAIT_TIMEOUT) {
+			return fmt.Errorf("wait for OpenVMM job completion: %w", err)
+		}
+
+		if err == nil {
+			switch message {
+			case jobNewProcess:
+				observed++
+
+				process, openErr := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+				if openErr != nil && !errors.Is(openErr, windows.ERROR_INVALID_PARAMETER) {
+					return fmt.Errorf("open OpenVMM worker for exit confirmation: %w", openErr)
+				}
+
+				if openErr == nil {
+					var member int32
+
+					ok, _, queryErr := isProcessInJob.Call(uintptr(process), uintptr(job), uintptr(unsafe.Pointer(&member)))
+					if ok == 0 {
+						windows.CloseHandle(process)
+
+						return queryErr
+					}
+
+					if member != 0 {
+						processes = append(processes, process)
+					} else {
+						// A PID reused outside this job belongs to an unrelated
+						// process. The original process has already disappeared.
+						windows.CloseHandle(process)
+					}
+				}
+			case jobActiveProcessZero:
+				zero = true
+			}
+		}
+
+		var accounting sessionJobAccounting
+
+		err = windows.QueryInformationJobObject(job, windows.JobObjectBasicAccountingInformation, uintptr(unsafe.Pointer(&accounting)), uint32(unsafe.Sizeof(accounting)), nil)
+		if err != nil {
+			return fmt.Errorf("query OpenVMM job completion: %w", err)
+		}
+
+		if (zero || accounting.total == 0) && accounting.active == 0 && observed == accounting.total {
+			allExited := true
+
+			for _, process := range processes {
+				status, waitErr := windows.WaitForSingleObject(process, 0)
+				if waitErr != nil {
+					return waitErr
+				}
+
+				if status != windows.WAIT_OBJECT_0 {
+					allExited = false
+
+					break
+				}
+			}
+
+			if allExited {
+				return nil
+			}
+		}
+
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("OpenVMM job completion unconfirmed: %d active processes, %d of %d process notifications", accounting.active, observed, accounting.total)
+		}
+	}
 }
 
 func createSessionJob() (windows.Handle, error) {

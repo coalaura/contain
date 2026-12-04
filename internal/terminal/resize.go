@@ -229,12 +229,16 @@ func WatchSize(ctx context.Context, descriptor int, send func(int, int) error) *
 
 func Descriptor() int {
 	descriptor := int(os.Stdout.Fd())
-	if term.IsTerminal(descriptor) {
+
+	_, err := readTerminalSize(descriptor)
+	if err == nil {
 		return descriptor
 	}
 
 	descriptor = int(os.Stdin.Fd())
-	if term.IsTerminal(descriptor) {
+	// Windows console input handles have modes but no screen-buffer size.
+	_, err = readTerminalSize(descriptor)
+	if err == nil {
 		return descriptor
 	}
 

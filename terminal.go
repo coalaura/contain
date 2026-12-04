@@ -22,7 +22,7 @@ func relayTerminal(ctx context.Context, con *console, exited <-chan struct{}, ou
 		defer close(inputDone)
 
 		err := terminal.RelayInput(inputCtx, con.Writer(), nil)
-		if err != nil && ctx.Err() == nil {
+		if err != nil && inputCtx.Err() == nil {
 			session.requestShutdown()
 		}
 	}()
@@ -58,7 +58,11 @@ func relayTerminal(ctx context.Context, con *console, exited <-chan struct{}, ou
 	close(stopWatch)
 	<-watchDone
 
-	<-inputDone
+	select {
+	case <-inputDone:
+	case <-time.After(shutdownGrace):
+		return errors.Join(relayError(outputErr), errors.New("guest input did not stop after cancellation"))
+	}
 
 	if ctx.Err() != nil {
 		return ctx.Err()

@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"encoding/binary"
 	"io"
 	"log/slog"
+	"net"
+	"os"
 	"testing"
 	"time"
 
@@ -24,6 +28,9 @@ func TestSessionLifetime(t *testing.T) {
 		sizes:     make(chan [2]int, 1),
 		lifetime:  reader,
 	}
+
+	startup, stopStartup := session.startupContext(t.Context())
+	defer stopStartup()
 
 	go session.readLifetime()
 
@@ -55,8 +62,25 @@ func TestSessionLifetime(t *testing.T) {
 	}
 
 	// Repeated signals and pipe errors must converge on the same request.
+	requestedAt := session.requestedAt
+
 	session.requestShutdown()
 	session.requestShutdown()
+
+	if session.requestedAt != requestedAt {
+		t.Fatal("repeated shutdown request changed the deadline")
+	}
+
+	if startup.Err() != context.Canceled {
+		t.Fatal("shutdown did not cancel initialization")
+	}
+
+	lateStartup, stopLateStartup := session.startupContext(t.Context())
+	defer stopLateStartup()
+
+	if lateStartup.Err() != context.Canceled {
+		t.Fatal("initialization started after shutdown")
+	}
 }
 
 func TestShutdownDeadlineBeforeControlReady(t *testing.T) {
@@ -70,8 +94,10 @@ func TestShutdownDeadlineBeforeControlReady(t *testing.T) {
 
 	ctx := t.Context()
 
+	requestedAt := time.Now().Add(-hostShutdownGrace)
+
 	go func() {
-		result <- waitHostShutdown(ctx, requested, exited, ready, io.Discard, 10*time.Millisecond, logger)
+		result <- waitHostShutdown(ctx, requested, exited, ready, io.Discard, hostShutdownGrace, &requestedAt, logger)
 	}()
 
 	select {
@@ -81,5 +107,90 @@ func TestShutdownDeadlineBeforeControlReady(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("shutdown blocked waiting for guest control initialization")
+	}
+}
+
+func TestSessionBlockedInputCancellation(t *testing.T) {
+	reader, writer, err := newSessionPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer reader.Close()
+	defer writer.Close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, writeErr := terminal.WriteFile(ctx, writer, make([]byte, 1024*1024))
+		done <- writeErr
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+
+	cancel()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("blocked input write succeeded without a reader")
+		}
+	case <-time.After(time.Second):
+		// Unblock the writer before closing its handle on synchronous Windows pipes.
+		reader.Close()
+
+		t.Fatal("input write did not stop after cancellation")
+	}
+}
+
+func TestSessionConsoleExitDoesNotRequestShutdown(t *testing.T) {
+	reader, writer, err := newSessionPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer reader.Close()
+	defer writer.Close()
+
+	originalInput := os.Stdin
+	originalSession := session
+	os.Stdin = reader
+
+	session = &supervisedSession{requested: make(chan struct{})}
+
+	defer func() {
+		os.Stdin = originalInput
+		session = originalSession
+	}()
+
+	connection, guest := net.Pipe()
+	defer connection.Close()
+
+	guest.Close()
+
+	con := &console{conn: connection, reader: bufio.NewReader(connection)}
+	done := make(chan error, 1)
+
+	go func() {
+		done <- relayTerminal(t.Context(), con, make(chan struct{}), io.Discard)
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		writer.Close()
+		<-done
+
+		t.Fatal("console exit did not interrupt blocked input")
+	}
+
+	if channelClosed(session.requested) {
+		t.Fatal("normal console exit requested host shutdown and could hide the guest exit status")
 	}
 }

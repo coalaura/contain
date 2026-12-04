@@ -23,7 +23,10 @@ type supervisedSession struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	requested    chan struct{}
+	requestedAt  time.Time
 	once         sync.Once
+	startupMutex sync.Mutex
+	stopStartup  context.CancelFunc
 	done         chan struct{}
 	controlReady chan *terminal.Resize
 	sizes        chan [2]int
@@ -38,6 +41,10 @@ type supervisedSession struct {
 type sessionEvents struct {
 	mutex  sync.Mutex
 	output io.Writer
+}
+
+type processCleanupError struct {
+	err error
 }
 
 // The bounded queue keeps a blocked or vanished terminal out of the VM's log
@@ -56,6 +63,14 @@ type sessionOutput struct {
 }
 
 var session *supervisedSession
+
+func (failure *processCleanupError) Error() string {
+	return "OpenVMM termination could not be confirmed; session resources retained: " + failure.err.Error()
+}
+
+func (failure *processCleanupError) Unwrap() error {
+	return failure.err
+}
 
 func (events *sessionEvents) Write(data []byte) (int, error) {
 	events.mutex.Lock()
@@ -76,7 +91,15 @@ func (events *sessionEvents) setOutput(output io.Writer) {
 
 func (session *supervisedSession) requestShutdown() {
 	session.once.Do(func() {
+		session.startupMutex.Lock()
+		defer session.startupMutex.Unlock()
+
+		session.requestedAt = time.Now()
 		close(session.requested)
+
+		if session.stopStartup != nil {
+			session.stopStartup()
+		}
 	})
 }
 
@@ -120,11 +143,26 @@ func (session *supervisedSession) watch() {
 
 	logger := slog.New(slog.NewJSONHandler(&session.events, nil))
 
-	err := waitHostShutdown(session.ctx, session.requested, session.ctx.Done(), session.controlReady, session.stderr, hostShutdownGrace, logger)
+	err := waitHostShutdown(session.ctx, session.requested, session.ctx.Done(), session.controlReady, session.stderr, hostShutdownGrace, &session.requestedAt, logger)
 	if err != nil && session.ctx.Err() == nil {
 		session.failure = err
 		session.cancel()
 	}
+}
+
+func (session *supervisedSession) startupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	startup, cancel := context.WithCancel(ctx)
+
+	session.startupMutex.Lock()
+	defer session.startupMutex.Unlock()
+
+	if channelClosed(session.requested) {
+		cancel()
+	} else {
+		session.stopStartup = cancel
+	}
+
+	return startup, cancel
 }
 
 func (session *supervisedSession) setControl(control *terminal.Resize) {
