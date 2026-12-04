@@ -27,6 +27,7 @@ type Resize struct {
 	control      Connection
 	cancel       context.CancelFunc
 	events       chan struct{}
+	sizes        chan terminalSize
 	shutdown     chan chan error
 	stopWatching func()
 	done         chan struct{}
@@ -35,10 +36,18 @@ type Resize struct {
 
 func (resize *Resize) Close() error {
 	resize.cancel()
-	resize.control.Close()
+
+	if resize.control != nil {
+		resize.control.Close()
+	}
+
 	<-resize.done
 
 	return resize.err
+}
+
+func (resize *Resize) Done() <-chan struct{} {
+	return resize.done
 }
 
 func (resize *Resize) Shutdown(ctx context.Context) error {
@@ -60,6 +69,18 @@ func (resize *Resize) Shutdown(ctx context.Context) error {
 	}
 }
 
+func (resize *Resize) SetSize(columns, rows int) {
+	select {
+	case <-resize.sizes:
+	default:
+	}
+
+	select {
+	case resize.sizes <- terminalSize{columns: columns, rows: rows}:
+	default:
+	}
+}
+
 func (resize *Resize) notify() {
 	if resize == nil {
 		return
@@ -77,6 +98,8 @@ func (resize *Resize) monitor(ctx context.Context, descriptor int, size terminal
 	defer resize.stopWatching()
 
 	for {
+		var current terminalSize
+
 		select {
 		case <-ctx.Done():
 			return
@@ -87,15 +110,21 @@ func (resize *Resize) monitor(ctx context.Context, descriptor int, size terminal
 			result <- exchangeTerminalResize(ctx, resize.control, frame[:])
 
 			return
+		case current = <-resize.sizes:
 		case <-resize.events:
+			var err error
+
+			current, err = readTerminalSize(descriptor)
+			if err != nil {
+				continue
+			}
 		}
 
-		current, err := readTerminalSize(descriptor)
-		if err != nil || current == size {
+		if current == size {
 			continue
 		}
 
-		err = sendTerminalSize(ctx, resize.control, current)
+		err := sendTerminalSize(ctx, resize.control, current)
 		if err != nil {
 			if ctx.Err() == nil {
 				resize.err = err
@@ -123,11 +152,20 @@ func StartResize(ctx context.Context, control Connection, descriptor int) (*Resi
 		control:  control,
 		cancel:   cancel,
 		events:   make(chan struct{}, 1),
+		sizes:    make(chan terminalSize, 1),
 		shutdown: make(chan chan error),
 		done:     make(chan struct{}),
 	}
 
 	// Subscribe before taking the initial snapshot so a startup resize is not lost.
+	resize.stopWatching = func() {}
+
+	if descriptor < 0 {
+		go resize.monitor(resizeCtx, descriptor, terminalSize{})
+
+		return resize, nil
+	}
+
 	resize.stopWatching = watchTerminalResize(resize)
 
 	size, err := readTerminalSize(descriptor)
@@ -147,6 +185,46 @@ func StartResize(ctx context.Context, control Connection, descriptor int) (*Resi
 	go resize.monitor(resizeCtx, descriptor, size)
 
 	return resize, nil
+}
+
+// WatchSize owns host resize events without owning a guest control connection.
+func WatchSize(ctx context.Context, descriptor int, send func(int, int) error) *Resize {
+	ctx, cancel := context.WithCancel(ctx)
+
+	resize := &Resize{
+		cancel: cancel,
+		events: make(chan struct{}, 1),
+		done:   make(chan struct{}),
+	}
+
+	resize.stopWatching = watchTerminalResize(resize)
+	resize.notify()
+
+	go func() {
+		defer close(resize.done)
+		defer resize.stopWatching()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-resize.events:
+			}
+
+			size, err := readTerminalSize(descriptor)
+			if err == nil {
+				err = send(size.columns, size.rows)
+			}
+
+			if err != nil {
+				resize.err = err
+
+				return
+			}
+		}
+	}()
+
+	return resize
 }
 
 func Descriptor() int {

@@ -7,10 +7,6 @@ command -v update-ca-certificates >/dev/null && command -v ip >/dev/null || {
 	exit 1
 }
 
-step='copy guest helper'
-cp /run/contain-guest/resize /run/contain-resize
-chmod 700 /run/contain-resize
-
 step='install public CA'
 mkdir -p /usr/local/share/ca-certificates
 cp /run/contain-guest/contain.crt /usr/local/share/ca-certificates/contain.crt

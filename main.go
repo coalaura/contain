@@ -28,8 +28,24 @@ var (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == supervisorArgument {
+		err := initializeSupervisor()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+
+			os.Exit(1)
+		}
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
+
+	if session != nil {
+		context.AfterFunc(ctx, session.requestShutdown)
+		ctx = session.ctx
+
+		defer session.close()
+	}
 
 	mountFlag := &cli.StringSliceFlag{
 		Name:    "mount",
@@ -171,21 +187,41 @@ func main() {
 	}
 
 	err := cmd.Run(ctx, os.Args)
-	if errors.Is(err, context.Canceled) {
-		log.Infoln("Session canceled.")
 
-		os.Exit(1)
+	if session != nil {
+		session.close()
+		err = errors.Join(session.failure, err)
 	}
 
-	guestExit, ok := errors.AsType[guestExitError](err)
-	if ok {
-		os.Exit(int(guestExit))
+	exitCode := 0
+	guestExit, guestExited := errors.AsType[guestExitError](err)
+
+	if session != nil && session.failure != nil {
+		reportSessionError(session.failure)
+		exitCode = 1
+	} else if errors.Is(err, context.Canceled) {
+		reportSessionError(err)
+		exitCode = 1
+	} else if guestExited {
+		exitCode = int(guestExit)
+	} else if err != nil {
+		reportSessionError(err)
+		exitCode = 1
 	}
 
-	log.MustExit(err)
+	if session != nil {
+		session.stdout.flush()
+		session.stderr.flush()
+	}
+
+	os.Exit(exitCode)
 }
 
 func run(ctx context.Context, command *cli.Command) error {
+	if session == nil && !command.Bool("dry-run") {
+		return runFrontend(ctx)
+	}
+
 	if command.Args().Present() {
 		return fmt.Errorf("unexpected argument %q", command.Args().First())
 	}

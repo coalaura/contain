@@ -16,9 +16,6 @@ import (
 	"github.com/coalaura/contain/internal/network"
 	"github.com/coalaura/contain/internal/sessionlog"
 	"github.com/coalaura/contain/internal/snapshot"
-	"github.com/coalaura/contain/internal/terminal"
-
-	"golang.org/x/term"
 )
 
 const (
@@ -70,6 +67,9 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 	log.Subf("Health log: %s\n", healthOutput.Name())
 
 	logger := slog.New(slog.NewJSONHandler(healthOutput, nil))
+
+	session.events.setOutput(healthOutput)
+
 	logger.Info("session_start", "processors", config.Machine.Processors, "memory_gib", config.Machine.Memory)
 
 	err = runOpenVMM(ctx, output, networkOutput, logger, mounts, snapshots, command, temporary)
@@ -78,6 +78,8 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 	}
 
 	logger.Info("session_end", "error", err)
+
+	session.events.setOutput(nil)
 
 	closeErr := output.Close()
 	networkCloseErr := networkOutput.Close()
@@ -129,8 +131,6 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	defer cleanupHealth()
 
-	descriptor := terminal.Descriptor()
-
 	helperDirectory, cleanupHelper, err := prepareGuestHelper(config.Machine.directory, authority.PublicCertificate())
 	if err != nil {
 		return err
@@ -138,18 +138,12 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	defer cleanupHelper()
 
-	var resizeAddress string
-
-	if descriptor >= 0 {
-		var cleanupResize func()
-
-		resizeAddress, cleanupResize, err = consoleAddress()
-		if err != nil {
-			return err
-		}
-
-		defer cleanupResize()
+	resizeAddress, cleanupResize, err := consoleAddress()
+	if err != nil {
+		return err
 	}
+
+	defer cleanupResize()
 
 	snapshotDirectory, cleanupSnapshots, err := snapshot.Prepare(config.Machine.directory, snapshots)
 	if err != nil {
@@ -188,7 +182,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	start := time.Now()
 
-	err = cmd.Start()
+	processDone, err := startSessionProcess(cmd)
 	if err != nil {
 		return fmt.Errorf("start OpenVMM: %w", err)
 	}
@@ -201,7 +195,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 	var processErr error
 
 	go func() {
-		processErr = cmd.Wait()
+		processErr = <-processDone
 		exitCode := -1
 
 		if cmd.ProcessState != nil {
@@ -245,6 +239,27 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		return startupError(ctx, exited, &processErr, err)
 	}
 
+	control, err := startTerminalResize(consoleCtx, con, resizeAddress, -1)
+	if err != nil {
+		return startupError(ctx, exited, &processErr, err)
+	}
+
+	defer control.Close()
+
+	session.setControl(control)
+
+	startupComplete := false
+
+	defer func() {
+		if !startupComplete && channelClosed(session.requested) {
+			relayTerminal(ctx, con, exited, session.stdout)
+		}
+	}()
+
+	if channelClosed(session.requested) {
+		return nil
+	}
+
 	err = copyGuestSnapshots(consoleCtx, con, snapshots)
 	if err != nil {
 		return startupError(ctx, exited, &processErr, err)
@@ -263,10 +278,30 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		return err
 	}
 
-	// During startup, let the helper report setup errors before terminating the VM.
-	// The gateway independently closes all host connections on transport failure.
+	if adapter == "opencode" {
+		err = con.runShell(consoleCtx, "export OPENCODE_AUTH_CONTENT="+shellQuote(credentials.Placeholder()))
+		if err != nil {
+			return err
+		}
+
+		if credentials.Configuration() != "" {
+			err = con.runShell(consoleCtx, "export OPENCODE_CONFIG_CONTENT="+shellQuote(credentials.Configuration()))
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	// A fast command may power off before its readiness marker is read. Keep
+	// draining buffered console output even after the OpenVMM process exits.
+	err = con.startCommand(ctx, command)
+	if err != nil {
+		return startupError(ctx, exited, &processErr, err)
+	}
+
+	startupComplete = true
 	watchNetwork := make(chan struct{})
-	shutdownRequested := make(chan struct{})
+	shutdownRequested := session.requested
 
 	var networkErr error
 
@@ -287,71 +322,18 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		<-watchNetwork
 	}()
 
-	if adapter == "opencode" {
-		err = con.runShell(consoleCtx, "export OPENCODE_AUTH_CONTENT="+shellQuote(credentials.Placeholder()))
-		if err != nil {
-			return err
-		}
-
-		if credentials.Configuration() != "" {
-			err = con.runShell(consoleCtx, "export OPENCODE_CONFIG_CONTENT="+shellQuote(credentials.Configuration()))
-			if err != nil {
-				return err
-			}
-		}
-	}
-
-	var resize *terminal.Resize
-
-	if resizeAddress != "" {
-		resize, err = startTerminalResize(consoleCtx, con, resizeAddress, descriptor)
-		if err != nil {
-			return startupError(ctx, exited, &processErr, err)
-		}
-
-		defer resize.Close()
-	}
-
-	shutdownDone := make(chan struct{})
-
-	var shutdownErr error
-
-	go func() {
-		defer close(shutdownDone)
-
-		shutdownErr = waitHostShutdown(processCtx, shutdownRequested, exited, resize, os.Stderr, hostShutdownGrace, logger)
-		if shutdownErr != nil {
-			logger.Warn("host_shutdown_failed", "error", shutdownErr)
-
-			stopProcess()
-		}
-	}()
-
-	defer func() {
-		stopProcess()
-		<-shutdownDone
-	}()
-
-	// A fast command may power off before its readiness marker is read. Keep
-	// draining buffered console output even after the OpenVMM process exits.
-	err = con.startCommand(ctx, command)
-	if err != nil {
-		return startupError(ctx, exited, &processErr, err)
-	}
-
 	took := time.Since(start).Round(time.Millisecond)
 
 	log.Successf("Guest ready in %s.\n", took)
 
 	logger.Info("guest_ready", "elapsed_seconds", time.Since(start).Seconds())
 
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		log.Subln("Press Ctrl+Alt+X to request shutdown from the host.")
-	}
+	session.ready.Write([]byte{1})
+	session.ready.Close()
 
-	status := newGuestStatusWriter(os.Stdout, con.exitMarker)
+	status := newGuestStatusWriter(session.stdout, con.exitMarker)
 
-	relayErr := relayTerminal(ctx, con, exited, resize, shutdownRequested, status)
+	relayErr := relayTerminal(ctx, con, exited, status)
 	relayErr = errors.Join(relayErr, status.Flush())
 
 	logger.Info("console_relay_ended", "error", relayErr, "command_status", status.status, "shutdown_requested", channelClosed(shutdownRequested), "vm_exited", channelClosed(exited), "context_error", ctx.Err())
@@ -367,7 +349,6 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 	case <-exited:
 	case <-shutdownRequested:
 		// The host shutdown controller owns the deadline even if hvc0 closes early.
-		<-shutdownDone
 		<-exited
 	case <-ctx.Done():
 		return ctx.Err()
@@ -376,11 +357,6 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 	}
 
 	<-watchNetwork
-	<-shutdownDone
-
-	if resize != nil {
-		relayErr = errors.Join(relayErr, resize.Close())
-	}
 
 	select {
 	case <-shutdownRequested:
@@ -390,9 +366,9 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 			networkErr = nil
 		}
 
-		return errors.Join(relayErr, shutdownErr, networkErr, processErr)
+		return errors.Join(relayErr, networkErr, processErr)
 	default:
-		return guestSessionResult(status.status, relayErr, shutdownErr, networkErr, processErr)
+		return guestSessionResult(status.status, relayErr, networkErr, processErr)
 	}
 }
 

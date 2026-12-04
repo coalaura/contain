@@ -10,50 +10,20 @@ import (
 	"time"
 
 	"github.com/coalaura/contain/internal/terminal"
-
-	"golang.org/x/term"
 )
 
-func relayTerminal(ctx context.Context, con *console, exited <-chan struct{}, resize *terminal.Resize, shutdown chan struct{}, output io.Writer) error {
-	fd := int(os.Stdin.Fd())
-	interactive := term.IsTerminal(fd)
-
-	if interactive {
-		state, err := term.MakeRaw(fd)
-		if err != nil {
-			return err
-		}
-
-		defer term.Restore(fd, state)
-	}
-
+func relayTerminal(ctx context.Context, con *console, exited <-chan struct{}, output io.Writer) error {
 	inputCtx, stopInput := context.WithCancel(ctx)
-	inputDone := make(chan error, 1)
-	forwardDone := make(chan error, 1)
-	inputWriter := con.Writer()
+	defer stopInput()
 
-	if interactive {
-		input := terminal.NewInput(shutdown)
-		inputWriter = input
-
-		go func() {
-			err := input.Forward(inputCtx, con.Writer())
-			forwardDone <- err
-
-			if err != nil && inputCtx.Err() == nil {
-				con.Close()
-			}
-		}()
-	} else {
-		forwardDone <- nil
-	}
+	inputDone := make(chan struct{})
 
 	go func() {
-		err := terminal.RelayInput(inputCtx, inputWriter, resize)
-		inputDone <- err
+		defer close(inputDone)
 
-		if err != nil && inputCtx.Err() == nil {
-			con.Close()
+		err := terminal.RelayInput(inputCtx, con.Writer(), nil)
+		if err != nil && ctx.Err() == nil {
+			session.requestShutdown()
 		}
 	}()
 
@@ -88,19 +58,10 @@ func relayTerminal(ctx context.Context, con *console, exited <-chan struct{}, re
 	close(stopWatch)
 	<-watchDone
 
-	inputErr := <-inputDone
-	forwardErr := <-forwardDone
+	<-inputDone
 
 	if ctx.Err() != nil {
 		return ctx.Err()
-	}
-
-	if errors.Is(inputErr, context.Canceled) {
-		inputErr = nil
-	}
-
-	if errors.Is(forwardErr, context.Canceled) {
-		forwardErr = nil
 	}
 
 	if errors.Is(outputErr, os.ErrDeadlineExceeded) {
@@ -111,7 +72,7 @@ func relayTerminal(ctx context.Context, con *console, exited <-chan struct{}, re
 		}
 	}
 
-	return errors.Join(relayError(inputErr), relayError(forwardErr), relayError(outputErr))
+	return relayError(outputErr)
 }
 
 func startTerminalResize(ctx context.Context, con *console, address string, descriptor int) (*terminal.Resize, error) {

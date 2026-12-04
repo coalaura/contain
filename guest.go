@@ -11,7 +11,7 @@ import (
 
 const (
 	guestResizeCommand  = "/run/contain-resize"
-	guestHelperCommand  = "mkdir -p /run/contain-guest && mount -t virtiofs -o ro contain_guest /run/contain-guest && cp /run/contain-guest/mount.sh /run/contain-mount.sh"
+	guestHelperCommand  = "mkdir -p /run/contain-guest && mount -t virtiofs -o ro contain_guest /run/contain-guest && cp /run/contain-guest/mount.sh /run/contain-mount.sh && cp /run/contain-guest/resize /run/contain-resize && chmod 700 /run/contain-resize"
 	guestNetworkCommand = "bash /run/contain-guest/network.sh && umount /run/contain-guest && rmdir /run/contain-guest && export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/contain.crt"
 )
 
