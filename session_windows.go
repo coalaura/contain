@@ -77,7 +77,7 @@ func configureSupervisor(cmd *exec.Cmd, lifetime, ready *os.File) error {
 		}
 	}
 
-	cmd.Args = append([]string{cmd.Path, supervisorArgument, "0", "0"}, os.Args[1:]...)
+	cmd.Args = append([]string{cmd.Path, supervisorArgument, "0", "0", sessionColorArgument()}, os.Args[1:]...)
 
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: flags,

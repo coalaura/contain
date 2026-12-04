@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -249,8 +250,13 @@ func (output *sessionOutput) flush() {
 }
 
 func initializeSupervisor() error {
-	if len(os.Args) < 4 {
+	if len(os.Args) < 5 {
 		return errors.New("invalid internal session invocation")
+	}
+
+	colored, err := strconv.ParseBool(os.Args[4])
+	if err != nil {
+		return fmt.Errorf("invalid session color mode: %w", err)
 	}
 
 	if os.Args[2] == "0" {
@@ -301,14 +307,33 @@ func initializeSupervisor() error {
 	session.stdout = newSessionOutput(os.Stdout, session)
 	session.stderr = newSessionOutput(os.Stderr, session)
 
-	log = minimal.New(minimal.WithTarget(session.stderr), minimal.WithErrorTarget(session.stderr))
+	colorMode := minimal.ColorNever
 
-	os.Args = append(os.Args[:1], os.Args[4:]...)
+	if colored {
+		colorMode = minimal.ColorAlways
+	}
+
+	log = minimal.New(minimal.WithTarget(session.stderr), minimal.WithErrorTarget(session.stderr), minimal.WithColor(colorMode))
+
+	os.Args = append(os.Args[:1], os.Args[5:]...)
 
 	go session.readLifetime()
 	go session.watch()
 
 	return nil
+}
+
+func sessionColorArgument() string {
+	logger := minimal.New(minimal.ToStdErr())
+
+	var output strings.Builder
+
+	// Capture a color-only write after minimal has inspected the real stderr.
+	// Retargeting preserves its cached automatic color decision.
+	minimal.WithTarget(&output)(logger)
+	logger.Write("\x1b[0m")
+
+	return strconv.FormatBool(output.Len() != 0)
 }
 
 func inheritedSessionPipe(value string) (*os.File, error) {

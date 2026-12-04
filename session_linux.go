@@ -24,7 +24,7 @@ func newSessionPipe() (*os.File, *os.File, error) {
 func configureSupervisor(cmd *exec.Cmd, lifetime, ready *os.File) error {
 	signal.Ignore(syscall.SIGPIPE)
 
-	cmd.Args = append([]string{cmd.Path, supervisorArgument, "3", "4"}, os.Args[1:]...)
+	cmd.Args = append([]string{cmd.Path, supervisorArgument, "3", "4", sessionColorArgument()}, os.Args[1:]...)
 	cmd.ExtraFiles = []*os.File{lifetime, ready}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
