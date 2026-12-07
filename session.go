@@ -339,7 +339,7 @@ func sessionColorArgument() string {
 }
 
 func inheritedSessionPipe(value string) (*os.File, error) {
-	handle, err := strconv.ParseUint(value, 10, 64)
+	handle, err := strconv.ParseUint(value, 10, strconv.IntSize)
 	if err != nil {
 		return nil, fmt.Errorf("invalid session pipe: %w", err)
 	}
