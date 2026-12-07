@@ -16,7 +16,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const jobNewProcess = 6
+const (
+	jobNewProcess        = 6
+	processShutdownGrace = 30 * time.Second
+)
 
 type sessionJobAccounting struct {
 	userTime       int64
@@ -32,6 +35,11 @@ type sessionJobAccounting struct {
 type sessionJobCompletion struct {
 	key  uintptr
 	port windows.Handle
+}
+
+type sessionJobProcess struct {
+	handle windows.Handle
+	pid    uint32
 }
 
 var isProcessInJob = windows.NewLazySystemDLL("kernel32.dll").NewProc("IsProcessInJob")
@@ -165,7 +173,7 @@ func isolateSupervisor() error {
 	return nil
 }
 
-func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
+func startSessionProcess(cmd *exec.Cmd, exited chan<- struct{}) (<-chan error, error) {
 	job, err := createSessionJob()
 	if err != nil {
 		return nil, err
@@ -265,6 +273,9 @@ func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
 		}
 
 		waitErr := waitSessionProcess(process, canceled, &launch, &termination)
+		if waitErr == nil {
+			close(exited)
+		}
 
 		launch.Lock()
 
@@ -277,13 +288,19 @@ func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
 
 		launch.Unlock()
 
+		var processErr error
+
+		if waitErr == nil {
+			processErr = cmd.Wait()
+		}
+
 		if cleanupErr != nil {
-			done <- errors.Join(err, &processCleanupError{err: errors.Join(cleanupErr, closeErr)})
+			done <- errors.Join(err, processErr, &processCleanupError{err: errors.Join(cleanupErr, closeErr)})
 
 			return
 		}
 
-		done <- errors.Join(err, cmd.Wait(), closeErr)
+		done <- errors.Join(err, processErr, closeErr)
 	}()
 
 	return done, nil
@@ -306,7 +323,7 @@ func waitSessionProcess(process, canceled windows.Handle, mutex *sync.Mutex, ter
 	}
 
 	mutex.Lock()
-	remaining := max(shutdownGrace-time.Since(*termination), 0)
+	remaining := max(processShutdownGrace-time.Since(*termination), 0)
 	mutex.Unlock()
 
 	timeout := uint32((remaining + time.Millisecond - 1) / time.Millisecond)
@@ -324,12 +341,15 @@ func waitSessionProcess(process, canceled windows.Handle, mutex *sync.Mutex, ter
 }
 
 func waitSessionJob(job, port windows.Handle) error {
-	deadline := time.Now().Add(shutdownGrace)
-	processes := make([]windows.Handle, 0, 8)
+	// An empty job can still have terminating workers whose kernel resources
+	// have not been released. VM teardown gets its own budget, not the short
+	// console and pipe-drain timeout.
+	deadline := time.Now().Add(processShutdownGrace)
+	processes := make([]sessionJobProcess, 0, 8)
 
 	defer func() {
 		for _, process := range processes {
-			windows.CloseHandle(process)
+			windows.CloseHandle(process.handle)
 		}
 	}()
 
@@ -364,7 +384,7 @@ func waitSessionJob(job, port windows.Handle) error {
 					}
 
 					if member != 0 {
-						processes = append(processes, process)
+						processes = append(processes, sessionJobProcess{handle: process, pid: uint32(pid)})
 					} else {
 						// A PID reused outside this job belongs to an unrelated
 						// process. The original process has already disappeared.
@@ -391,9 +411,9 @@ func waitSessionJob(job, port windows.Handle) error {
 			allExited := true
 
 			for _, process := range processes {
-				status, waitErr := windows.WaitForSingleObject(process, 0)
+				status, waitErr := windows.WaitForSingleObject(process.handle, 0)
 				if waitErr != nil {
-					return waitErr
+					return fmt.Errorf("confirm OpenVMM worker %d termination: %w", process.pid, waitErr)
 				}
 
 				if status != windows.WAIT_OBJECT_0 {
@@ -409,7 +429,20 @@ func waitSessionJob(job, port windows.Handle) error {
 		}
 
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("OpenVMM job completion unconfirmed: %d active processes", accounting.active)
+			pending := make([]uint32, 0, len(processes))
+
+			for _, process := range processes {
+				status, waitErr := windows.WaitForSingleObject(process.handle, 0)
+				if waitErr != nil {
+					return fmt.Errorf("confirm OpenVMM worker %d termination: %w", process.pid, waitErr)
+				}
+
+				if status != windows.WAIT_OBJECT_0 {
+					pending = append(pending, process.pid)
+				}
+			}
+
+			return fmt.Errorf("OpenVMM job completion unconfirmed after %s: %d active processes, pending worker PIDs %v, notifications drained: %t", processShutdownGrace, accounting.active, pending, drained)
 		}
 	}
 }

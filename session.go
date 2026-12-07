@@ -21,22 +21,23 @@ import (
 const supervisorArgument = "--contain-session-supervisor"
 
 type supervisedSession struct {
-	ctx          context.Context
-	cancel       context.CancelFunc
-	requested    chan struct{}
-	requestedAt  time.Time
-	once         sync.Once
-	startupMutex sync.Mutex
-	stopStartup  context.CancelFunc
-	done         chan struct{}
-	controlReady chan *terminal.Resize
-	sizes        chan [2]int
-	ready        *os.File
-	lifetime     *os.File
-	stdout       *sessionOutput
-	stderr       *sessionOutput
-	failure      error
-	events       sessionEvents
+	ctx           context.Context
+	cancel        context.CancelFunc
+	requested     chan struct{}
+	processExited chan struct{}
+	requestedAt   time.Time
+	once          sync.Once
+	startupMutex  sync.Mutex
+	stopStartup   context.CancelFunc
+	done          chan struct{}
+	controlReady  chan *terminal.Resize
+	sizes         chan [2]int
+	ready         *os.File
+	lifetime      *os.File
+	stdout        *sessionOutput
+	stderr        *sessionOutput
+	failure       error
+	events        sessionEvents
 }
 
 type sessionEvents struct {
@@ -144,7 +145,7 @@ func (session *supervisedSession) watch() {
 
 	logger := slog.New(slog.NewJSONHandler(&session.events, nil))
 
-	err := waitHostShutdown(session.ctx, session.requested, session.ctx.Done(), session.controlReady, session.stderr, hostShutdownGrace, &session.requestedAt, logger)
+	err := waitHostShutdown(session.ctx, session.requested, session.processExited, session.controlReady, session.stderr, hostShutdownGrace, &session.requestedAt, logger)
 	if err != nil && session.ctx.Err() == nil {
 		session.failure = err
 		session.cancel()
@@ -294,14 +295,15 @@ func initializeSupervisor() error {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	session = &supervisedSession{
-		ctx:          ctx,
-		cancel:       cancel,
-		requested:    make(chan struct{}),
-		done:         make(chan struct{}),
-		controlReady: make(chan *terminal.Resize, 1),
-		sizes:        make(chan [2]int, 1),
-		ready:        ready,
-		lifetime:     lifetime,
+		ctx:           ctx,
+		cancel:        cancel,
+		requested:     make(chan struct{}),
+		processExited: make(chan struct{}),
+		done:          make(chan struct{}),
+		controlReady:  make(chan *terminal.Resize, 1),
+		sizes:         make(chan [2]int, 1),
+		ready:         ready,
+		lifetime:      lifetime,
 	}
 
 	session.stdout = newSessionOutput(os.Stdout, session)

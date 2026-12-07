@@ -230,7 +230,9 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		return startupCtx.Err()
 	}
 
-	processDone, err := startSessionProcess(cmd)
+	processExited := session.processExited
+
+	processDone, err := startSessionProcess(cmd, processExited)
 	if err != nil {
 		return fmt.Errorf("start OpenVMM: %w", err)
 	}
@@ -396,7 +398,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 	go func() {
 		defer close(watchNetwork)
 
-		networkErr = waitNetworkShutdown(processCtx, gateway.Done(), exited, shutdownRequested, logger)
+		networkErr = waitNetworkShutdown(processCtx, gateway.Done(), processExited, shutdownRequested, logger)
 		if networkErr != nil {
 			logger.Warn("network_watch_ended", "error", networkErr)
 
@@ -421,27 +423,16 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	status := newGuestStatusWriter(session.stdout, con.exitMarker)
 
-	relayErr := relayTerminal(ctx, con, exited, status)
+	relayErr := relayTerminal(ctx, con, processExited, status)
 	relayErr = errors.Join(relayErr, status.Flush())
 
-	logger.Info("console_relay_ended", "error", relayErr, "command_status", status.status, "shutdown_requested", channelClosed(shutdownRequested), "vm_exited", channelClosed(exited), "context_error", ctx.Err())
+	logger.Info("console_relay_ended", "error", relayErr, "command_status", status.status, "shutdown_requested", channelClosed(shutdownRequested), "vm_exited", channelClosed(processExited), "cleanup_complete", channelClosed(exited), "context_error", ctx.Err())
 
 	con.Close()
 
-	// A console can disconnect without OpenVMM exiting. Give poweroff time to
-	// finish, then let deferred cancellation terminate and reap the process.
-	timer := time.NewTimer(shutdownGrace)
-	defer timer.Stop()
-
-	select {
-	case <-exited:
-	case <-shutdownRequested:
-		// The host shutdown controller owns the deadline even if hvc0 closes early.
-		<-exited
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return errors.Join(relayErr, errors.New("guest console disconnected without VM shutdown"))
+	err = waitConsoleShutdown(ctx, processExited, exited, shutdownRequested, shutdownGrace)
+	if err != nil {
+		return errors.Join(relayErr, err)
 	}
 
 	<-watchNetwork
@@ -458,6 +449,30 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 	default:
 		return guestSessionResult(status.status, relayErr, networkErr, processErr)
 	}
+}
+
+func waitConsoleShutdown(ctx context.Context, processExited, cleaned, requested <-chan struct{}, grace time.Duration) error {
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+
+	select {
+	case <-processExited:
+	case <-cleaned:
+	case <-requested:
+		// The host shutdown controller owns the deadline even if hvc0 closes early.
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		if !channelClosed(processExited) && !channelClosed(cleaned) {
+			return errors.New("guest console disconnected without VM shutdown")
+		}
+	}
+
+	// Root exit ends the poweroff wait, but worker teardown and output draining must
+	// finish before callers read the process result or release session resources.
+	<-cleaned
+
+	return nil
 }
 
 func waitNetworkShutdown(ctx context.Context, disconnected, exited, shutdown <-chan struct{}, logger *slog.Logger) error {

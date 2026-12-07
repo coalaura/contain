@@ -211,7 +211,7 @@ func runFrontend(ctx context.Context) (result error) {
 			stopInput()
 
 			// Allow the supervisor's grace period and bounded cleanup to complete.
-			timer = time.NewTimer(hostShutdownGrace + 6*shutdownGrace)
+			timer = time.NewTimer(hostShutdownGrace + 2*processShutdownGrace + 4*shutdownGrace)
 			deadline = timer.C
 		case <-deadline:
 			killErr := cmd.Process.Kill()

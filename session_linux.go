@@ -17,6 +17,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const processShutdownGrace = shutdownGrace
+
 func newSessionPipe() (*os.File, *os.File, error) {
 	return os.Pipe()
 }
@@ -47,7 +49,7 @@ func isolateSupervisor() error {
 	return nil
 }
 
-func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
+func startSessionProcess(cmd *exec.Cmd, exited chan<- struct{}) (<-chan error, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -113,6 +115,9 @@ func startSessionProcess(cmd *exec.Cmd) (<-chan error, error) {
 		// pidfd readiness observes exit without reaping: the PID/PGID cannot
 		// be reused before remaining workers in the group have been killed.
 		err = waitSessionProcess(pidfd, reader, &process, &termination)
+		if err == nil {
+			close(exited)
+		}
 
 		process.Lock()
 
@@ -156,7 +161,7 @@ func waitSessionProcess(pidfd int, canceled *os.File, mutex *sync.Mutex, termina
 		mutex.Lock()
 
 		if !termination.IsZero() {
-			remaining := max(shutdownGrace-time.Since(*termination), 0)
+			remaining := max(processShutdownGrace-time.Since(*termination), 0)
 			timeout = int((remaining + time.Millisecond - 1) / time.Millisecond)
 		}
 
@@ -201,7 +206,7 @@ func killSessionGroup(pid int) error {
 }
 
 func stopSessionGroup(pid int) error {
-	deadline := time.Now().Add(shutdownGrace)
+	deadline := time.Now().Add(processShutdownGrace)
 
 	for {
 		err := killSessionGroup(pid)
