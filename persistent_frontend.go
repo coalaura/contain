@@ -22,9 +22,11 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 		return err
 	}
 
-	conn, err := connectImage(ctx, joinRequest{Signature: signature, Mounts: mounts, Command: command})
+	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+
+	conn, err := connectImage(ctx, joinRequest{Signature: signature, Mounts: mounts, Command: command, Interactive: interactive})
 	if err != nil {
-		return err
+		return fmt.Errorf("start image session: %w", err)
 	}
 
 	defer conn.Close()
@@ -44,7 +46,14 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 		})
 	}
 
-	fail := func(error) {
+	failures := make(chan error, 1)
+
+	fail := func(failure error) {
+		select {
+		case failures <- failure:
+		default:
+		}
+
 		request()
 	}
 
@@ -55,7 +64,7 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 			frame, readErr := sessionwire.Read(conn)
 			if readErr != nil {
 				select {
-				case events <- sessionwire.Frame{Kind: "error", Error: fmt.Sprintf("image supervisor disconnected: %v", readErr)}:
+				case events <- sessionwire.Frame{Kind: "error", Error: fmt.Sprintf("image supervisor disconnected: %v; VM logs: %s", readErr, paths.LogsDirectory)}:
 				case <-inputCtx.Done():
 				}
 
@@ -71,24 +80,16 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 	}()
 
 	output := make(chan []byte, 64)
-	outputDone := make(chan struct{})
+	stderr := make(chan []byte, 64)
+	outputDone := make(chan struct{}, 2)
 
-	go func(queue <-chan []byte) {
-		defer close(outputDone)
-
-		for data := range queue {
-			_, writeErr := terminal.WriteFile(inputCtx, os.Stdout, data)
-			if writeErr != nil {
-				request()
-
-				return
-			}
-		}
-	}(output)
+	go forwardPersistentOutput(inputCtx, os.Stdout, output, outputDone, fail)
+	go forwardPersistentOutput(inputCtx, os.Stderr, stderr, outputDone, fail)
 
 	defer func() {
 		if output != nil {
 			close(output)
+			close(stderr)
 		}
 	}()
 
@@ -146,21 +147,27 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 				}
 
 				descriptor := terminal.Descriptor()
-				if descriptor >= 0 {
+				if interactive && descriptor >= 0 {
 					resize = terminal.WatchSize(inputCtx, descriptor, func(columns, rows int) error {
 						return writer.Write(sessionwire.Frame{Kind: "resize", Columns: uint16(columns), Rows: uint16(rows)})
 					})
 				}
 
-				inputDone, err = startPersistentInput(inputCtx, writer, resize, request, fail)
+				inputDone, err = startPersistentInput(inputCtx, writer, resize, interactive, request, fail)
 				if err != nil {
 					return err
 				}
-			case "output":
+			case "output", "stderr":
+				queue := output
+
+				if event.Kind == "stderr" {
+					queue = stderr
+				}
+
 				select {
-				case output <- event.Data:
+				case queue <- event.Data:
 				default:
-					request()
+					fail(errors.New("session output queue exhausted"))
 				}
 			case "error":
 				return errors.New(event.Error)
@@ -172,11 +179,24 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 				// A sentinel drains already queued output without allowing a blocked
 				// terminal to retain the session indefinitely.
 				close(output)
+				close(stderr)
 				output = nil
 
+				drain := time.NewTimer(shutdownGrace)
+				defer drain.Stop()
+
+				for range 2 {
+					select {
+					case <-outputDone:
+					case <-drain.C:
+						return errors.New("session output drain timed out")
+					}
+				}
+
 				select {
-				case <-outputDone:
-				case <-time.After(shutdownGrace):
+				case failure := <-failures:
+					return failure
+				default:
 				}
 
 				if event.Status != 0 && !channelClosed(requested) {
@@ -189,7 +209,7 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 	}
 }
 
-func startPersistentInput(ctx context.Context, writer *sessionwire.Writer, resize *terminal.Resize, request func(), fail func(error)) (<-chan struct{}, error) {
+func startPersistentInput(ctx context.Context, writer *sessionwire.Writer, resize *terminal.Resize, interactive bool, request func(), fail func(error)) (<-chan struct{}, error) {
 	reader, pipe, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -200,7 +220,7 @@ func startPersistentInput(ctx context.Context, writer *sessionwire.Writer, resiz
 	go func() {
 		defer close(done)
 
-		forwardSessionInput(ctx, pipe, resize, term.IsTerminal(int(os.Stdin.Fd())), request, fail)
+		forwardSessionInput(ctx, pipe, resize, interactive, request, fail)
 	}()
 
 	go func() {
@@ -230,4 +250,19 @@ func startPersistentInput(ctx context.Context, writer *sessionwire.Writer, resiz
 	}()
 
 	return done, nil
+}
+
+func forwardPersistentOutput(ctx context.Context, file *os.File, queue <-chan []byte, done chan<- struct{}, fail func(error)) {
+	defer func() {
+		done <- struct{}{}
+	}()
+
+	for data := range queue {
+		_, err := terminal.WriteFile(ctx, file, data)
+		if err != nil {
+			fail(err)
+
+			return
+		}
+	}
 }

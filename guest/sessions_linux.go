@@ -25,12 +25,14 @@ type guestSession struct {
 	writer  sessionwire.Writer
 	done    chan struct{}
 	closing bool
+	queue   chan sessionwire.Frame
+	resize  chan sessionwire.Frame
 }
 
 type guestBroker struct {
 	mutex    sync.Mutex
 	sessions map[string]*guestSession
-	output   sessionwire.Writer
+	output   *sessionwire.Transport
 }
 
 func (broker *guestBroker) start(frame sessionwire.Frame) {
@@ -44,7 +46,7 @@ func (broker *guestBroker) start(frame sessionwire.Frame) {
 		return
 	}
 
-	child := &guestSession{done: make(chan struct{})}
+	child := &guestSession{done: make(chan struct{}), queue: make(chan sessionwire.Frame, 64), resize: make(chan sessionwire.Frame, 1)}
 	broker.sessions[frame.ID] = child
 
 	broker.mutex.Unlock()
@@ -130,6 +132,8 @@ func (broker *guestBroker) launch(child *guestSession, frame sessionwire.Frame, 
 		command.Process.Kill()
 	}
 
+	go broker.forwardInput(child)
+
 	for err == nil {
 		var event sessionwire.Frame
 
@@ -145,9 +149,10 @@ func (broker *guestBroker) launch(child *guestSession, frame sessionwire.Frame, 
 			continue
 		}
 
-		writeErr := broker.output.Write(event)
+		writeErr := broker.output.WriteWait(event)
 		if writeErr != nil {
 			command.Process.Kill()
+			*status = 1
 
 			break
 		}
@@ -172,40 +177,66 @@ func (broker *guestBroker) launch(child *guestSession, frame sessionwire.Frame, 
 
 func (broker *guestBroker) deliver(frame sessionwire.Frame) {
 	broker.mutex.Lock()
+	defer broker.mutex.Unlock()
+
 	child := broker.sessions[frame.ID]
 	if child == nil {
-		broker.mutex.Unlock()
-
 		return
 	}
 
 	if frame.Kind == "close" {
 		child.closing = true
-
-		time.AfterFunc(10*time.Second, func() {
-			broker.mutex.Lock()
-			defer broker.mutex.Unlock()
-
-			if child.command != nil && !channelClosedGuest(child.done) {
-				child.command.Process.Kill()
-			}
-		})
-	}
-
-	if child.input == nil {
-		broker.mutex.Unlock()
+		if child.command != nil {
+			child.command.Process.Kill()
+		}
 
 		return
 	}
 
-	input := child.input
-	broker.mutex.Unlock()
+	queue := child.queue
 
-	input.SetWriteDeadline(time.Now().Add(time.Second))
+	if frame.Kind == "resize" {
+		queue = child.resize
 
-	err := child.writer.Write(frame)
-	if err != nil {
-		child.command.Process.Kill()
+		select {
+		case <-queue:
+		default:
+		}
+	}
+
+	select {
+	case queue <- frame:
+	default:
+		child.closing = true
+		if child.command != nil {
+			child.command.Process.Kill()
+		}
+	}
+}
+
+func (broker *guestBroker) forwardInput(child *guestSession) {
+	for {
+		var frame sessionwire.Frame
+
+		select {
+		case <-child.done:
+			return
+		case frame = <-child.resize:
+		default:
+			select {
+			case <-child.done:
+				return
+			case frame = <-child.resize:
+			case frame = <-child.queue:
+			}
+		}
+
+		err := child.writer.Write(frame)
+		if err != nil {
+			child.command.Process.Kill()
+
+			return
+		}
 	}
 }
 
@@ -243,7 +274,25 @@ func serveSessionBroker() error {
 	fmt.Fprintln(ready, "ready")
 	ready.Close()
 
-	broker := guestBroker{sessions: make(map[string]*guestSession, 24), output: sessionwire.Writer{Output: guestDeadlineWriter{file: control}}}
+	broker := guestBroker{sessions: make(map[string]*guestSession, 24)}
+
+	broker.output = sessionwire.NewTransport(guestDeadlineWriter{file: control}, func(error) {
+		control.Close()
+	})
+
+	defer broker.output.Close(errors.New("guest session transport closed"))
+
+	defer func() {
+		broker.mutex.Lock()
+		defer broker.mutex.Unlock()
+
+		for _, child := range broker.sessions {
+			child.closing = true
+			if child.command != nil {
+				child.command.Process.Kill()
+			}
+		}
+	}()
 
 	for {
 		frame, readErr := sessionwire.Read(control)
@@ -251,7 +300,13 @@ func serveSessionBroker() error {
 			return readErr
 		}
 
+		err = broker.output.Receive(frame)
+		if err != nil {
+			return err
+		}
+
 		switch frame.Kind {
+		case "ack":
 		case "open":
 			broker.start(frame)
 		case "discard":
@@ -265,22 +320,22 @@ func serveSessionBroker() error {
 
 				broker.output.Write(response)
 			}()
-		default:
+		case "input", "eof", "resize", "close":
 			broker.deliver(frame)
+		default:
+			return fmt.Errorf("invalid shared session frame kind %q", frame.Kind)
 		}
 	}
 }
 
-func channelClosedGuest(channel <-chan struct{}) bool {
-	select {
-	case <-channel:
-		return true
-	default:
-		return false
-	}
-}
-
 func sessionInit() (result error) {
+	// Ordinary session processes must not reopen the privileged init's control
+	// pipes or descriptors through /proc, even when running as guest root.
+	err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)
+	if err != nil {
+		return err
+	}
+
 	request, err := sessionwire.Read(os.Stdin)
 	if err != nil {
 		return err
@@ -307,21 +362,17 @@ func sessionInit() (result error) {
 		return err
 	}
 
-	master, slave, err := sessionPTY()
+	command := exec.Command("/proc/self/exe", "--session-exec", request.Command)
+
+	streams, err := openSessionIO(command, request.Interactive)
 	if err != nil {
 		return err
 	}
 
-	defer master.Close()
-	defer slave.Close()
+	defer streams.close()
 
-	command := exec.Command("/proc/self/exe", "--session-exec", request.Command)
-	command.Stdin = slave
-	command.Stdout = slave
-	command.Stderr = slave
 	command.Dir = request.Directory
 	command.Env = append(os.Environ(), "TERM=xterm-256color")
-	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 
 	err = command.Start()
 	if err != nil {
@@ -330,56 +381,24 @@ func sessionInit() (result error) {
 
 	pid := command.Process.Pid
 	command.Process.Release()
-	slave.Close()
+	streams.closeChild()
 
 	err = output.Write(sessionwire.Frame{Kind: "ready"})
 	if err != nil {
 		return err
 	}
 
-	readDone := make(chan struct{})
+	readDone := make(chan struct{}, 2)
+	readers := 1
 
-	go func() {
-		defer close(readDone)
-		buffer := make([]byte, 4096)
+	go forwardGuestOutput(streams.stdout, "output", output, readDone)
 
-		for {
-			count, readErr := master.Read(buffer)
-			if count > 0 {
-				writeErr := output.Write(sessionwire.Frame{Kind: "output", Data: buffer[:count]})
-				if writeErr != nil {
-					unix.Kill(-1, unix.SIGKILL)
+	if !request.Interactive {
+		readers++
+		go forwardGuestOutput(streams.stderr, "stderr", output, readDone)
+	}
 
-					return
-				}
-			}
-
-			if readErr != nil {
-				return
-			}
-		}
-	}()
-
-	go func() {
-		for {
-			frame, readErr := sessionwire.Read(os.Stdin)
-			if readErr != nil || frame.Kind == "close" {
-				unix.Kill(-1, unix.SIGKILL)
-
-				return
-			}
-
-			switch frame.Kind {
-			case "input":
-				master.SetWriteDeadline(time.Now().Add(time.Second))
-				master.Write(frame.Data)
-			case "resize":
-				unix.IoctlSetWinsize(int(master.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: frame.Rows, Col: frame.Columns})
-			case "eof":
-				master.Write([]byte{4})
-			}
-		}
-	}()
+	go streams.receive(request.Interactive)
 
 	status := 1
 
@@ -410,9 +429,15 @@ func sessionInit() (result error) {
 		}
 	}
 
-	select {
-	case <-readDone:
-	case <-time.After(time.Second):
+	drain := time.NewTimer(5 * time.Second)
+	defer drain.Stop()
+
+	for range readers {
+		select {
+		case <-readDone:
+		case <-drain.C:
+			return errors.New("session output drain timed out")
+		}
 	}
 
 	// All file handles are closed before unmounting. Namespace destruction is the

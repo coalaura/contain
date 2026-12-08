@@ -152,23 +152,6 @@ func setupSessionMounts(mounts []sessionwire.Mount) (result error) {
 		}
 	}
 
-	operation = "prepare mountpoint source"
-
-	err = os.Mkdir("/run/root", 0700)
-	if err != nil {
-		return err
-	}
-
-	// Non-recursive: this is only the shared ext4 tree, never another namespace's
-	// mounts. Parent scaffolds preserve existing entries with bind mounts, while
-	// missing mountpoints live in tmpfs and cannot mutate another session's files.
-	err = unix.Mount("/", "/run/root", "", unix.MS_BIND, "")
-	if err != nil {
-		return err
-	}
-
-	grafted := make(map[string]bool, len(mounts)*2)
-
 	for index := range mounts {
 		share := &mounts[index]
 		operation = "prepare " + share.Path
@@ -177,24 +160,9 @@ func setupSessionMounts(mounts []sessionwire.Mount) (result error) {
 			return errors.New("invalid session mount path")
 		}
 
-		covered := false
+		target, prepareErr := prepareMountpoint(share.Path)
 
-		for previous := range index {
-			if strings.HasPrefix(share.Path, mounts[previous].Path+"/") {
-				covered = true
-
-				break
-			}
-		}
-
-		if !covered {
-			err = scaffoldMountpoint(share.Path, grafted)
-			if err != nil {
-				return err
-			}
-		}
-
-		err = checkMountDirectories(share.Path)
+		err = prepareErr
 		if err != nil {
 			return err
 		}
@@ -208,7 +176,7 @@ func setupSessionMounts(mounts []sessionwire.Mount) (result error) {
 		deadline := time.Now().Add(10 * time.Second)
 
 		for {
-			err = unix.Mount(share.Tag, share.Path, "virtiofs", flags, "")
+			err = unix.Mount(share.Tag, target.Name(), "virtiofs", flags, "")
 			if err == nil || time.Now().After(deadline) {
 				break
 			}
@@ -216,107 +184,45 @@ func setupSessionMounts(mounts []sessionwire.Mount) (result error) {
 			time.Sleep(100 * time.Millisecond)
 		}
 
+		target.Close()
+
 		if err != nil {
 			return fmt.Errorf("mount %s: %w", share.Path, err)
 		}
 	}
 
-	operation = "release mountpoint source"
-
-	return unix.Unmount("/run/root", 0)
+	return nil
 }
 
-func scaffoldMountpoint(target string, grafted map[string]bool) error {
-	parent := path.Dir(target)
-
-	info, err := os.Lstat(parent)
-	if errors.Is(err, os.ErrNotExist) {
-		err = scaffoldMountpoint(parent, grafted)
-		if err != nil {
-			return err
-		}
-	} else if err != nil {
-		return err
-	} else if !info.IsDir() {
-		return fmt.Errorf("mount parent %s is not a directory", parent)
-	}
-
-	if !grafted[parent] {
-		if parent == "/" || parent == "/root" {
-			return fmt.Errorf("missing prepared mount root for %s", target)
-		}
-
-		err = graftDirectory(parent)
-		if err != nil {
-			return err
-		}
-
-		grafted[parent] = true
-	}
-
-	return os.MkdirAll(target, 0755)
-}
-
-func graftDirectory(directory string) error {
-	source := "/run/root" + directory
-
-	entries, err := os.ReadDir(source)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-
-	err = unix.Mount("tmpfs", directory, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=755,size=16m")
+func prepareMountpoint(target string) (*os.File, error) {
+	descriptor, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	for _, entry := range entries {
-		original := path.Join(source, entry.Name())
-		target := path.Join(directory, entry.Name())
-
-		if entry.Type()&os.ModeSymlink != 0 {
-			link, readErr := os.Readlink(original)
-			if readErr != nil {
-				return readErr
-			}
-
-			err = os.Symlink(link, target)
-		} else if entry.IsDir() {
-			err = os.Mkdir(target, 0755)
-		} else {
-			err = os.WriteFile(target, nil, 0600)
-		}
-
-		if err != nil {
-			return err
-		}
-
-		if entry.Type()&os.ModeSymlink == 0 {
-			err = unix.Mount(original, target, "", unix.MS_BIND, "")
-			if err != nil {
-				return err
-			}
-		}
-	}
-
-	return nil
-}
-
-func checkMountDirectories(target string) error {
-	current := "/"
-
+	// Walk directory descriptors without following symlinks, including during
+	// concurrent replacement. Keep the final inode pinned until mount completes.
 	for component := range strings.SplitSeq(strings.TrimPrefix(target, "/"), "/") {
-		current = path.Join(current, component)
+		next, openErr := unix.Openat(descriptor, component, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if errors.Is(openErr, unix.ENOENT) {
+			mkdirErr := unix.Mkdirat(descriptor, component, 0755)
+			if mkdirErr != nil && !errors.Is(mkdirErr, unix.EEXIST) {
+				unix.Close(descriptor)
 
-		info, err := os.Lstat(current)
-		if err != nil {
-			return err
+				return nil, mkdirErr
+			}
+
+			next, openErr = unix.Openat(descriptor, component, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		}
 
-		if !info.IsDir() {
-			return fmt.Errorf("mount path %s contains a symlink or non-directory", current)
+		unix.Close(descriptor)
+
+		if openErr != nil {
+			return nil, fmt.Errorf("mount path %s component %s must be a non-symlink directory: %w", target, component, openErr)
 		}
+
+		descriptor = next
 	}
 
-	return nil
+	return os.NewFile(uintptr(descriptor), fmt.Sprintf("/proc/self/fd/%d", descriptor)), nil
 }

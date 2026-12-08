@@ -14,7 +14,7 @@ import (
 	"golang.org/x/term"
 )
 
-func RelayInput(ctx context.Context, output io.Writer, resize *Resize) (result error) {
+func RelayInput(ctx context.Context, output io.Writer, resize *Resize, raw bool) (result error) {
 	descriptor := int(os.Stdin.Fd())
 	interactive := term.IsTerminal(descriptor)
 
@@ -46,7 +46,7 @@ func RelayInput(ctx context.Context, output io.Writer, resize *Resize) (result e
 		result = errors.Join(result, restoreErr)
 	}()
 
-	if interactive {
+	if interactive && raw {
 		state, err := term.MakeRaw(descriptor)
 		if err != nil {
 			return err
@@ -139,6 +139,12 @@ func WriteFile(ctx context.Context, file *os.File, data []byte) (int, error) {
 	}
 
 	err := file.SetWriteDeadline(time.Time{})
+	if errors.Is(err, os.ErrNoDeadline) {
+		// Terminals and regular files need not support deadlines. Callers forward
+		// output on bounded, independent workers and bound their final drain.
+		return file.Write(data)
+	}
+
 	if err != nil {
 		return 0, err
 	}

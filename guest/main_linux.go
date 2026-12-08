@@ -102,14 +102,19 @@ func startGuestService(arguments ...string) error {
 	defer reader.Close()
 	defer writer.Close()
 
-	// Re-exec in a new session with no console stdio. The pipe reports startup
+	// Re-exec in a new session without console input. The pipe reports startup
 	// failures before the parent returns control to the guest login shell.
 	command := exec.Command(executable, arguments...)
 
 	// Background helpers must not keep the workspace mount busy during shutdown.
 	command.Dir = "/"
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+
 	command.ExtraFiles = []*os.File{writer}
+
+	if len(arguments) > 0 && arguments[0] == "--session-broker" {
+		command.Stderr = os.Stderr
+	}
 
 	err = command.Start()
 	if err != nil {

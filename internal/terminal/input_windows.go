@@ -13,7 +13,11 @@ import (
 
 var cancelSynchronousIO = windows.NewLazySystemDLL("kernel32.dll").NewProc("CancelSynchronousIo")
 
-func RelayInput(ctx context.Context, output io.Writer, resize *Resize) error {
+func RelayInput(ctx context.Context, output io.Writer, resize *Resize, raw bool) error {
+	if !raw {
+		return relayStreamInput(ctx, output)
+	}
+
 	input := windows.Handle(os.Stdin.Fd())
 
 	var mode uint32

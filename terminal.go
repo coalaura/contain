@@ -21,7 +21,7 @@ func relayTerminal(ctx context.Context, con *console, exited <-chan struct{}, ou
 	go func() {
 		defer close(inputDone)
 
-		err := terminal.RelayInput(inputCtx, con.Writer(), nil)
+		err := terminal.RelayInput(inputCtx, con.Writer(), nil, true)
 		if err != nil && inputCtx.Err() == nil {
 			session.requestShutdown()
 		}

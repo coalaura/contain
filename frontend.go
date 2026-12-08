@@ -286,7 +286,7 @@ func forwardSessionInput(ctx context.Context, output *os.File, resize *terminal.
 	writer := sessionInputWriter{ctx: ctx, file: output}
 
 	if !interactive {
-		err := terminal.RelayInput(ctx, writer, resize)
+		err := terminal.RelayInput(ctx, writer, resize, false)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			fail(err)
 		}
@@ -315,7 +315,7 @@ func forwardSessionInput(ctx context.Context, output *os.File, resize *terminal.
 		}
 	}()
 
-	err := terminal.RelayInput(ctx, input, resize)
+	err := terminal.RelayInput(ctx, input, resize, true)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		fail(err)
 	}

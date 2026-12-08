@@ -27,9 +27,10 @@ import (
 const imageSupervisorArgument = "--contain-image-supervisor"
 
 type joinRequest struct {
-	Signature string
-	Mounts    []mount.Mount
-	Command   string
+	Signature   string
+	Mounts      []mount.Mount
+	Command     string
+	Interactive bool
 }
 
 type vmIdentity struct {
@@ -55,7 +56,7 @@ type imageSupervisor struct {
 	result      error
 	boot        chan struct{}
 	rpc         *vmrpc.Client
-	guest       *sessionwire.Writer
+	guest       *sessionwire.Transport
 	ports       [sessionPortCount]bool
 	sessions    map[string]*imageSession
 }
@@ -71,6 +72,7 @@ type imageSession struct {
 	ports    []int
 	mounts   []sessionwire.Mount
 	finished bool
+	failure  error
 }
 
 type deadlineWriter struct {
@@ -174,7 +176,13 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 	case <-owner.boot:
 	case <-client.stop:
 		return
+	case <-owner.stopped:
+		client.output.Write(sessionwire.Frame{Kind: "error", Error: fmt.Sprintf("image VM startup failed: %v; logs: %s", owner.result, paths.LogsDirectory)})
+
+		return
 	case <-session.ctx.Done():
+		client.output.Write(sessionwire.Frame{Kind: "error", Error: fmt.Sprintf("image VM startup canceled; logs: %s", paths.LogsDirectory)})
+
 		return
 	}
 
@@ -202,7 +210,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 			directory = client.mounts[0].Path
 		}
 
-		err = owner.guest.Write(sessionwire.Frame{Kind: "open", ID: client.id, Mounts: client.mounts, Command: request.Command, Directory: directory})
+		err = owner.guest.Write(sessionwire.Frame{Kind: "open", ID: client.id, Mounts: client.mounts, Command: request.Command, Directory: directory, Interactive: request.Interactive})
 	}
 
 	if err != nil {
@@ -225,7 +233,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 	for {
 		select {
 		case event := <-client.events:
-			if event.Kind == "output" {
+			if event.Kind == "output" || event.Kind == "stderr" {
 				terminalLog.Write(event.Data)
 			}
 
@@ -241,10 +249,17 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 				}
 			}
 
-			// Drain output already received before reporting the command's status.
+			// Bound the entire drain, rather than allowing every queued frame its
+			// own deadline when a frontend has stopped consuming output.
+			drainDeadline := time.Now().Add(shutdownGrace)
+
 			for len(client.events) > 0 {
+				if time.Now().After(drainDeadline) || channelClosed(client.stop) {
+					break
+				}
+
 				pending := <-client.events
-				if pending.Kind == "output" {
+				if pending.Kind == "output" || pending.Kind == "stderr" {
 					terminalLog.Write(pending.Data)
 				}
 
@@ -261,6 +276,18 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 			}
 
 			event.Kind = "exit"
+
+			owner.mutex.Lock()
+
+			if client.failure != nil {
+				if event.Error == "" {
+					event.Error = client.failure.Error()
+				} else {
+					event.Error = fmt.Sprintf("%s: %v", event.Error, client.failure)
+				}
+			}
+
+			owner.mutex.Unlock()
 
 			client.output.Write(event)
 
@@ -299,8 +326,12 @@ func (owner *imageSupervisor) receive(client *imageSession) {
 		case <-owner.boot:
 			frame.ID = client.id
 
-			err = owner.guest.Write(frame)
+			err = owner.guest.WriteWait(frame)
 			if err != nil {
+				owner.mutex.Lock()
+				client.failure = err
+				owner.mutex.Unlock()
+
 				return
 			}
 		default:
@@ -410,6 +441,21 @@ func (owner *imageSupervisor) serveGuest(reader io.Reader) error {
 			return err
 		}
 
+		err = owner.guest.Receive(frame)
+		if err != nil {
+			return err
+		}
+
+		if frame.Kind == "ack" {
+			continue
+		}
+
+		switch frame.Kind {
+		case "ready", "output", "stderr", "error", "cleaned":
+		default:
+			return fmt.Errorf("invalid shared session frame kind %q", frame.Kind)
+		}
+
 		owner.mutex.Lock()
 		client := owner.sessions[frame.ID]
 		owner.mutex.Unlock()
@@ -430,6 +476,10 @@ func (owner *imageSupervisor) serveGuest(reader io.Reader) error {
 		select {
 		case client.events <- frame:
 		default:
+			owner.mutex.Lock()
+			client.failure = sessionwire.ErrQueueFull
+			owner.mutex.Unlock()
+
 			client.close()
 		}
 	}
@@ -626,7 +676,7 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 	for {
 		locked, lockErr := tryImageLock(lock)
 		if lockErr != nil {
-			return nil, lockErr
+			return nil, fmt.Errorf("lock image supervisor discovery: %w", lockErr)
 		}
 
 		if locked {
@@ -634,7 +684,7 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 		}
 
 		if ctx.Err() != nil || time.Now().After(deadline) {
-			return nil, errors.New("timed out waiting for image supervisor discovery")
+			return nil, fmt.Errorf("image supervisor discovery canceled or timed out; supervisor log: %s; VM logs: %s", filepath.Join(directory, "supervisor.log"), paths.LogsDirectory)
 		}
 
 		time.Sleep(50 * time.Millisecond)
@@ -649,7 +699,7 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 		// cannot be replaced while its VM still owns the image.
 		imageLock, lockErr := lockImage(config.Machine.directory)
 		if lockErr != nil {
-			return nil, lockErr
+			return nil, fmt.Errorf("image is busy or its supervisor is unavailable: %w; supervisor log: %s; VM logs: %s", lockErr, filepath.Join(directory, "supervisor.log"), paths.LogsDirectory)
 		}
 
 		imageLock.Close()
@@ -694,7 +744,7 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 
 		for conn == nil {
 			if ctx.Err() != nil || channelClosed(exited) || time.Now().After(deadline) {
-				return nil, fmt.Errorf("image supervisor did not become available; see %s", output.Name())
+				return nil, fmt.Errorf("image supervisor did not become available (exited=%t, canceled=%t); supervisor log: %s; VM logs: %s", channelClosed(exited), ctx.Err() != nil, output.Name(), paths.LogsDirectory)
 			}
 
 			time.Sleep(50 * time.Millisecond)

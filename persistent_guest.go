@@ -15,6 +15,9 @@ func runSharedGuest(ctx context.Context, con *console, address string, networkDo
 		return err
 	}
 
+	// Continue recording broker diagnostics after the boot console is idle.
+	go io.Copy(io.Discard, con.Reader())
+
 	control, err := ConnectConsole(ctx, address, io.Discard)
 	if err != nil {
 		return err
@@ -22,7 +25,15 @@ func runSharedGuest(ctx context.Context, con *console, address string, networkDo
 
 	defer control.Close()
 
-	imageOwner.guest = &sessionwire.Writer{Output: deadlineWriter{conn: control.conn}}
+	transportFailed := make(chan error, 1)
+
+	imageOwner.guest = sessionwire.NewTransport(deadlineWriter{conn: control.conn}, func(failure error) {
+		transportFailed <- failure
+		control.Close()
+		session.requestShutdown()
+	})
+
+	defer imageOwner.guest.Close(errors.New("shared session transport closed"))
 
 	guestDone := make(chan error, 1)
 
@@ -38,6 +49,8 @@ func runSharedGuest(ctx context.Context, con *console, address string, networkDo
 		err = errors.New("VM-wide network gateway disconnected")
 		session.requestShutdown()
 	case err = <-guestDone:
+		session.requestShutdown()
+	case err = <-transportFailed:
 		session.requestShutdown()
 	}
 

@@ -18,16 +18,17 @@ type Mount struct {
 }
 
 type Frame struct {
-	Kind      string
-	ID        string
-	Data      []byte  `json:",omitempty"`
-	Mounts    []Mount `json:",omitempty"`
-	Command   string  `json:",omitempty"`
-	Directory string  `json:",omitempty"`
-	Columns   uint16  `json:",omitempty"`
-	Rows      uint16  `json:",omitempty"`
-	Status    int     `json:",omitempty"`
-	Error     string  `json:",omitempty"`
+	Kind        string
+	ID          string
+	Data        []byte  `json:",omitempty"`
+	Mounts      []Mount `json:",omitempty"`
+	Command     string  `json:",omitempty"`
+	Directory   string  `json:",omitempty"`
+	Interactive bool    `json:",omitempty"`
+	Columns     uint16  `json:",omitempty"`
+	Rows        uint16  `json:",omitempty"`
+	Status      int     `json:",omitempty"`
+	Error       string  `json:",omitempty"`
 }
 
 type Writer struct {
