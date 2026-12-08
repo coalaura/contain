@@ -424,7 +424,7 @@ func sessionInit() (result error) {
 	defer streams.close()
 
 	command.Dir = request.Directory
-	command.Env = append(os.Environ(), "TERM=xterm-256color")
+	command.Env = request.Terminal.Environment(os.Environ())
 
 	err = command.Start()
 	if err != nil {

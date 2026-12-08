@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/coalaura/contain/internal/sessionwire"
 )
 
 const (
@@ -166,6 +168,17 @@ func validateShellCommand(command string) error {
 	}
 
 	return nil
+}
+
+func sessionTerminalScript(capabilities sessionwire.Terminal) string {
+	capabilities = capabilities.Normalize()
+	script := "unset COLORTERM; export TERM=" + shellQuote(capabilities.Term)
+
+	if capabilities.ColorTerm != "" {
+		script += " COLORTERM=" + shellQuote(capabilities.ColorTerm)
+	}
+
+	return script
 }
 
 func shellQuote(s string) string {

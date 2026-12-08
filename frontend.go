@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"time"
 
@@ -88,6 +89,9 @@ func runFrontend(ctx context.Context) (result error) {
 	if err != nil {
 		return err
 	}
+
+	capabilities := terminal.DetectCapabilities()
+	cmd.Args = slices.Insert(cmd.Args, 5, capabilities.Term, capabilities.ColorTerm)
 
 	err = startSupervisor(cmd, lifetime.reader, ready.writer, input.writer)
 	if err != nil {

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/coalaura/contain/internal/sessionwire"
 	"github.com/coalaura/contain/internal/terminal"
 	"github.com/coalaura/plain/minimal"
 )
@@ -38,6 +39,7 @@ type supervisedSession struct {
 	stderr        *sessionOutput
 	failure       error
 	events        sessionEvents
+	terminal      sessionwire.Terminal
 }
 
 type sessionEvents struct {
@@ -251,7 +253,7 @@ func (output *sessionOutput) flush() {
 }
 
 func initializeSupervisor() error {
-	if len(os.Args) < 5 {
+	if len(os.Args) < 7 {
 		return errors.New("invalid internal session invocation")
 	}
 
@@ -304,6 +306,7 @@ func initializeSupervisor() error {
 		sizes:         make(chan [2]int, 1),
 		ready:         ready,
 		lifetime:      lifetime,
+		terminal:      sessionwire.Terminal{Term: os.Args[5], ColorTerm: os.Args[6]}.Normalize(),
 	}
 
 	session.stdout = newSessionOutput(os.Stdout, session)
@@ -317,7 +320,7 @@ func initializeSupervisor() error {
 
 	log = minimal.New(minimal.WithTarget(session.stderr), minimal.WithErrorTarget(session.stderr), minimal.WithColor(colorMode))
 
-	os.Args = append(os.Args[:1], os.Args[5:]...)
+	os.Args = append(os.Args[:1], os.Args[7:]...)
 
 	go session.readLifetime()
 	go session.watch()

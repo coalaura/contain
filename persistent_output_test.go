@@ -120,3 +120,66 @@ func TestPersistentOutputFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestTerminalANSITransport(t *testing.T) {
+	// Catppuccin Mocha text/base RGB colors, an indexed color, OSC and non-text bytes.
+	data := []byte("\x1b[38;2;205;214;244m\x1b[48;2;30;30;46mCatppuccin\x1b[0m\x1b[38;5;141m256\x1b[0m\x1b]0;title\x07\x00\xff\r\n")
+	modes := []string{"persistent", "temporary"}
+
+	for _, mode := range modes {
+		t.Run(mode, func(t *testing.T) {
+			file, err := os.CreateTemp(t.TempDir(), "output")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			defer file.Close()
+
+			fail := func(err error) {
+				t.Errorf("forward output: %v", err)
+			}
+
+			done := make(chan struct{}, 1)
+
+			if mode == "persistent" {
+				var transport bytes.Buffer
+
+				writer := sessionwire.Writer{Output: &transport}
+
+				err = writer.Write(sessionwire.Frame{Kind: "output", Data: data})
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				frame, readErr := sessionwire.Read(&transport)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+
+				queue := make(chan []byte, 1)
+				queue <- frame.Data
+				close(queue)
+
+				forwardPersistentOutput(context.Background(), file, queue, done, fail)
+			} else {
+				forwardSessionOutput(file, bytes.NewReader(data), fail, done)
+			}
+
+			<-done
+
+			_, err = file.Seek(0, io.SeekStart)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			output, err := io.ReadAll(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !bytes.Equal(output, data) {
+				t.Fatalf("ANSI bytes changed: got %q, want %q", output, data)
+			}
+		})
+	}
+}

@@ -31,6 +31,7 @@ type joinRequest struct {
 	Mounts      []mount.Mount
 	Command     string
 	Interactive bool
+	Terminal    sessionwire.Terminal
 }
 
 type vmIdentity struct {
@@ -238,7 +239,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 			directory = client.mounts[0].Path
 		}
 
-		err = owner.guest.Write(sessionwire.Frame{Kind: "open", ID: client.id, Mounts: client.mounts, Command: request.Command, Directory: directory, Interactive: request.Interactive})
+		err = owner.guest.Write(sessionwire.Frame{Kind: "open", ID: client.id, Mounts: client.mounts, Command: request.Command, Directory: directory, Interactive: request.Interactive, Terminal: request.Terminal})
 	}
 
 	if err != nil {

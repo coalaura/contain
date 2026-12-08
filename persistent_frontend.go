@@ -29,7 +29,7 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 
 	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 
-	conn, err := connectImage(ctx, joinRequest{Signature: signature, Mounts: mounts, Command: command, Interactive: interactive})
+	conn, err := connectImage(ctx, joinRequest{Signature: signature, Mounts: mounts, Command: command, Interactive: interactive, Terminal: terminal.DetectCapabilities()})
 	if err != nil {
 		return fmt.Errorf("start image session: %w", err)
 	}

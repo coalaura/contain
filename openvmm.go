@@ -454,6 +454,11 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		return runSharedGuest(consoleCtx, con, sessionsAddress, gateway.Done(), exited, &processErr)
 	}
 
+	err = con.runShell(startupCtx, sessionTerminalScript(session.terminal))
+	if err != nil {
+		return startupError(ctx, exited, &processErr, err)
+	}
+
 	err = con.startCommand(startupCtx, command)
 	if err != nil {
 		return startupError(ctx, exited, &processErr, err)
