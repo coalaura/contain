@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-const queueSize = 64
+const (
+	queueSize     = 64
+	coalesceLimit = 4096
+)
 
 type transportQueue struct {
 	id     string
@@ -67,8 +70,8 @@ func (transport *Transport) WriteWait(frame Frame) error {
 	return err
 }
 
-// Receive acknowledges complete frames before dispatch. Limiting the serial
-// link to one frame in flight prevents UART/TTY buffer overruns under bulk I/O.
+// Receive acknowledges complete frames before dispatch. Limiting the console
+// link to one frame in flight prevents TTY buffer overruns under bulk I/O.
 func (transport *Transport) Receive(frame Frame) error {
 	if frame.Kind == "ack" {
 		select {
@@ -247,6 +250,35 @@ func (transport *Transport) take() Frame {
 			queue.frames[queue.head] = Frame{}
 			queue.head = (queue.head + 1) % queueSize
 			queue.count--
+
+			if frame.Kind == "output" || frame.Kind == "stderr" {
+				// Combine only ready bytes, capped at one PTY read per scheduling turn.
+				length := len(frame.Data)
+				count := 0
+
+				for count < queue.count {
+					pending := &queue.frames[(queue.head+count)%queueSize]
+					if pending.Kind != frame.Kind || len(pending.Data) > coalesceLimit-length {
+						break
+					}
+
+					length += len(pending.Data)
+					count++
+				}
+
+				if count > 0 {
+					frame.Data = slices.Grow(frame.Data, length-len(frame.Data))
+
+					for range count {
+						pending := &queue.frames[queue.head]
+						frame.Data = append(frame.Data, pending.Data...)
+						*pending = Frame{}
+
+						queue.head = (queue.head + 1) % queueSize
+						queue.count--
+					}
+				}
+			}
 
 			transport.next++
 

@@ -310,7 +310,7 @@ func runSessionHelper(arguments []string) error {
 }
 
 func serveSessionBroker() error {
-	control, err := os.OpenFile("/dev/ttyS2", os.O_RDWR|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0)
+	control, err := os.OpenFile("/dev/hvc1", os.O_RDWR|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}

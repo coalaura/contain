@@ -13,7 +13,10 @@ func persistentVMConfig(consolePath, healthPath, resizePath, sessionsPath, helpe
 	disk := vmrpc.Bytes(1, vmrpc.Bytes(1, vmrpc.String(1, config.Machine.disk)))
 
 	root = append(root, rpcPort("disk", 1, vmrpc.Message(disk, vmrpc.String(3, "contain-root")))...)
+
+	// Console order defines the guest's hvc0/hvc1 device assignment.
 	root = append(root, rpcPort("console", 5, vmrpc.Bytes(1, vmrpc.Bytes(1, vmrpc.String(1, consolePath))))...)
+	root = append(root, rpcPort("sessions", 5, vmrpc.Bytes(1, vmrpc.Bytes(1, vmrpc.String(1, sessionsPath))))...)
 	root = append(root, rpcPort("guest", 7, rpcShare("contain_guest", helperPath, true))...)
 	root = append(root, rpcPort("vsock", 4, vmrpc.String(1, networkPath))...)
 
@@ -25,7 +28,7 @@ func persistentVMConfig(consolePath, healthPath, resizePath, sessionsPath, helpe
 		root = append(root, vmrpc.Bytes(11, vmrpc.Message(vmrpc.String(1, "session"+strconv.Itoa(index)), vmrpc.Number(2, 1)))...)
 	}
 
-	serial := vmrpc.Message(vmrpc.Bytes(3, vmrpc.String(2, healthPath)), vmrpc.Bytes(3, vmrpc.Message(vmrpc.Number(1, 1), vmrpc.String(2, resizePath))), vmrpc.Bytes(3, vmrpc.Message(vmrpc.Number(1, 2), vmrpc.String(2, sessionsPath))))
+	serial := vmrpc.Message(vmrpc.Bytes(3, vmrpc.String(2, healthPath)), vmrpc.Bytes(3, vmrpc.Message(vmrpc.Number(1, 1), vmrpc.String(2, resizePath))))
 	boot := vmrpc.Message(vmrpc.String(1, config.Machine.kernel), vmrpc.String(2, config.Machine.initrd), vmrpc.String(3, "root=/dev/vda rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,virtio_blk,ext4"))
 	bios := vmrpc.Message(vmrpc.String(1, "OEM"), vmrpc.String(2, "1.0"), vmrpc.String(3, "01/01/2024"), vmrpc.Bytes(4, vmrpc.Number(1, 1)))
 	system := vmrpc.Message(vmrpc.String(1, "System manufacturer"), vmrpc.String(2, "System Product Name"), vmrpc.String(3, "1.0"), vmrpc.String(4, "Default string"), vmrpc.String(5, "Default string"), vmrpc.String(6, "Desktop"))
