@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coalaura/contain/internal/mount"
@@ -16,7 +17,11 @@ import (
 	"golang.org/x/term"
 )
 
-func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string) error {
+func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string) (result error) {
+	defer func() {
+		result = errors.Join(result, ctx.Err())
+	}()
+
 	signature, err := persistentSignature(snapshots)
 	if err != nil {
 		return err
@@ -38,12 +43,20 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 
 	requested := make(chan struct{})
 
-	var once sync.Once
+	var (
+		once        sync.Once
+		intentional atomic.Bool
+	)
 
 	request := func() {
 		once.Do(func() {
 			close(requested)
 		})
+	}
+
+	shortcut := func() {
+		intentional.Store(true)
+		request()
 	}
 
 	failures := make(chan error, 1)
@@ -82,16 +95,10 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 	output := make(chan []byte, 64)
 	stderr := make(chan []byte, 64)
 	outputDone := make(chan struct{}, 2)
+	outputWorkers := 2
 
 	go forwardPersistentOutput(inputCtx, os.Stdout, output, outputDone, fail)
 	go forwardPersistentOutput(inputCtx, os.Stderr, stderr, outputDone, fail)
-
-	defer func() {
-		if output != nil {
-			close(output)
-			close(stderr)
-		}
-	}()
 
 	var (
 		resize    *terminal.Resize
@@ -101,15 +108,43 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 	defer func() {
 		cancel()
 
-		if resize != nil {
-			resize.Close()
+		if output != nil {
+			close(output)
+			close(stderr)
 		}
+
+		if resize != nil {
+			result = errors.Join(result, resize.Close())
+		}
+
+		cleanup := time.NewTimer(shutdownGrace)
+		defer cleanup.Stop()
 
 		if inputDone != nil {
 			select {
 			case <-inputDone:
-			case <-time.After(shutdownGrace):
+			case <-cleanup.C:
+				result = errors.Join(result, errors.New("terminal input did not stop after cancellation"))
+
+				return
 			}
+		}
+
+		for outputWorkers > 0 {
+			select {
+			case <-outputDone:
+				outputWorkers--
+			case <-cleanup.C:
+				result = errors.Join(result, errors.New("terminal output did not stop after cancellation"))
+
+				return
+			}
+		}
+
+		select {
+		case failure := <-failures:
+			result = errors.Join(result, failure)
+		default:
 		}
 	}()
 
@@ -134,7 +169,12 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 			request()
 		case <-shutdown:
 			shutdown = nil
-			writer.Write(sessionwire.Frame{Kind: "close"})
+
+			err = writer.Write(sessionwire.Frame{Kind: "close"})
+			if err != nil {
+				return fmt.Errorf("request session cleanup: %w", err)
+			}
+
 			timer = time.NewTimer(45 * time.Second)
 			deadline = timer.C
 		case <-deadline:
@@ -153,7 +193,7 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 					})
 				}
 
-				inputDone, err = startPersistentInput(inputCtx, writer, resize, interactive, request, fail)
+				inputDone, err = startPersistentInput(inputCtx, writer, resize, interactive, shortcut, fail)
 				if err != nil {
 					return err
 				}
@@ -172,11 +212,7 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 			case "error":
 				return errors.New(event.Error)
 			case "exit":
-				if event.Error != "" {
-					return errors.New(event.Error)
-				}
-
-				// A sentinel drains already queued output without allowing a blocked
+				// Closing the queues drains output without allowing a blocked
 				// terminal to retain the session indefinitely.
 				close(output)
 				close(stderr)
@@ -185,21 +221,32 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 				drain := time.NewTimer(shutdownGrace)
 				defer drain.Stop()
 
-				for range 2 {
+				var drainErr error
+
+				for outputWorkers > 0 && drainErr == nil {
 					select {
 					case <-outputDone:
+						outputWorkers--
 					case <-drain.C:
-						return errors.New("session output drain timed out")
+						drainErr = errors.New("session output drain timed out; output delivery incomplete")
 					}
 				}
 
 				select {
 				case failure := <-failures:
-					return failure
+					drainErr = errors.Join(drainErr, failure)
 				default:
 				}
 
-				if event.Status != 0 && !channelClosed(requested) {
+				if event.Error != "" {
+					drainErr = errors.Join(drainErr, errors.New(event.Error))
+				}
+
+				if drainErr != nil {
+					return drainErr
+				}
+
+				if event.Status != 0 && !intentional.Load() {
 					return guestExitError(event.Status)
 				}
 
@@ -216,24 +263,36 @@ func startPersistentInput(ctx context.Context, writer *sessionwire.Writer, resiz
 	}
 
 	done := make(chan struct{})
+	forwardDone := make(chan struct{})
 
 	go func() {
-		defer close(done)
+		defer close(forwardDone)
 
 		forwardSessionInput(ctx, pipe, resize, interactive, request, fail)
 	}()
 
 	go func() {
-		defer reader.Close()
+		defer func() {
+			reader.Close()
+			<-forwardDone
+			close(done)
+		}()
 
 		buffer := make([]byte, 4096)
 
 		for {
 			count, readErr := reader.Read(buffer)
+
+			if ctx.Err() != nil {
+				return
+			}
+
 			if count > 0 {
 				writeErr := writer.Write(sessionwire.Frame{Kind: "input", Data: buffer[:count]})
 				if writeErr != nil {
-					fail(writeErr)
+					if ctx.Err() == nil {
+						fail(writeErr)
+					}
 
 					return
 				}
@@ -241,7 +300,12 @@ func startPersistentInput(ctx context.Context, writer *sessionwire.Writer, resiz
 
 			if readErr != nil {
 				if errors.Is(readErr, io.EOF) && ctx.Err() == nil {
-					writer.Write(sessionwire.Frame{Kind: "eof"})
+					writeErr := writer.Write(sessionwire.Frame{Kind: "eof"})
+					if writeErr != nil && ctx.Err() == nil {
+						fail(fmt.Errorf("forward stdin EOF: %w", writeErr))
+					}
+				} else if ctx.Err() == nil {
+					fail(fmt.Errorf("read session stdin: %w", readErr))
 				}
 
 				return
@@ -258,9 +322,15 @@ func forwardPersistentOutput(ctx context.Context, file *os.File, queue <-chan []
 	}()
 
 	for data := range queue {
-		_, err := terminal.WriteFile(ctx, file, data)
+		count, err := terminal.WriteFile(ctx, file, data)
+		if err == nil && count != len(data) {
+			err = io.ErrShortWrite
+		}
+
 		if err != nil {
-			fail(err)
+			if ctx.Err() == nil {
+				fail(fmt.Errorf("write session output: %w", err))
+			}
 
 			return
 		}

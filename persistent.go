@@ -76,13 +76,19 @@ type imageSession struct {
 }
 
 type deadlineWriter struct {
-	conn consoleConn
+	conn     consoleConn
+	deadline time.Time
 }
 
 var imageOwner *imageSupervisor
 
 func (writer deadlineWriter) Write(data []byte) (int, error) {
-	err := writer.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	deadline := writer.deadline
+	if deadline.IsZero() {
+		deadline = time.Now().Add(5 * time.Second)
+	}
+
+	err := writer.conn.SetWriteDeadline(deadline)
 	if err != nil {
 		return 0, err
 	}
@@ -94,6 +100,28 @@ func (client *imageSession) close() {
 	client.once.Do(func() {
 		close(client.stop)
 	})
+}
+
+func (client *imageSession) drain(log io.Writer, deadline time.Time) error {
+	client.output.Output = deadlineWriter{conn: client.conn, deadline: deadline}
+
+	for len(client.events) > 0 {
+		if !time.Now().Before(deadline) {
+			return errors.New("session output drain timed out; output delivery incomplete")
+		}
+
+		pending := <-client.events
+		if pending.Kind == "output" || pending.Kind == "stderr" {
+			log.Write(pending.Data)
+		}
+
+		err := client.output.Write(pending)
+		if err != nil {
+			return fmt.Errorf("drain session output: %w", err)
+		}
+	}
+
+	return nil
 }
 
 func (owner *imageSupervisor) accept() {
@@ -230,6 +258,8 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 
 	stop := client.stop
 
+	var deliveryErr error
+
 	for {
 		select {
 		case event := <-client.events:
@@ -239,6 +269,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 
 			writeErr := client.output.Write(event)
 			if writeErr != nil {
+				deliveryErr = fmt.Errorf("deliver session output: %w", writeErr)
 				client.close()
 			}
 		case event := <-client.cleaned:
@@ -251,20 +282,8 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 
 			// Bound the entire drain, rather than allowing every queued frame its
 			// own deadline when a frontend has stopped consuming output.
-			drainDeadline := time.Now().Add(shutdownGrace)
-
-			for len(client.events) > 0 {
-				if time.Now().After(drainDeadline) || channelClosed(client.stop) {
-					break
-				}
-
-				pending := <-client.events
-				if pending.Kind == "output" || pending.Kind == "stderr" {
-					terminalLog.Write(pending.Data)
-				}
-
-				client.output.Write(pending)
-			}
+			deliveryErr = errors.Join(deliveryErr, client.drain(terminalLog, time.Now().Add(shutdownGrace)))
+			client.output.Output = deadlineWriter{conn: conn}
 
 			last := owner.finished(client)
 			if last {
@@ -278,16 +297,17 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 			event.Kind = "exit"
 
 			owner.mutex.Lock()
-
-			if client.failure != nil {
-				if event.Error == "" {
-					event.Error = client.failure.Error()
-				} else {
-					event.Error = fmt.Sprintf("%s: %v", event.Error, client.failure)
-				}
-			}
+			deliveryErr = errors.Join(deliveryErr, client.failure)
 
 			owner.mutex.Unlock()
+
+			if deliveryErr != nil {
+				if event.Error == "" {
+					event.Error = deliveryErr.Error()
+				} else {
+					event.Error = fmt.Sprintf("%s: %v", event.Error, deliveryErr)
+				}
+			}
 
 			client.output.Write(event)
 
@@ -469,6 +489,14 @@ func (owner *imageSupervisor) serveGuest(reader io.Reader) error {
 			case client.cleaned <- frame:
 			default:
 			}
+
+			continue
+		}
+
+		if frame.Kind == "error" {
+			owner.mutex.Lock()
+			client.failure = errors.Join(client.failure, errors.New(frame.Error))
+			owner.mutex.Unlock()
 
 			continue
 		}

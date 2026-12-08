@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,7 @@ type guestSession struct {
 	closing bool
 	queue   chan sessionwire.Frame
 	resize  chan sessionwire.Frame
+	failure error
 }
 
 type guestBroker struct {
@@ -134,6 +136,11 @@ func (broker *guestBroker) launch(child *guestSession, frame sessionwire.Frame, 
 
 	go broker.forwardInput(child)
 
+	var (
+		finished    bool
+		deliveryErr error
+	)
+
 	for err == nil {
 		var event sessionwire.Frame
 
@@ -146,12 +153,23 @@ func (broker *guestBroker) launch(child *guestSession, frame sessionwire.Frame, 
 		if event.Kind == "finished" {
 			*status = event.Status
 
+			finished = true
+
+			continue
+		}
+
+		if event.Kind == "error" {
+			deliveryErr = errors.Join(deliveryErr, errors.New(event.Error))
+
 			continue
 		}
 
 		writeErr := broker.output.WriteWait(event)
 		if writeErr != nil {
+			deliveryErr = errors.Join(deliveryErr, fmt.Errorf("deliver session output: %w", writeErr))
+
 			command.Process.Kill()
+
 			*status = 1
 
 			break
@@ -165,8 +183,36 @@ func (broker *guestBroker) launch(child *guestSession, frame sessionwire.Frame, 
 	}()
 
 	select {
-	case <-waited:
+	case waitErr := <-waited:
 		// Exiting PID 1 kills and reaps all remaining processes in its namespace.
+		broker.mutex.Lock()
+		closing = child.closing
+		inputErr := child.failure
+		broker.mutex.Unlock()
+
+		if err != nil && !errors.Is(err, io.EOF) {
+			deliveryErr = errors.Join(deliveryErr, fmt.Errorf("read session output: %w", err))
+		}
+
+		if !finished {
+			deliveryErr = errors.Join(deliveryErr, inputErr)
+
+			if !closing {
+				deliveryErr = errors.Join(deliveryErr, errors.New("guest session ended without completion status"))
+			}
+		}
+
+		if !closing {
+			deliveryErr = errors.Join(deliveryErr, waitErr)
+		}
+
+		if deliveryErr != nil {
+			reportErr := broker.output.WriteWait(sessionwire.Frame{Kind: "error", ID: frame.ID, Error: deliveryErr.Error()})
+			if reportErr != nil {
+				return errors.Join(deliveryErr, fmt.Errorf("report session failure: %w", reportErr))
+			}
+		}
+
 		return nil
 	case <-time.After(15 * time.Second):
 		command.Process.Kill()
@@ -207,7 +253,9 @@ func (broker *guestBroker) deliver(frame sessionwire.Frame) {
 	select {
 	case queue <- frame:
 	default:
+		child.failure = errors.New("guest session input queue exhausted")
 		child.closing = true
+
 		if child.command != nil {
 			child.command.Process.Kill()
 		}
@@ -233,6 +281,10 @@ func (broker *guestBroker) forwardInput(child *guestSession) {
 
 		err := child.writer.Write(frame)
 		if err != nil {
+			broker.mutex.Lock()
+			child.failure = fmt.Errorf("forward guest stdin: %w", err)
+			broker.mutex.Unlock()
+
 			child.command.Process.Kill()
 
 			return
@@ -388,17 +440,18 @@ func sessionInit() (result error) {
 		return err
 	}
 
-	readDone := make(chan struct{}, 2)
+	readDone := make(chan error, 2)
+	inputFailures := make(chan error, 1)
 	readers := 1
 
-	go forwardGuestOutput(streams.stdout, "output", output, readDone)
+	go forwardGuestOutput(streams.stdout, "output", request.Interactive, output, readDone)
 
 	if !request.Interactive {
 		readers++
-		go forwardGuestOutput(streams.stderr, "stderr", output, readDone)
+		go forwardGuestOutput(streams.stderr, "stderr", false, output, readDone)
 	}
 
-	go streams.receive(request.Interactive)
+	go streams.receive(request.Interactive, inputFailures)
 
 	status := 1
 
@@ -434,10 +487,21 @@ func sessionInit() (result error) {
 
 	for range readers {
 		select {
-		case <-readDone:
+		case outputErr := <-readDone:
+			result = errors.Join(result, outputErr)
 		case <-drain.C:
-			return errors.New("session output drain timed out")
+			return errors.Join(result, errors.New("session output drain timed out"))
 		}
+	}
+
+	select {
+	case inputErr := <-inputFailures:
+		result = errors.Join(result, inputErr)
+	default:
+	}
+
+	if result != nil {
+		return result
 	}
 
 	// All file handles are closed before unmounting. Namespace destruction is the

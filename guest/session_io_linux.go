@@ -1,6 +1,9 @@
 package main
 
 import (
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"syscall"
@@ -45,25 +48,22 @@ func (streams *sessionIO) close() {
 	streams.stderr.Close()
 }
 
-func (streams *sessionIO) receive(interactive bool) {
+func (streams *sessionIO) receive(interactive bool, failures chan<- error) {
 	input := make(chan sessionwire.Frame, 64)
 
+	fail := func(err error) {
+		select {
+		case failures <- err:
+		default:
+		}
+
+		unix.Kill(-1, unix.SIGKILL)
+	}
+
 	go func() {
-		for frame := range input {
-			if frame.Kind == "eof" {
-				streams.input.Close()
-
-				return
-			}
-
-			streams.input.SetWriteDeadline(time.Now().Add(time.Second))
-
-			_, err := streams.input.Write(frame.Data)
-			if err != nil {
-				unix.Kill(-1, unix.SIGKILL)
-
-				return
-			}
+		err := streams.forwardInput(input, interactive)
+		if err != nil {
+			fail(err)
 		}
 	}()
 
@@ -71,7 +71,13 @@ func (streams *sessionIO) receive(interactive bool) {
 
 	for {
 		frame, err := sessionwire.Read(os.Stdin)
-		if err != nil || frame.Kind == "close" {
+		if err != nil {
+			fail(fmt.Errorf("read session input: %w", err))
+
+			return
+		}
+
+		if frame.Kind == "close" {
 			unix.Kill(-1, unix.SIGKILL)
 
 			return
@@ -86,12 +92,45 @@ func (streams *sessionIO) receive(interactive bool) {
 			select {
 			case input <- frame:
 			default:
-				unix.Kill(-1, unix.SIGKILL)
+				fail(errors.New("guest stdin queue exhausted"))
 
 				return
 			}
 		}
 	}
+}
+
+func (streams *sessionIO) forwardInput(input <-chan sessionwire.Frame, interactive bool) error {
+	closed := false
+
+	for frame := range input {
+		if closed {
+			continue
+		}
+
+		if frame.Kind == "eof" {
+			streams.input.Close()
+			closed = true
+
+			continue
+		}
+
+		streams.input.SetWriteDeadline(time.Now().Add(time.Second))
+
+		_, err := streams.input.Write(frame.Data)
+		if err != nil {
+			if !interactive && errors.Is(err, unix.EPIPE) {
+				streams.input.Close()
+				closed = true
+
+				continue
+			}
+
+			return fmt.Errorf("write guest stdin: %w", err)
+		}
+	}
+
+	return nil
 }
 
 func openSessionIO(command *exec.Cmd, interactive bool) (*sessionIO, error) {
@@ -132,9 +171,11 @@ func openSessionIO(command *exec.Cmd, interactive bool) (*sessionIO, error) {
 	return streams, nil
 }
 
-func forwardGuestOutput(reader *os.File, kind string, output *sessionwire.Writer, done chan<- struct{}) {
+func forwardGuestOutput(reader *os.File, kind string, interactive bool, output *sessionwire.Writer, done chan<- error) {
+	var result error
+
 	defer func() {
-		done <- struct{}{}
+		done <- result
 	}()
 
 	buffer := make([]byte, 4096)
@@ -144,6 +185,7 @@ func forwardGuestOutput(reader *os.File, kind string, output *sessionwire.Writer
 		if count > 0 {
 			writeErr := output.Write(sessionwire.Frame{Kind: kind, Data: buffer[:count]})
 			if writeErr != nil {
+				result = fmt.Errorf("forward guest %s: %w", kind, writeErr)
 				unix.Kill(-1, unix.SIGKILL)
 
 				return
@@ -151,6 +193,12 @@ func forwardGuestOutput(reader *os.File, kind string, output *sessionwire.Writer
 		}
 
 		if err != nil {
+			// Linux PTY masters report EIO when the last slave closes.
+			if !errors.Is(err, io.EOF) && (!interactive || !errors.Is(err, unix.EIO)) {
+				result = fmt.Errorf("read guest %s: %w", kind, err)
+				unix.Kill(-1, unix.SIGKILL)
+			}
+
 			return
 		}
 	}

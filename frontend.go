@@ -268,7 +268,7 @@ func runFrontend(ctx context.Context) (result error) {
 				select {
 				case <-outputDone:
 				case <-drain.C:
-					return errors.Join(supervisorResult(waitErr, failures), ctx.Err())
+					return errors.Join(supervisorResult(waitErr, failures), ctx.Err(), errors.New("session output drain timed out; output delivery incomplete"))
 				}
 			}
 
