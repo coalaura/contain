@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -34,9 +35,15 @@ func configureSupervisor(cmd *exec.Cmd, lifetime, ready *os.File) error {
 }
 
 func protectSessionPipe(handle uintptr) error {
-	unix.CloseOnExec(int(handle))
+	if handle < 3 || handle > math.MaxInt32 {
+		return fmt.Errorf("invalid session pipe descriptor: %d", handle)
+	}
 
-	return unix.SetNonblock(int(handle), true)
+	fd := int(handle)
+
+	unix.CloseOnExec(fd)
+
+	return unix.SetNonblock(fd, true)
 }
 
 func startSupervisor(cmd *exec.Cmd, lifetime, ready, input *os.File) error {
