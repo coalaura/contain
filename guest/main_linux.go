@@ -17,6 +17,16 @@ import (
 
 func main() {
 	arguments := os.Args[1:]
+	if len(arguments) > 0 && strings.HasPrefix(arguments[0], "--session") {
+		err := runSessionHelper(arguments)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		return
+	}
+
 	if len(arguments) == 1 && (arguments[0] == "--health" || arguments[0] == "--serve-health") {
 		err := runHealthHelper(arguments[0] == "--serve-health")
 		if err != nil {

@@ -28,6 +28,14 @@ var (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == imageSupervisorArgument {
+		err := initializeImageSupervisor()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+
 	if len(os.Args) > 1 && os.Args[1] == supervisorArgument {
 		err := initializeSupervisor()
 		if err != nil {
@@ -75,7 +83,7 @@ func main() {
 					&cli.BoolFlag{
 						Name:    "plain",
 						Aliases: []string{"p"},
-						Usage:   "Start a shell at / without mounts, snapshots, startup cleanup or a startup command",
+						Usage:   "Start a shell at / without session mounts or a startup command",
 					},
 					&cli.BoolFlag{
 						Name:    "shell",
@@ -222,7 +230,7 @@ func main() {
 }
 
 func run(ctx context.Context, command *cli.Command) error {
-	if session == nil && !command.Bool("dry-run") {
+	if session == nil && command.Bool("temporary") && !command.Bool("dry-run") {
 		return runFrontend(ctx)
 	}
 
@@ -256,7 +264,7 @@ func run(ctx context.Context, command *cli.Command) error {
 		return err
 	}
 
-	if plain {
+	if plain && command.Bool("temporary") {
 		config.Machine.Clean = nil
 	}
 
@@ -321,6 +329,12 @@ func run(ctx context.Context, command *cli.Command) error {
 	}
 
 	temporary := command.Bool("temporary")
+	if plain && !temporary {
+		snapshots, err = snapshot.Resolve(config.Snapshots, nil)
+		if err != nil {
+			return err
+		}
+	}
 
 	err = validateNetworkShares(mounts, snapshots)
 	if err != nil {
@@ -334,6 +348,14 @@ func run(ctx context.Context, command *cli.Command) error {
 		}
 
 		return printDryRun(command.Writer, config.Machine.disk, mounts, snapshots, ports, startupCommand, temporary, config.Machine.Clean)
+	}
+
+	if imageOwner != nil {
+		return runImageOwner(ctx, mounts, snapshots)
+	}
+
+	if !temporary {
+		return runPersistentFrontend(ctx, mounts, snapshots, startupCommand)
 	}
 
 	err = RunOpenVMM(ctx, mounts, snapshots, startupCommand, temporary)

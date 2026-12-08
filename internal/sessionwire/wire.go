@@ -1,0 +1,102 @@
+// Package sessionwire provides bounded framing for the private session transports.
+package sessionwire
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"sync"
+)
+
+const MaxFrame = 1 << 20
+
+type Mount struct {
+	Tag      string
+	Path     string
+	Readonly bool
+}
+
+type Frame struct {
+	Kind      string
+	ID        string
+	Data      []byte  `json:",omitempty"`
+	Mounts    []Mount `json:",omitempty"`
+	Command   string  `json:",omitempty"`
+	Directory string  `json:",omitempty"`
+	Columns   uint16  `json:",omitempty"`
+	Rows      uint16  `json:",omitempty"`
+	Status    int     `json:",omitempty"`
+	Error     string  `json:",omitempty"`
+}
+
+type Writer struct {
+	mutex   sync.Mutex
+	Output  io.Writer
+	failure error
+}
+
+func (writer *Writer) Write(frame Frame) error {
+	data, err := json.Marshal(frame)
+	if err != nil {
+		return err
+	}
+
+	if len(data) > MaxFrame {
+		return errors.New("session frame too large")
+	}
+
+	var header [4]byte
+
+	binary.BigEndian.PutUint32(header[:], uint32(len(data)))
+
+	writer.mutex.Lock()
+	defer writer.mutex.Unlock()
+
+	if writer.failure != nil {
+		return writer.failure
+	}
+
+	writer.failure = writeFull(writer.Output, header[:])
+	if writer.failure != nil {
+		return writer.failure
+	}
+
+	writer.failure = writeFull(writer.Output, data)
+	return writer.failure
+}
+
+func Read(reader io.Reader) (Frame, error) {
+	var header [4]byte
+
+	_, err := io.ReadFull(reader, header[:])
+	if err != nil {
+		return Frame{}, err
+	}
+
+	length := binary.BigEndian.Uint32(header[:])
+	if length == 0 || length > MaxFrame {
+		return Frame{}, errors.New("invalid session frame length")
+	}
+
+	data := make([]byte, length)
+
+	_, err = io.ReadFull(reader, data)
+	if err != nil {
+		return Frame{}, err
+	}
+
+	var frame Frame
+
+	err = json.Unmarshal(data, &frame)
+	return frame, err
+}
+
+func writeFull(writer io.Writer, data []byte) error {
+	written, err := writer.Write(data)
+	if err == nil && written != len(data) {
+		return io.ErrShortWrite
+	}
+
+	return err
+}

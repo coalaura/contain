@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"github.com/coalaura/contain/internal/network"
 	"github.com/coalaura/contain/internal/sessionlog"
 	"github.com/coalaura/contain/internal/snapshot"
+	"github.com/coalaura/contain/internal/vmrpc"
 )
 
 const (
@@ -33,12 +35,18 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 		return err
 	}
 
-	lock, err := lockImage(config.Machine.directory)
-	if err != nil {
-		return err
-	}
+	var lock *os.File
 
-	defer lock.Close()
+	if imageOwner != nil {
+		lock = imageOwner.imageLock
+	} else {
+		lock, err = lockImage(config.Machine.directory)
+		if err != nil {
+			return err
+		}
+
+		defer lock.Close()
+	}
 
 	if channelClosed(session.requested) {
 		return nil
@@ -137,9 +145,15 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		adapter = config.Machine.Network.Credentials
 	}
 
-	credentials, err := network.LoadCredentials(adapter, paths.DataDirectory)
-	if err != nil {
-		return err
+	var credentials *network.Credentials
+
+	if imageOwner != nil {
+		credentials = imageOwner.credentials
+	} else {
+		credentials, err = network.LoadCredentials(adapter, paths.DataDirectory)
+		if err != nil {
+			return err
+		}
 	}
 
 	if startupCtx.Err() != nil {
@@ -199,6 +213,34 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 	args, err := openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, gateway.Path(), mounts, temporary)
 	if err != nil {
 		return err
+	}
+
+	var (
+		rpcAddress      string
+		sessionsAddress string
+	)
+
+	if imageOwner != nil {
+		var (
+			cleanupRPC      func()
+			cleanupSessions func()
+		)
+
+		rpcAddress, cleanupRPC, err = privateConsoleAddress()
+		if err != nil {
+			return err
+		}
+
+		defer cleanupIfSafe(cleanupRPC)
+
+		sessionsAddress, cleanupSessions, err = privateConsoleAddress()
+		if err != nil {
+			return err
+		}
+
+		defer cleanupIfSafe(cleanupSessions)
+
+		args = []string{"--rpc", "path=" + rpcAddress + ",transport=ttrpc"}
 	}
 
 	processCtx, stopProcess := context.WithCancel(ctx)
@@ -282,6 +324,28 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 	}()
 
 	log.Subln("Connecting to guest console...")
+
+	if imageOwner != nil {
+		connection, connectErr := connectVMRPC(startupCtx, rpcAddress)
+		if connectErr != nil {
+			return connectErr
+		}
+
+		imageOwner.rpc = vmrpc.New(connection)
+		defer imageOwner.rpc.Close()
+
+		configuration := persistentVMConfig(address, healthAddress, resizeAddress, sessionsAddress, helperDirectory, snapshotDirectory, gateway.Path())
+
+		err = imageOwner.rpc.Call("CreateVM", vmrpc.Bytes(1, configuration))
+		if err != nil {
+			return fmt.Errorf("OpenVMM RPC VM creation is required for persistent sessions: %w", err)
+		}
+
+		err = imageOwner.rpc.Call("ResumeVM", nil)
+		if err != nil {
+			return err
+		}
+	}
 
 	con, err := ConnectConsole(consoleCtx, address, output)
 	if err != nil {
@@ -384,6 +448,12 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		return nil
 	}
 
+	if imageOwner != nil {
+		startupComplete = true
+
+		return runSharedGuest(consoleCtx, con, sessionsAddress, gateway.Done(), exited, &processErr)
+	}
+
 	err = con.startCommand(startupCtx, command)
 	if err != nil {
 		return startupError(ctx, exited, &processErr, err)
@@ -448,6 +518,26 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		return errors.Join(relayErr, networkErr, processErr)
 	default:
 		return guestSessionResult(status.status, relayErr, networkErr, processErr)
+	}
+}
+
+func connectVMRPC(ctx context.Context, address string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	dialer := net.Dialer{Timeout: time.Second}
+
+	for {
+		connection, err := dialer.DialContext(ctx, "unix", address)
+		if err == nil {
+			return connection, nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("OpenVMM RPC service unavailable: %w", err)
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 }
 

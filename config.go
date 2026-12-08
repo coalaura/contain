@@ -115,7 +115,7 @@ func (c *Config) Store() error {
 			"$.machine.processors":           {yaml.HeadComment(" amount of processors to assign to the vm")},
 			"$.machine.memory":               {yaml.HeadComment(" amount of memory to assign to the vm (in GiB)")},
 			"$.machine.disk_warning_percent": {yaml.HeadComment(" warn after shutdown at this image disk usage percentage (1-100); 0 disables")},
-			"$.machine.command":              {yaml.HeadComment(" optional single-line shell command in /workspace/{basename}; shuts down the vm on exit (skipped with --shell)")},
+			"$.machine.command":              {yaml.HeadComment(" optional single-line shell command in /workspace/{basename}; ends the session on exit (skipped with --shell)")},
 			"$.machine.clean":                {yaml.HeadComment(" guest directories cleared offline before startup; defaults to [/tmp], [] disables; skipped with --temporary")},
 
 			"$.machine.login":          {yaml.HeadComment("")},

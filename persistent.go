@@ -1,0 +1,753 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/coalaura/contain/internal/mount"
+	"github.com/coalaura/contain/internal/network"
+	"github.com/coalaura/contain/internal/sessionlog"
+	"github.com/coalaura/contain/internal/sessionwire"
+	"github.com/coalaura/contain/internal/snapshot"
+	"github.com/coalaura/contain/internal/terminal"
+	"github.com/coalaura/contain/internal/vmrpc"
+)
+
+const imageSupervisorArgument = "--contain-image-supervisor"
+
+type joinRequest struct {
+	Signature string
+	Mounts    []mount.Mount
+	Command   string
+}
+
+type vmIdentity struct {
+	Machine     MachineConfig
+	Kernel      string
+	Initrd      string
+	Disk        string
+	Snapshots   []snapshot.Snapshot
+	Credentials [32]byte
+}
+
+type imageSupervisor struct {
+	mutex       sync.Mutex
+	signature   string
+	listener    net.Listener
+	imageLock   *os.File
+	credentials *network.Credentials
+	closing     bool
+	count       int
+	handlers    sync.WaitGroup
+	acceptDone  chan struct{}
+	stopped     chan struct{}
+	result      error
+	boot        chan struct{}
+	rpc         *vmrpc.Client
+	guest       *sessionwire.Writer
+	ports       [sessionPortCount]bool
+	sessions    map[string]*imageSession
+}
+
+type imageSession struct {
+	id       string
+	conn     net.Conn
+	output   sessionwire.Writer
+	events   chan sessionwire.Frame
+	cleaned  chan sessionwire.Frame
+	stop     chan struct{}
+	once     sync.Once
+	ports    []int
+	mounts   []sessionwire.Mount
+	finished bool
+}
+
+type deadlineWriter struct {
+	conn consoleConn
+}
+
+var imageOwner *imageSupervisor
+
+func (writer deadlineWriter) Write(data []byte) (int, error) {
+	err := writer.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if err != nil {
+		return 0, err
+	}
+
+	return writer.conn.Write(data)
+}
+
+func (client *imageSession) close() {
+	client.once.Do(func() {
+		close(client.stop)
+	})
+}
+
+func (owner *imageSupervisor) accept() {
+	defer close(owner.acceptDone)
+
+	for {
+		conn, err := owner.listener.Accept()
+		if err != nil {
+			return
+		}
+
+		owner.mutex.Lock()
+		full := owner.closing || owner.count >= 24
+		if !full {
+			owner.count++
+		}
+
+		owner.mutex.Unlock()
+
+		if full {
+			conn.Close()
+
+			continue
+		}
+
+		owner.handlers.Add(1)
+		go owner.handle(conn)
+	}
+}
+
+func (owner *imageSupervisor) handle(conn net.Conn) {
+	defer owner.handlers.Done()
+
+	client := &imageSession{
+		id:      sessionlog.NewID(),
+		conn:    conn,
+		output:  sessionwire.Writer{Output: deadlineWriter{conn: conn}},
+		events:  make(chan sessionwire.Frame, 64),
+		cleaned: make(chan sessionwire.Frame, 1),
+		stop:    make(chan struct{}),
+	}
+
+	defer conn.Close()
+	defer owner.finished(client)
+
+	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	frame, err := sessionwire.Read(conn)
+
+	var request joinRequest
+
+	if err == nil {
+		err = json.Unmarshal(frame.Data, &request)
+	}
+
+	if err == nil && (frame.Kind != "join" || request.Signature != owner.signature) {
+		err = errors.New("incompatible VM-wide settings: CPU, memory, kernel, disk, network, credentials, snapshots and startup cleanup must match the running image")
+	}
+
+	if err == nil {
+		err = mount.Validate(request.Mounts)
+	}
+
+	if err == nil {
+		err = validateNetworkShares(request.Mounts, nil)
+	}
+
+	if err != nil {
+		client.output.Write(sessionwire.Frame{Kind: "error", Error: err.Error()})
+
+		return
+	}
+
+	conn.SetReadDeadline(time.Time{})
+
+	client.output.Write(sessionwire.Frame{Kind: "accepted", ID: client.id})
+
+	go owner.receive(client)
+
+	select {
+	case <-owner.boot:
+	case <-client.stop:
+		return
+	case <-session.ctx.Done():
+		return
+	}
+
+	owner.mutex.Lock()
+	owner.sessions[client.id] = client
+	owner.mutex.Unlock()
+
+	terminalLog, err := sessionlog.New(paths.LogsDirectory, "contain-terminal-"+client.id+".log", config.Logs.MaxBytes())
+	if err != nil {
+		client.output.Write(sessionwire.Frame{Kind: "error", Error: err.Error()})
+
+		return
+	}
+
+	defer terminalLog.Close()
+
+	err = owner.attach(client, request.Mounts)
+	if err != nil {
+		client.output.Write(sessionwire.Frame{Kind: "error", Error: err.Error()})
+		owner.guest.Write(sessionwire.Frame{Kind: "discard", ID: client.id, Mounts: client.mounts})
+	} else {
+		directory := "/"
+
+		if len(client.mounts) > 0 {
+			directory = client.mounts[0].Path
+		}
+
+		err = owner.guest.Write(sessionwire.Frame{Kind: "open", ID: client.id, Mounts: client.mounts, Command: request.Command, Directory: directory})
+	}
+
+	if err != nil {
+		client.close()
+	}
+
+	var (
+		deadline <-chan time.Time
+		timer    *time.Timer
+	)
+
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+
+	stop := client.stop
+
+	for {
+		select {
+		case event := <-client.events:
+			if event.Kind == "output" {
+				terminalLog.Write(event.Data)
+			}
+
+			writeErr := client.output.Write(event)
+			if writeErr != nil {
+				client.close()
+			}
+		case event := <-client.cleaned:
+			if event.Error == "" {
+				err = owner.release(client)
+				if err != nil {
+					event.Error = err.Error()
+				}
+			}
+
+			// Drain output already received before reporting the command's status.
+			for len(client.events) > 0 {
+				pending := <-client.events
+				if pending.Kind == "output" {
+					terminalLog.Write(pending.Data)
+				}
+
+				client.output.Write(pending)
+			}
+
+			last := owner.finished(client)
+			if last {
+				<-owner.stopped
+
+				if owner.result != nil {
+					event.Error = fmt.Sprintf("%s VM shutdown: %v", event.Error, owner.result)
+				}
+			}
+
+			event.Kind = "exit"
+
+			client.output.Write(event)
+
+			return
+		case <-stop:
+			stop = nil
+			owner.guest.Write(sessionwire.Frame{Kind: "close", ID: client.id})
+			timer = time.NewTimer(30 * time.Second)
+			deadline = timer.C
+		case <-deadline:
+			client.output.Write(sessionwire.Frame{Kind: "error", Error: "session teardown unconfirmed; its hotplug ports remain quarantined until VM shutdown"})
+
+			return
+		case <-session.ctx.Done():
+			client.output.Write(sessionwire.Frame{Kind: "error", Error: "image supervisor stopped before session cleanup completed"})
+
+			return
+		}
+	}
+}
+
+func (owner *imageSupervisor) receive(client *imageSession) {
+	defer client.close()
+
+	for {
+		frame, err := sessionwire.Read(client.conn)
+		if err != nil || frame.Kind == "close" {
+			return
+		}
+
+		if frame.Kind != "input" && frame.Kind != "resize" && frame.Kind != "eof" {
+			return
+		}
+
+		select {
+		case <-owner.boot:
+			frame.ID = client.id
+
+			err = owner.guest.Write(frame)
+			if err != nil {
+				return
+			}
+		default:
+			return
+		}
+	}
+}
+
+func (owner *imageSupervisor) finished(client *imageSession) bool {
+	owner.mutex.Lock()
+
+	if client.finished {
+		owner.mutex.Unlock()
+
+		return false
+	}
+
+	client.finished = true
+	delete(owner.sessions, client.id)
+	owner.count--
+
+	last := owner.count == 0
+	if last {
+		owner.closing = true
+	}
+
+	owner.mutex.Unlock()
+
+	if last {
+		session.requestShutdown()
+	}
+
+	return last
+}
+
+func (owner *imageSupervisor) attach(client *imageSession, mounts []mount.Mount) error {
+	ctx, cancel := context.WithTimeout(session.ctx, 30*time.Second)
+	defer cancel()
+
+	client.mounts = make([]sessionwire.Mount, 0, len(mounts))
+	client.ports = make([]int, 0, len(mounts))
+
+	for index := range mounts {
+		if channelClosed(client.stop) {
+			return errors.New("session disconnected during attachment")
+		}
+
+		owner.mutex.Lock()
+		port := -1
+
+		for candidate, used := range owner.ports {
+			if !used {
+				port = candidate
+				owner.ports[port] = true
+
+				break
+			}
+		}
+
+		owner.mutex.Unlock()
+
+		if port < 0 {
+			return errors.New("no free virtio-fs hotplug ports (active or quarantined)")
+		}
+
+		share := &mounts[index]
+		tag := fmt.Sprintf("s%s_%d", client.id, index)
+		device := vmrpc.Bytes(1, vmrpc.Bytes(7, rpcShare(tag, share.HostPath, share.Readonly)))
+
+		err := owner.rpc.CallContext(ctx, "AddPcieDevice", vmrpc.Message(vmrpc.String(1, fmt.Sprintf("session%d", port)), vmrpc.Bytes(2, device)))
+		if err != nil {
+			// An interrupted RPC can have committed. Never recycle an ambiguous port.
+			return fmt.Errorf("attach session share (port quarantined): %w", err)
+		}
+
+		client.ports = append(client.ports, port)
+		client.mounts = append(client.mounts, sessionwire.Mount{Tag: tag, Path: share.GuestPath, Readonly: share.Readonly})
+	}
+
+	return nil
+}
+
+func (owner *imageSupervisor) release(client *imageSession) error {
+	ctx, cancel := context.WithTimeout(session.ctx, 30*time.Second)
+	defer cancel()
+
+	for _, port := range client.ports {
+		err := owner.rpc.CallContext(ctx, "RemovePcieDevice", vmrpc.String(1, fmt.Sprintf("session%d", port)))
+		if err != nil {
+			return fmt.Errorf("remove session device (remaining ports quarantined): %w", err)
+		}
+
+		owner.mutex.Lock()
+		owner.ports[port] = false
+		owner.mutex.Unlock()
+	}
+
+	return nil
+}
+
+func (owner *imageSupervisor) serveGuest(reader io.Reader) error {
+	close(owner.boot)
+
+	for {
+		frame, err := sessionwire.Read(reader)
+		if err != nil {
+			return err
+		}
+
+		owner.mutex.Lock()
+		client := owner.sessions[frame.ID]
+		owner.mutex.Unlock()
+
+		if client == nil {
+			continue
+		}
+
+		if frame.Kind == "cleaned" {
+			select {
+			case client.cleaned <- frame:
+			default:
+			}
+
+			continue
+		}
+
+		select {
+		case client.events <- frame:
+		default:
+			client.close()
+		}
+	}
+}
+
+func initializeImageSupervisor() error {
+	err := isolateSupervisor()
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	session = &supervisedSession{
+		ctx:           ctx,
+		cancel:        cancel,
+		requested:     make(chan struct{}),
+		processExited: make(chan struct{}),
+		done:          make(chan struct{}),
+		controlReady:  make(chan *terminal.Resize, 1),
+		sizes:         make(chan [2]int, 1),
+	}
+
+	session.stdout = newSessionOutput(os.Stdout, session)
+	session.stderr = newSessionOutput(os.Stderr, session)
+
+	imageOwner = &imageSupervisor{boot: make(chan struct{}), acceptDone: make(chan struct{}), stopped: make(chan struct{}), sessions: make(map[string]*imageSession, 24)}
+
+	os.Args = append(os.Args[:1], os.Args[2:]...)
+
+	go session.watch()
+
+	return nil
+}
+
+func persistentSignature(snapshots []snapshot.Snapshot) (string, error) {
+	adapter := ""
+
+	if config.Machine.Network.InspectHTTPS() {
+		adapter = config.Machine.Network.Credentials
+	}
+
+	credentials, err := network.LoadCredentials(adapter, paths.DataDirectory)
+	if err != nil {
+		return "", err
+	}
+
+	credentialKey, err := credentials.CompatibilityKey()
+	if err != nil {
+		return "", err
+	}
+
+	if imageOwner != nil {
+		imageOwner.credentials = credentials
+	}
+
+	machine := config.Machine
+	machine.Command = ""
+
+	if len(snapshots) == 0 {
+		snapshots = nil
+	}
+
+	identity := vmIdentity{Machine: machine, Kernel: machine.kernel, Initrd: machine.initrd, Disk: machine.disk, Snapshots: snapshots, Credentials: credentialKey}
+
+	data, err := json.Marshal(identity)
+	if err != nil {
+		return "", err
+	}
+
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func persistentDirectory() (string, error) {
+	canonical, err := filepath.EvalSymlinks(config.Machine.directory)
+	if err != nil {
+		return "", err
+	}
+
+	digest := sha256.Sum256([]byte(canonical))
+
+	// Unix socket paths are limited to roughly 108 bytes, including on Windows.
+	directory := filepath.Join(os.TempDir(), "ct-"+hex.EncodeToString(digest[:10]))
+
+	err = os.MkdirAll(directory, 0700)
+	if err != nil {
+		return "", err
+	}
+
+	err = restrictSessionDirectory(directory)
+	return directory, err
+}
+
+func runImageOwner(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot) error {
+	err := validateStartupClean(config.Machine.Clean, mounts)
+	if err != nil {
+		return err
+	}
+
+	imageOwner.signature, err = persistentSignature(snapshots)
+	if err != nil {
+		return err
+	}
+
+	directory, err := persistentDirectory()
+	if err != nil {
+		return err
+	}
+
+	endpoint := filepath.Join(directory, "control.sock")
+
+	// Acquire ownership before touching a stale endpoint. This also serializes
+	// orphaned startups if their launching frontend died during discovery.
+	imageOwner.imageLock, err = lockImage(config.Machine.directory)
+	if err != nil {
+		return err
+	}
+
+	defer imageOwner.imageLock.Close()
+
+	err = os.Remove(endpoint)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	imageOwner.listener, err = net.Listen("unix", endpoint)
+	if err != nil {
+		return err
+	}
+
+	defer imageOwner.listener.Close()
+
+	go imageOwner.accept()
+
+	timer := time.AfterFunc(60*time.Second, func() {
+		imageOwner.mutex.Lock()
+		empty := imageOwner.count == 0
+		if empty {
+			imageOwner.closing = true
+		}
+
+		imageOwner.mutex.Unlock()
+
+		if empty {
+			session.requestShutdown()
+		}
+	})
+
+	defer timer.Stop()
+
+	result := RunOpenVMM(ctx, nil, snapshots, "", false)
+
+	// Retire the endpoint before releasing ownership so an old listener cannot
+	// unlink the next supervisor's socket during its delayed transport cleanup.
+	imageOwner.listener.Close()
+	<-imageOwner.acceptDone
+	imageOwner.imageLock.Close()
+	imageOwner.result = result
+	close(imageOwner.stopped)
+
+	session.cancel()
+	completed := make(chan struct{})
+
+	go func() {
+		imageOwner.handlers.Wait()
+		close(completed)
+	}()
+
+	select {
+	case <-completed:
+	case <-time.After(15 * time.Second):
+		result = errors.Join(result, errors.New("session transports did not close after VM shutdown"))
+	}
+
+	return result
+}
+
+func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
+	directory, err := persistentDirectory()
+	if err != nil {
+		return nil, err
+	}
+
+	lock, err := os.OpenFile(filepath.Join(directory, "discovery.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+
+	defer lock.Close()
+
+	deadline := time.Now().Add(60 * time.Second)
+
+	for {
+		locked, lockErr := tryImageLock(lock)
+		if lockErr != nil {
+			return nil, lockErr
+		}
+
+		if locked {
+			break
+		}
+
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			return nil, errors.New("timed out waiting for image supervisor discovery")
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	endpoint := filepath.Join(directory, "control.sock")
+	dialer := net.Dialer{Timeout: time.Second}
+
+	conn, err := dialer.DialContext(ctx, "unix", endpoint)
+	if err != nil {
+		// Probe the image lock before launching. A closing or unresponsive owner
+		// cannot be replaced while its VM still owns the image.
+		imageLock, lockErr := lockImage(config.Machine.directory)
+		if lockErr != nil {
+			return nil, lockErr
+		}
+
+		imageLock.Close()
+
+		executable, executableErr := os.Executable()
+		if executableErr != nil {
+			return nil, executableErr
+		}
+
+		command := exec.Command(executable)
+
+		err = configureImageSupervisor(command)
+		if err != nil {
+			return nil, err
+		}
+
+		command.Args = append([]string{executable, imageSupervisorArgument}, os.Args[1:]...)
+
+		output, outputErr := os.OpenFile(filepath.Join(directory, "supervisor.log"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+		if outputErr != nil {
+			return nil, outputErr
+		}
+
+		command.Stdout = output
+		command.Stderr = output
+
+		err = command.Start()
+		if err != nil {
+			output.Close()
+
+			return nil, err
+		}
+
+		exited := make(chan struct{})
+
+		go func() {
+			command.Wait()
+			close(exited)
+		}()
+
+		output.Close()
+
+		for conn == nil {
+			if ctx.Err() != nil || channelClosed(exited) || time.Now().After(deadline) {
+				return nil, fmt.Errorf("image supervisor did not become available; see %s", output.Name())
+			}
+
+			time.Sleep(50 * time.Millisecond)
+
+			conn, _ = dialer.DialContext(ctx, "unix", endpoint)
+		}
+	}
+
+	data, err := json.Marshal(request)
+	if err != nil {
+		conn.Close()
+
+		return nil, err
+	}
+
+	writer := sessionwire.Writer{Output: deadlineWriter{conn: conn}}
+
+	err = writer.Write(sessionwire.Frame{Kind: "join", Data: data})
+	if err != nil {
+		conn.Close()
+
+		return nil, err
+	}
+
+	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	response, err := sessionwire.Read(conn)
+	conn.SetReadDeadline(time.Time{})
+
+	if err == nil && response.Kind != "accepted" {
+		err = fmt.Errorf("join image supervisor: %s", response.Error)
+	}
+
+	if err != nil {
+		conn.Close()
+
+		return nil, err
+	}
+
+	return conn, nil
+}
+
+func privateConsoleAddress() (string, func(), error) {
+	parent, err := persistentDirectory()
+	if err != nil {
+		return "", nil, err
+	}
+
+	directory, err := os.MkdirTemp(parent, "io-")
+	if err != nil {
+		return "", nil, err
+	}
+
+	return filepath.Join(directory, "socket"), func() {
+		os.RemoveAll(directory)
+	}, nil
+}

@@ -4,16 +4,28 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"net"
 	"os"
+	"strings"
 
 	"golang.org/x/sys/windows"
 )
 
 func consoleAddress() (string, func(), error) {
+	if imageOwner != nil {
+		return privateConsoleAddress()
+	}
+
 	return `\\.\pipe\contain-` + rand.Text(), func() {}, nil
 }
 
 func dialConsole(ctx context.Context, address string) (consoleConn, error) {
+	if !strings.HasPrefix(address, `\\.\pipe\`) {
+		var dialer net.Dialer
+
+		return dialer.DialContext(ctx, "unix", address)
+	}
+
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

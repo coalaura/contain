@@ -11,7 +11,7 @@ Contain boots an Alpine VM, shares your current directory and runs a shell or co
 - **Familiar workflow:** interactive terminals, resizing, startup commands and guest exit status propagation.
 - **Controlled access:** read-only mounts, one-way snapshots, deny-by-default networking and localhost port publishing.
 - **Host-managed credentials:** let guest tools use OpenCode credentials without copying secrets into the VM.
-- **Automatic shutdown:** a per-session supervisor requests guest shutdown when the terminal or frontend disappears, with a 30-second deadline before forced termination.
+- **Concurrent sessions:** invocations targeting the same persistent image automatically share one VM, with independent mounts, processes and terminals. The last session triggers bounded VM shutdown.
 
 **Contents:** [Install](#installation-and-quick-start) | [CLI](#cli-usage-and-examples) | [Configuration](#configuration) | [File sharing](#workspaces-mounts-and-snapshots) | [Networking](#networking-and-port-publishing) | [Credentials](#credential-integration) | [Images](#image-management) | [Sessions and logs](#session-lifecycle-and-logging) | [Security](#security-boundaries-and-limitations) | [Build](#building-from-source)
 
@@ -38,7 +38,7 @@ contain --run "pytest"               # return the guest command's exit status
 contain --temp --readonly            # discard guest changes; read-only workspace
 contain --mount ./datasets:data:ro   # read-only mount at /projects/data
 contain --publish 8080:80             # expose a guest service on localhost
-contain --plain                      # shell at / without host mounts or snapshots
+contain --plain                      # shell at / without session mounts or commands
 contain --dry                        # preview without booting
 ```
 
@@ -49,14 +49,14 @@ contain --dry                        # preview without booting
 | `--image NAME`, `-i` | Select a managed image; default `alpine`. |
 | `--shell`, `-s` | Ignore the configured startup command and start a shell. |
 | `--run COMMAND`, `-r` | Run a single-line Bash command; incompatible with `--shell`. |
-| `--plain`, `-p` | Shell at `/`, skipping workspace, mounts, snapshots, startup cleanup and commands. Overrides `--shell`, `--run` and `--mount`. |
+| `--plain`, `-p` | Shell at `/`, skipping the session's workspace, mounts and commands. Overrides `--shell`, `--run` and `--mount`. |
 | `--mount HOST[:NAME][:ro\|rw]`, `-m` | Repeatable mount at `/projects/<name>`; defaults to the directory basename and read/write. |
 | `--readonly` | Make only the workspace read-only. |
 | `--publish [HOST_IP:]HOST:GUEST[/tcp\|udp]`, `--forward` | Add a published port; defaults to localhost and TCP. |
 | `--temporary`, `--temp`, `-t` | Discard guest disk changes using a memory-backed overlay. |
 | `--dry-run`, `--dry`, `-d` | Validate and preview sharing, ports, disk mode, cleanup paths and command. |
 
-`--plain` still uses the configured networking and supports temporary disks and dry-run. **Writable host mounts persist even with `--temporary`.**
+`--plain` retains VM-wide networking, persistent snapshots and startup cleanup. With `--temporary`, it also skips snapshots; temporary mode always skips startup cleanup. **Writable host mounts persist even with `--temporary`.** Temporary mode owns an independent VM and exclusively locks its backing image, so it cannot overlap persistent sessions using that image.
 
 Dry-run inspects the stored disk read-only, before boot-time changes. In its `OVERRIDES FILES` column, `yes` means files or symlinks would be hidden, `n/a (parent mount)` means a writable override covers a host export and `unknown` includes an inspection error. Trees containing only empty directories count as empty. Ports are validated without binding them.
 
@@ -97,21 +97,21 @@ snapshots: []
 | --- | --- |
 | `machine.processors` | Defaults to up to four CPUs, reserving two of Go's available CPUs where possible, with a minimum of one. Explicit values must be between one and Go's available CPU count. |
 | `machine.memory` | 1-32 GiB; default 4. |
-| `machine.command` | Single-line Bash command in the workspace; empty starts a shell. Guest shutdown follows command/shell exit. |
+| `machine.command` | Single-line Bash command in the workspace; empty starts a shell. Command/shell exit ends only that session. |
 | `machine.disk_warning_percent` | 1-100 or 0 to disable; default 85. Warns after shutdown without changing exit status. Measures stored-image filesystem usage, including the unchanged base image for temporary sessions. |
 | `logs.max_size_mib` | 1-1024 MiB per log file; default 10. See [logs](#logs). |
 
 ### Startup cleanup
 
-`machine.clean` clears the contents of selected guest directories before boot, retaining their ownership and permissions. It defaults to `[/tmp]`; an explicit list replaces that default and `[]` disables it. For example, add `/root/.cache/go-build` to clear the Go build cache each session.
+`machine.clean` clears the contents of selected guest directories before the initial VM boot, retaining their ownership and permissions. Joining sessions do not repeat cleanup. It defaults to `[/tmp]`; an explicit list replaces that default and `[]` disables it. For example, add `/root/.cache/go-build` to clear the Go build cache each boot.
 
 Paths must be canonical absolute directories, cannot overlap each other, host mounts, `/proc`, `/sys`, `/dev` or `/run` and cannot be `/` or contain symlinked components. Missing directories are skipped; symlinks inside them are removed without following them. Cleanup requires a clean filesystem and stops startup on failure. After interrupted deletion, run `contain repair`.
 
-`--temporary` skips startup cleanup to preserve the base image; `--plain` disables it entirely. Dry-run only previews it. Startup cleanup frees guest space; use `contain clean` to also reclaim host disk allocation.
+`--temporary` skips startup cleanup to preserve the base image. Dry-run only previews it. Startup cleanup frees guest space; use `contain clean` to also reclaim host disk allocation.
 
 ## Workspaces, mounts and snapshots
 
-The current directory is mounted at `/workspace/{basename}` (`/workspace/root` for a filesystem root). Use mounts for live access to host files and snapshots for private copies whose edits never sync back.
+The current directory is mounted at `/workspace/{basename}` (`/workspace/root` for a filesystem root). Every session has its own mounts, even when guest paths coincide. Use mounts for live access to host files and snapshots for copies on the shared guest disk whose edits never sync back to the host.
 
 ```yaml
 mounts:
@@ -131,10 +131,10 @@ snapshots:
 ```
 
 - **Mounts:** `host` and `guest` are required; `readonly` defaults to `false`. Guest destinations must be beneath `/projects`, `~/.config` or `~/.local`. `writable` requires a read-only parent and existing relative subdirectories without symlinks. Session-only equivalents include `--mount ./data`, `--mount ./data:ro` and `--mount ./data:docs:ro`.
-- **Snapshots:** files or directories are copied before the command starts. Directory snapshots fully replace the destination, including removing stale files. Hidden entries, empty directories, executable bits and symlinks are preserved; symlinks are not followed. Individual file snapshots are private `0600` copies. Copies persist on normal disks and disappear with temporary disks.
+- **Snapshots:** files or directories are copied once during initial VM startup and shared by all sessions. Directory snapshots fully replace the destination, including removing stale files. Hidden entries, empty directories, executable bits and symlinks are preserved; symlinks are not followed. Individual file snapshots are `0600` copies. Copies persist on normal disks and disappear with temporary disks.
 - **Paths:** host `~` expands to the host home, including Windows forms such as `~\.config\opencode`; guest `~` means `/root`. Snapshot destinations may be absolute paths or `~/...`. Guest paths must be canonical, without traversal, trailing slashes or control characters.
 
-Overlapping mounts/snapshots are rejected except for explicit writable overrides. Snapshot copying rejects symlinked guest parents and destinations on or containing mounts. Mount validation checks configured paths: ensure guest parent directories do not redirect destinations elsewhere. Dry-run shows resolved paths and potential hidden files. Empty mountpoint directories are removed on normal unmount; parent directories remain.
+Overlapping mounts/snapshots are rejected except for explicit writable overrides. Snapshot copying rejects symlinked guest parents and destinations on or containing mounts. Mount validation checks configured paths: ensure guest parent directories do not redirect destinations elsewhere. Dry-run shows resolved paths and potential hidden files. Persistent sessions create missing mountpoints in private parent scaffolding, preserving existing entries through bind mounts; new sibling entries in that scaffolding are session-local. Teardown does not delete directories from another session's filesystem.
 
 Use full `guest` paths when migrating old `name`/`target` mount entries. Do not mount or snapshot credential stores or managed images; see [security boundaries](#security-boundaries-and-limitations).
 
@@ -177,7 +177,7 @@ contain --publish 5353:53/udp
 contain --publish "[::1]:8443:443"
 ```
 
-For persistent mappings, set `machine.network.ports: ["8080:80"]`; CLI mappings are added for that session. Syntax is `[HOST_IP:]HOST:GUEST[/tcp|udp]`, defaulting to `127.0.0.1` and TCP. Binding `0.0.0.0` or `[::]` exposes all host interfaces of that family.
+For configured mappings, set `machine.network.ports: ["8080:80"]`; CLI mappings are added to the VM-wide configuration and must match when joining. Sessions share the guest network and port space. Syntax is `[HOST_IP:]HOST:GUEST[/tcp|udp]`, defaulting to `127.0.0.1` and TCP. Binding `0.0.0.0` or `[::]` exposes all host interfaces of that family.
 
 Guest services must listen on `0.0.0.0` or `192.0.2.2`, not guest loopback. Clients appear as `192.0.2.3`; original client addresses are not preserved. Replies bypass outbound rules without granting guest-initiated host/LAN access. Publishing requires isolated/open mode. Ports must be 1-65535; overlapping mappings and unavailable bindings fail startup. Ranges and automatic port allocation are unsupported.
 
@@ -267,29 +267,32 @@ Creation always includes Bash, CA certificates and `iproute2`. `--tools` adds Py
 
 Cleanup requires cleanly unmounted, supported 4 KiB-block ext4, as created by Contain. It preserves disk capacity and directory permissions while reclaiming free allocation. After failed/interrupted deletion, run repair before reuse. Repair does not restore application databases or free space occupied by valid files; use cleanup or `contain --plain` for a full disk.
 
-All image-changing commands and sessions, including temporary ones, take an exclusive image lock. Stop sessions before maintenance. Files under `images/.locks/` are persistent OS lock handles: **never delete them to clear a busy image**. Older binaries and manually launched VMs do not participate in locking.
+The image supervisor holds an exclusive image lock for the entire VM lifetime. Persistent sessions join that supervisor; maintenance and temporary VMs require exclusive access. Stop all sessions before maintenance. Files under `images/.locks/` are persistent OS lock handles: **never delete them to clear a busy image**. Older binaries and manually launched VMs do not participate in locking.
 
 ### Manual images
 
-On Linux, run `./setup-deps.sh` then `./build-alpine.sh` from `alpine/`; optionally run `./prepare-vm.sh` to preinstall tools. Move the resulting `alpine/build/` directory into `~/.local/contain/images/<name>/`. Required files are `disk.raw`, `vmlinuz-virt` and `initramfs-virt`; these names are used for every kernel choice. Normal sessions require Bash, an IPv6-capable `ip` and TUN/virtio-vsock kernel support.
+On Linux, run `./setup-deps.sh` then `./build-alpine.sh` from `alpine/`; optionally run `./prepare-vm.sh` to preinstall tools. Move the resulting `alpine/build/` directory into `~/.local/contain/images/<name>/`. Required files are `disk.raw`, `vmlinuz-virt` and `initramfs-virt`; these names are used for every kernel choice. Normal sessions require Bash, an IPv6-capable `ip` and TUN/virtio-vsock kernel support. Persistent sessions additionally require OpenVMM's ttrpc VM creation and virtio-fs PCIe hotplug RPCs, guest PCIe hotplug, virtio-fs tag discovery under `/sys/fs/virtiofs`, mount/PID/IPC/UTS namespaces, private devpts and recursive `mount_setattr` support. Missing capabilities fail explicitly.
 
 ## Session lifecycle and logging
 
-Ctrl+C goes to the guest application in an interactive terminal. **Ctrl+Alt+X requests shutdown even when the guest is not reading input.** Closing the terminal, terminating the frontend or an unrecoverable terminal I/O failure also requests shutdown. Redirected stdin EOF alone does not end the session; persistently blocked terminal output is treated as unavailable.
+The first invocation starts an ephemeral, detached image supervisor and boots OpenVMM. Subsequent invocations automatically join through owner-restricted IPC. No frontend owns the VM. Workspace, mounts, command and terminal state are session-local; CPU, memory, kernel/disk, networking, credentials, snapshots and startup cleanup must match the running VM or joining fails.
 
-A detached per-session supervisor, using the same executable, owns the VM and cleanup. It is not a daemon and does not support session attachment. It allows **30 seconds from the first shutdown request**, including startup time, before forcibly terminating the VM and reporting failure. Repeated requests do not extend the deadline. Guest output continues into the session log after frontend loss. Startup failures may stop the VM before graceful control is available.
+Ctrl+C goes to the guest application in an interactive terminal. **Ctrl+Alt+X ends only that session**, as do command exit, terminal closure, frontend termination and unrecoverable terminal I/O failure. Redirected stdin EOF alone does not end the session; persistently blocked terminal output is treated as unavailable. Session PID 1 reaps children and kills background processes before filesystems are unmounted. Guest PCI removal is acknowledged before host device removal and port reuse. Unconfirmed teardown quarantines ports until VM shutdown without forcibly removing devices used by a running VM. Capacity is bounded to 24 sessions and 24 dynamic shares, including workspaces and writable overrides.
+
+When the last starting, active or closing session finishes, the supervisor refuses new joins and requests graceful VM shutdown, allowing **30 seconds before forced termination**. The last connected frontend waits for cleanup and receives shutdown failures. Windows Job Objects and Linux process lifetime protections remain in effect. The supervisor exits with the VM; no permanent service or session-attachment command is needed. Temporary mode retains its independent per-session supervisor.
 
 Normal command/shell exit propagates its guest status, including Bash's `128 + signal` convention. Startup, transport, shutdown, missing-status and host cancellation failures return nonzero. A successful shortcut shutdown can return success without an interrupted-command status. Normal cleanup releases listeners, image locks and temporary exports; see [shutdown limitations](#shutdown-limitations) for failure cases.
 
 ### Logs
 
-Logs live in `~/.local/contain/logs/`, grouped by the session ID printed at startup:
+Logs live in `~/.local/contain/logs/`. VM diagnostics share a VM ID; each persistent terminal has its own session ID:
 
 | File | Contents |
 | --- | --- |
 | `contain-<session>.log` | VM, boot and guest console output, including shutdown after terminal loss. |
 | `contain-network-<session>.log` | Gateway decisions, DNS, connection/HTTPS outcomes and failures. Excludes request headers, paths/queries, credentials and payloads. |
 | `contain-health-<session>.log` | JSON lifecycle events and guest memory, CPU, pressure, OOM and top-process diagnostics. Process arguments and environment are excluded. |
+| `contain-terminal-<session>.log` | One persistent session's terminal output. |
 
 Health is sampled every 10 seconds independently of guest networking. `health_stale` means no valid sample for 30 seconds; `health_recovered` marks resumed samples. Missing samples alone cannot identify whether the guest, VM, helper or host stalled. Correlate all three logs; memory pressure with rising OOM counts suggests exhaustion, while CPU/I/O pressure helps distinguish contention and storage stalls. Existing images receive diagnostics without rebuilding.
 
@@ -297,7 +300,8 @@ Each log retains a current `.log` and previous `.1.log`, rotating at `logs.max_s
 
 ## Security boundaries and limitations
 
-- **Host files:** the workspace is writable by default. `--readonly` protects only that mount, not the guest disk or other mounts. Temporary disks do not undo writes to host shares; `--plain` omits workspace sharing, mounts and snapshots.
+- **Host files:** the workspace is writable by default. `--readonly` protects only that mount, not the guest disk or other mounts. Temporary disks do not undo writes to host shares; `--plain` omits session-local host mounts.
+- **Shared image:** sessions share the writable ext4 root, kernel and networking, and see persistent file changes immediately. Mount, PID, IPC and UTS namespaces provide separate processes, terminals, `/tmp`, `/run`, `/proc` and PTYs. Device access and VM-wide capabilities are restricted, but shared writable system files prevent VM-equivalent isolation. Use one image only for sessions in the same trust domain; network namespaces and independent port spaces are not provided.
 - **Secrets:** known credential, token-rotation, CA and managed-image paths (including containing directories) cannot be shared. These checks are not a general secret scanner. Audit shared files and remove credentials from old disks. Guest console output is logged and may contain secrets printed by tools.
 - **Network authority:** allowed destinations, proxies, tunnels, host services and LAN access are capabilities available to guest code. Rules do not inspect content or prevent access to other services on an allowed IP. Publishing on wildcard addresses exposes services beyond localhost.
 - **Credential authority:** keys and tokens stay on the host, but every guest process can use permitted operations and consume account quota. Custom-provider base paths grant broader access than built-in endpoint lists. Same-user host processes, OpenVMM and approved credential providers remain trusted.
