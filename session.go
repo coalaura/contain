@@ -14,12 +14,16 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/coalaura/contain/internal/openvmm"
 	"github.com/coalaura/contain/internal/sessionwire"
 	"github.com/coalaura/contain/internal/terminal"
 	"github.com/coalaura/plain/minimal"
 )
 
-const supervisorArgument = "--contain-session-supervisor"
+const (
+	supervisorArgument   = "--contain-session-supervisor"
+	processShutdownGrace = openvmm.StopTimeout
+)
 
 type supervisedSession struct {
 	ctx           context.Context

@@ -17,7 +17,7 @@ Contain boots an Alpine VM, shares your current directory and runs a shell or co
 
 ## Installation and quick start
 
-1. Enable host virtualization and put [`openvmm`](https://github.com/microsoft/openvmm/actions/workflows/openvmm-ci.yaml?query=is%3Asuccess+branch%3Amain) on your `PATH`.
+1. Enable host virtualization. Contain includes OpenVMM, compiled from pinned source.
 2. Download Contain from [GitHub Releases](https://github.com/coalaura/contain/releases) and put it on your `PATH`.
 3. Create an image, then start a session from your project directory:
 
@@ -44,17 +44,17 @@ contain --dry                        # preview without booting
 
 `run` is the default subcommand: `contain --shell` and `contain run --shell` are equivalent. Use `contain --help`, `contain <command> --help` or `contain --version` for help and version information.
 
-| Session option | Effect |
-| --- | --- |
-| `--image NAME`, `-i` | Select a managed image; default `alpine`. |
-| `--shell`, `-s` | Ignore the configured startup command and start a shell. |
-| `--run COMMAND`, `-r` | Run a single-line Bash command; incompatible with `--shell`. |
-| `--plain`, `-p` | Shell at `/`, skipping the session's workspace, mounts and commands. Overrides `--shell`, `--run` and `--mount`. |
-| `--mount HOST[:NAME][:ro\|rw]`, `-m` | Repeatable mount at `/projects/<name>`; defaults to the directory basename and read/write. |
-| `--readonly` | Make only the workspace read-only. |
-| `--publish [HOST_IP:]HOST:GUEST[/tcp\|udp]`, `--forward` | Add a published port; defaults to localhost and TCP. |
-| `--temporary`, `--temp`, `-t` | Discard guest disk changes using a memory-backed overlay. |
-| `--dry-run`, `--dry`, `-d` | Validate and preview sharing, ports, disk mode, cleanup paths and command. |
+| Session option                                           | Effect                                                                                                           |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `--image NAME`, `-i`                                     | Select a managed image; default `alpine`.                                                                        |
+| `--shell`, `-s`                                          | Ignore the configured startup command and start a shell.                                                         |
+| `--run COMMAND`, `-r`                                    | Run a single-line Bash command; incompatible with `--shell`.                                                     |
+| `--plain`, `-p`                                          | Shell at `/`, skipping the session's workspace, mounts and commands. Overrides `--shell`, `--run` and `--mount`. |
+| `--mount HOST[:NAME][:ro\|rw]`, `-m`                     | Repeatable mount at `/projects/<name>`; defaults to the directory basename and read/write.                       |
+| `--readonly`                                             | Make only the workspace read-only.                                                                               |
+| `--publish [HOST_IP:]HOST:GUEST[/tcp\|udp]`, `--forward` | Add a published port; defaults to localhost and TCP.                                                             |
+| `--temporary`, `--temp`, `-t`                            | Discard guest disk changes using a memory-backed overlay.                                                        |
+| `--dry-run`, `--dry`, `-d`                               | Validate and preview sharing, ports, disk mode, cleanup paths and command.                                       |
 
 `--plain` retains VM-wide networking, persistent snapshots and startup cleanup. With `--temporary`, it also skips snapshots; temporary mode always skips startup cleanup. **Writable host mounts persist even with `--temporary`.** Temporary mode owns an independent VM and exclusively locks its backing image, so it cannot overlap persistent sessions using that image.
 
@@ -93,13 +93,13 @@ mounts: []
 snapshots: []
 ```
 
-| Setting | Range and behavior |
-| --- | --- |
-| `machine.processors` | Defaults to up to four CPUs, reserving two of Go's available CPUs where possible, with a minimum of one. Explicit values must be between one and Go's available CPU count. |
-| `machine.memory` | 1-32 GiB; default 4. |
-| `machine.command` | Single-line Bash command in the workspace; empty starts a shell. Command/shell exit ends only that session. |
+| Setting                        | Range and behavior                                                                                                                                                                       |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `machine.processors`           | Defaults to up to four CPUs, reserving two of Go's available CPUs where possible, with a minimum of one. Explicit values must be between one and Go's available CPU count.               |
+| `machine.memory`               | 1-32 GiB; default 4.                                                                                                                                                                     |
+| `machine.command`              | Single-line Bash command in the workspace; empty starts a shell. Command/shell exit ends only that session.                                                                              |
 | `machine.disk_warning_percent` | 1-100 or 0 to disable; default 85. Warns after shutdown without changing exit status. Measures stored-image filesystem usage, including the unchanged base image for temporary sessions. |
-| `logs.max_size_mib` | 1-1024 MiB per log file; default 10. See [logs](#logs). |
+| `logs.max_size_mib`            | 1-1024 MiB per log file; default 10. See [logs](#logs).                                                                                                                                  |
 
 ### Startup cleanup
 
@@ -142,11 +142,11 @@ Use full `guest` paths when migrating old `name`/`target` mount entries. Do not 
 
 Normal sessions use a host gateway for outbound networking. It is ready before the command starts, also applies to plain and temporary sessions and fails closed if its guest connection stops.
 
-| `machine.network.mode` | Behavior |
-| --- | --- |
-| `isolated` (default) | Apply domain/IP rules; `default: deny` blocks unmatched destinations. |
-| `open` | Ignore domain/IP rules; host/LAN opt-ins still apply. Credential integration remains available. |
-| `closed` | Block all networking, DNS, publishing and credential integration. |
+| `machine.network.mode` | Behavior                                                                                        |
+| ---------------------- | ----------------------------------------------------------------------------------------------- |
+| `isolated` (default)   | Apply domain/IP rules; `default: deny` blocks unmatched destinations.                           |
+| `open`                 | Ignore domain/IP rules; host/LAN opt-ins still apply. Credential integration remains available. |
+| `closed`               | Block all networking, DNS, publishing and credential integration.                               |
 
 For example, merge these settings into `machine.network` to permit selected APIs:
 
@@ -198,7 +198,11 @@ Credentials load from host `OPENCODE_AUTH_CONTENT` first, otherwise `$XDG_DATA_H
 For another API-key provider, set `provider.<id>.options.baseURL` in host OpenCode configuration, using the same ID as its auth entry:
 
 ```json
-{"provider":{"custom":{"options":{"baseURL":"https://api.example.com/v1"}}}}
+{
+	"provider": {
+		"custom": { "options": { "baseURL": "https://api.example.com/v1" } }
+	}
+}
 ```
 
 Configuration loads from `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`), then the current directory; `opencode.jsonc` overrides `opencode.json` in each location. `OPENCODE_CONFIG` is read last. Comments and trailing commas are accepted. Base URLs require HTTPS, a domain name, port 443 and no credentials, query or fragment. Custom providers use Bearer auth for **all operations beneath the configured base path**; choose that scope carefully.
@@ -210,16 +214,16 @@ OAuth/custom providers also receive non-secret SDK settings through `OPENCODE_CO
 
 Built-in providers reject other operations with HTTP 403, including file access, stored-response retrieval, batch jobs and account management. Custom-provider paths outside the configured base path, ambiguous provider matches and encoded path aliases are rejected.
 
-| Provider | POST paths | GET paths |
-| --- | --- | --- |
-| OpenAI API key | `/v1/chat/completions`, `/v1/responses`, `/v1/responses/compact` | `/v1/models` |
-| OpenRouter | `/api/v1/chat/completions`, `/api/v1/responses` | `/api/v1/models` |
-| Anthropic API key | `/v1/messages`, `/v1/messages/count_tokens` | `/v1/models` |
-| Groq | `/openai/v1/chat/completions` | `/openai/v1/models` |
-| Mistral | `/v1/chat/completions`, `/v1/fim/completions` | `/v1/models` |
-| DeepSeek | `/chat/completions`, `/v1/chat/completions` | `/models`, `/v1/models` |
-| OpenAI OAuth (`chatgpt.com`) | `/backend-api/codex/responses`, `/backend-api/codex/responses/compact` | None |
-| Anthropic OAuth (`api.anthropic.com`) | `/v1/messages`, `/v1/messages/count_tokens` | None |
+| Provider                              | POST paths                                                             | GET paths               |
+| ------------------------------------- | ---------------------------------------------------------------------- | ----------------------- |
+| OpenAI API key                        | `/v1/chat/completions`, `/v1/responses`, `/v1/responses/compact`       | `/v1/models`            |
+| OpenRouter                            | `/api/v1/chat/completions`, `/api/v1/responses`                        | `/api/v1/models`        |
+| Anthropic API key                     | `/v1/messages`, `/v1/messages/count_tokens`                            | `/v1/models`            |
+| Groq                                  | `/openai/v1/chat/completions`                                          | `/openai/v1/models`     |
+| Mistral                               | `/v1/chat/completions`, `/v1/fim/completions`                          | `/v1/models`            |
+| DeepSeek                              | `/chat/completions`, `/v1/chat/completions`                            | `/models`, `/v1/models` |
+| OpenAI OAuth (`chatgpt.com`)          | `/backend-api/codex/responses`, `/backend-api/codex/responses/compact` | None                    |
+| Anthropic OAuth (`api.anthropic.com`) | `/v1/messages`, `/v1/messages/count_tokens`                            | None                    |
 
 </details>
 
@@ -248,18 +252,18 @@ contain clean --image dev
 contain remove dev                   # requires typing dev to confirm
 ```
 
-| Command | Behavior |
-| --- | --- |
-| `create` | Download and install current stable Alpine; refuses an existing image directory. `--kernel virt` is VM-optimized (default), `lts` general-purpose and `stable` a newer kernel from Alpine edge for testing. The base system stays on stable Alpine. |
-| `list` | Show logical size, host allocation, versions and status. `ready` means required files exist, not that boot has been verified. |
-| `resize --size SIZE` | Grow or shrink the offline filesystem and disk. Shrinking fails if data cannot fit. A failed operation may leave growth in place; retrying the same size still resizes the filesystem. |
-| `repair` | Apply filesystem repairs considered safe by `e2fsck`; review the log before using potentially destructive `--yes` repairs. Back up `disk.raw` first. |
-| `clean` | Clear known guest caches and reclaim unused host allocation without a VM, downloads or configuration. |
-| `remove NAME` | Permanently delete the entire image directory, including disk, boot files and CA, after exact-name confirmation. |
+| Command              | Behavior                                                                                                                                                                                                                                            |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create`             | Download and install current stable Alpine; refuses an existing image directory. `--kernel virt` is VM-optimized (default), `lts` general-purpose and `stable` a newer kernel from Alpine edge for testing. The base system stays on stable Alpine. |
+| `list`               | Show logical size, host allocation, versions and status. `ready` means required files exist, not that boot has been verified.                                                                                                                       |
+| `resize --size SIZE` | Grow or shrink the offline filesystem and disk. Shrinking fails if data cannot fit. A failed operation may leave growth in place; retrying the same size still resizes the filesystem.                                                              |
+| `repair`             | Apply filesystem repairs considered safe by `e2fsck`; review the log before using potentially destructive `--yes` repairs. Back up `disk.raw` first.                                                                                                |
+| `clean`              | Clear known guest caches and reclaim unused host allocation without a VM, downloads or configuration.                                                                                                                                               |
+| `remove NAME`        | Permanently delete the entire image directory, including disk, boot files and CA, after exact-name confirmation.                                                                                                                                    |
 
 Creation always includes Bash, CA certificates and `iproute2`. `--tools` adds Python, C/C++ build tools, Git, shell utilities and [Tap](https://github.com/coalaura/tap), which installs Go, PACE, Zig, Bun, builder, vet and ffwebp. Disk sizes accept bytes or binary `K`, `M`, `G`, `T` suffixes, with a 512 MiB minimum and 4096-byte alignment; resize size is the new total, not an increment.
 
-**Create, resize and repair require an amd64 host, OpenVMM and host/guest internet access. They use unrestricted provisioning/recovery networking, outside normal-session rules.** Resize/repair use an independent recovery environment and need neither session configuration nor working image boot files. List/remove also need no OpenVMM or configuration.
+**Create, resize and repair require an amd64 host, a CGO build of Contain and host/guest internet access. They use unrestricted provisioning/recovery networking, outside normal-session rules.** Resize/repair use an independent recovery environment and need neither session configuration nor working image boot files. List/remove also need no VM or configuration.
 
 ### Cleanup and locking
 
@@ -291,12 +295,12 @@ Normal command/shell exit propagates its guest status, including Bash's `128 + s
 
 Logs live in `~/.local/contain/logs/`. VM diagnostics share a VM ID; each persistent terminal has its own session ID:
 
-| File | Contents |
-| --- | --- |
-| `contain-<session>.log` | VM, boot and guest console output, including shutdown after terminal loss. |
-| `contain-network-<session>.log` | Gateway decisions, DNS, connection/HTTPS outcomes and failures. Excludes request headers, paths/queries, credentials and payloads. |
-| `contain-health-<session>.log` | JSON lifecycle events and guest memory, CPU, pressure, OOM and top-process diagnostics. Process arguments and environment are excluded. |
-| `contain-terminal-<session>.log` | One persistent session's terminal output. |
+| File                             | Contents                                                                                                                                |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `contain-<session>.log`          | VM, boot and guest console output, including shutdown after terminal loss.                                                              |
+| `contain-network-<session>.log`  | Gateway decisions, DNS, connection/HTTPS outcomes and failures. Excludes request headers, paths/queries, credentials and payloads.      |
+| `contain-health-<session>.log`   | JSON lifecycle events and guest memory, CPU, pressure, OOM and top-process diagnostics. Process arguments and environment are excluded. |
+| `contain-terminal-<session>.log` | One persistent session's terminal output.                                                                                               |
 
 Health is sampled every 10 seconds independently of guest networking. `health_stale` means no valid sample for 30 seconds; `health_recovered` marks resumed samples. Missing samples alone cannot identify whether the guest, VM, helper or host stalled. Correlate all three logs; memory pressure with rising OOM counts suggests exhaustion, while CPU/I/O pressure helps distinguish contention and storage stalls. Existing images receive diagnostics without rebuilding.
 
@@ -313,20 +317,24 @@ Each log retains a current `.log` and previous `.1.log`, rotating at `logs.max_s
 
 ### Shutdown limitations
 
-| Platform | Protection and limits |
-| --- | --- |
-| Windows | A console-independent supervisor uses kill-on-close Jobs to terminate OpenVMM and workers if the supervisor dies. Launchers whose inherited Jobs prohibit breakaway are rejected; use a launcher that permits breakaway. |
-| Linux | The supervisor runs in a separate session. Normal/forced cleanup terminates OpenVMM's process group. Abrupt supervisor death kills the root process; existing Mesh workers then rely on parent-channel disconnect handling. A stuck/modified worker may survive: recursive kernel-enforced cleanup is not guaranteed. Killing the whole login/user cgroup can also kill the supervisor. |
+| Platform | Protection and limits                                                                                                                                                                                                                             |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Windows  | OpenVMM runs inside the console-independent supervisor, so its VM threads end with that process. The supervisor joins a kill-on-close Job. Launchers whose inherited Jobs prohibit breakaway are rejected; use a launcher that permits breakaway. |
+| Linux    | OpenVMM runs inside the supervisor in a separate session, so its VM threads end with that process. Killing the whole login/user cgroup can also kill the supervisor.                                                                              |
 
 A killed supervisor, host crash, power loss or unresponsive guest can prevent graceful shutdown and require `contain repair`. The OS releases process-owned sockets and locks but cannot run filesystem cleanup: helper/snapshot exports and Linux socket directories may remain. Remove known leftovers only after confirming the session and VM have stopped; do not remove image lock files. A killed frontend can leave a surviving terminal in raw mode. These safeguards apply to normal sessions, not provisioning/recovery commands.
 
 ## Building from source
 
-Use Go 1.27.3 or newer. Generate the embedded Linux helper before building and whenever its source changes:
+Use Go 1.27.3 or newer, Rust 1.97.0, Bun and [builder](https://github.com/coalaura/builder). Native builds currently target Linux and Windows amd64. On a Linux build host, install a C/C++ toolchain, Clang/libclang, pkg-config and protoc; Windows cross-builds also require MinGW-w64. Generate the guest helper and compile the pinned OpenVMM library before linking Contain:
 
 ```sh
+git submodule update --init native/openvmm
 go generate .
-go build -o contain .
+bun native/build.js linux
+builder build go linux --cgo --dyn --gnu --compat --no-gen --output contain
 ```
 
-On Windows, use `go build -o contain.exe .`. OpenVMM must still be on `PATH` when running Contain.
+For Windows, install the Rust target with `rustup target add x86_64-pc-windows-gnu`, run `bun native/build.js windows`, then `builder build go windows --cgo --compat --no-gen --output contain.exe`. CGO selects the embedded engine without an additional build tag. Non-CGO builds support commands that do not start a VM.
+
+The `native/openvmm` submodule pins the upstream commit. To update it, select a newer passing commit from [OpenVMM CI](https://github.com/microsoft/openvmm/actions/workflows/openvmm-ci.yaml?query=is%3Asuccess+branch%3Amain), check it out in the submodule and stage the updated gitlink. `native/build.js` builds a disposable checkout under `.build/`, checks and applies `native/openvmm.patch`, and adds the bridge sources. It leaves the submodule pristine and fails if the patch no longer applies. `bun native/build.js linux --prepare` checks source preparation without compiling Rust.

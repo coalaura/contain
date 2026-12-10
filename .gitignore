@@ -1,4 +1,7 @@
 /alpine/build
 /guest/resize
+/.build
+/internal/openvmm/lib
+/internal/openvmm/link_*.go
 contain
 contain.exe

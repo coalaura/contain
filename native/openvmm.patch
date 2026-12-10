@@ -1,0 +1,191 @@
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -6070,8 +6070,10 @@ dependencies = [
+ name = "openvmm"
+ version = "0.5.0"
+ dependencies = [
++ "anyhow",
+  "crypto",
+  "embed-resource",
++ "futures",
+  "ms-tcg-tpm-sys",
+  "ms-tpm-20-ref",
+  "openvmm_entry",
+diff --git a/openvmm/openvmm/Cargo.toml b/openvmm/openvmm/Cargo.toml
+--- a/openvmm/openvmm/Cargo.toml
++++ b/openvmm/openvmm/Cargo.toml
+@@ -8,6 +8,9 @@ publish = false
+ edition.workspace = true
+ rust-version.workspace = true
+ 
++[lib]
++crate-type = ["staticlib"]
++
+ [features]
+ default = [
+   "gdb",
+@@ -42,6 +45,8 @@ disk_crypt = ["openvmm_resources/disk_crypt"]
+ disklayer_sqlite = ["openvmm_resources/disklayer_sqlite"]
+ 
+ [dependencies]
++anyhow.workspace = true
++futures.workspace = true
+ openvmm_entry.workspace = true
+ openvmm_hypervisors.workspace = true
+ openvmm_resources.workspace = true
+diff --git a/openvmm/openvmm/build.rs b/openvmm/openvmm/build.rs
+--- a/openvmm/openvmm/build.rs
++++ b/openvmm/openvmm/build.rs
+@@ -4,6 +4,11 @@
+ #![expect(missing_docs)]
+ 
+ fn main() {
++    println!("cargo:rerun-if-env-changed=CONTAIN_EMBEDDED");
++    if std::env::var_os("CONTAIN_EMBEDDED").is_some() {
++        return;
++    }
++
+     // Prevent this build script from rerunning unnecessarily.
+     println!("cargo:rerun-if-changed=build.rs");
+ 
+diff --git a/openvmm/openvmm_entry/src/lib.rs b/openvmm/openvmm_entry/src/lib.rs
+--- a/openvmm/openvmm_entry/src/lib.rs
++++ b/openvmm/openvmm_entry/src/lib.rs
+@@ -8,6 +8,7 @@
+ #![forbid(unsafe_code)]
+ 
+ mod cli_args;
++pub mod embedded;
+ mod crash_dump;
+ mod kvp;
+ mod meshworker;
+@@ -2913,7 +2914,7 @@ fn do_main(pidfile_guard: &mut Option<pidfile::Pidfile>) -> anyhow::Result<i32>
+         }
+     }
+ 
+-    DefaultPool::run_with(async |driver| run_control(&driver, opt).await)
++    DefaultPool::run_with(async |driver| run_control(&driver, opt, None).await)
+ }
+ 
+ fn new_hvsock_service_id(port: u32) -> Guid {
+@@ -2925,9 +2926,9 @@ fn new_hvsock_service_id(port: u32) -> Guid {
+     }
+ }
+ 
+-async fn run_control(driver: &DefaultDriver, opt: Options) -> anyhow::Result<i32> {
++async fn run_control(driver: &DefaultDriver, opt: Options, stop: Option<futures::channel::oneshot::Receiver<()>>) -> anyhow::Result<i32> {
+     let mut mesh = Some(VmmMesh::new(&driver, opt.single_process)?);
+-    let result = run_control_inner(driver, &mut mesh, opt).await;
++    let result = run_control_inner(driver, &mut mesh, opt, stop).await;
+     // If setup failed before the mesh was handed to the controller, shut it
+     // down so the child host process exits cleanly without noisy logs.
+     if let Some(mesh) = mesh {
+@@ -2940,6 +2941,7 @@ async fn run_control_inner(
+     driver: &DefaultDriver,
+     mesh_slot: &mut Option<VmmMesh>,
+     opt: Options,
++    stop: Option<futures::channel::oneshot::Receiver<()>>,
+ ) -> anyhow::Result<i32> {
+     let mesh = mesh_slot.as_ref().unwrap();
+     let (mut vm_config, mut resources) = vm_config_from_command_line(driver, mesh, &opt).await?;
+@@ -3166,9 +3168,7 @@ async fn run_control_inner(
+     );
+ 
+     // Run the REPL with shareable resources.
+-    let repl_result = repl::run_repl(
+-        driver,
+-        repl::ReplResources {
++    let repl_resources = repl::ReplResources {
+             vm_rpc,
+             vm_controller: vm_controller_send,
+             vm_controller_events: vm_controller_event_recv,
+@@ -3180,9 +3180,11 @@ async fn run_control_inner(
+             kvp_ic: resources.kvp_ic,
+             console_in: resources.console_in,
+             has_vtl2,
+-        },
+-    )
+-    .await;
++        };
++    let repl_result = match stop {
++        Some(stop) => embedded::run_headless(repl_resources, stop).await,
++        None => repl::run_repl(driver, repl_resources).await,
++    };
+ 
+     // Wait for the controller task to finish (it stops the VM worker and
+     // shuts down the mesh).
+diff --git a/openvmm/openvmm_entry/src/meshworker.rs b/openvmm/openvmm_entry/src/meshworker.rs
+--- a/openvmm/openvmm_entry/src/meshworker.rs
++++ b/openvmm/openvmm_entry/src/meshworker.rs
+@@ -81,5 +81,7 @@ impl VmmMesh {
+         if let Some(mesh) = self.mesh {
+             mesh.shutdown().await;
+         }
++        drop(self.local_host);
++        self._task.await;
+     }
+ }
+diff --git a/openvmm/openvmm_entry/src/ttrpc/mod.rs b/openvmm/openvmm_entry/src/ttrpc/mod.rs
+--- a/openvmm/openvmm_entry/src/ttrpc/mod.rs
++++ b/openvmm/openvmm_entry/src/ttrpc/mod.rs
+@@ -448,6 +448,7 @@ async fn run(
+             }
+         });
+ 
++        let mut exit_code = 0;
+         let quit = loop {
+             // Take the controller events receiver out of self so it can be
+             // polled in the select without borrowing self.
+@@ -527,9 +528,8 @@ enum Action {
+                 }
+                 Action::ControllerEvent(Some(event)) => {
+                     if let Some(code) = self.handle_controller_event(event) {
+-                        // Like the CLI exit path, do not wait for parked VM
+-                        // workers or in-flight RPCs to finish teardown.
+-                        return Ok(code);
++                        exit_code = code;
++                        break false;
+                     }
+                 }
+                 Action::ControllerEvent(None) => {} // handled above
+@@ -543,6 +543,10 @@ enum Action {
+         };
+ 
+         // If the controller is still alive (non-Quit exit), shut it down.
++        for task in self.rpc_tasks.drain(..) {
++            task.cancel().await;
++        }
++        self.vm.take();
+         if !quit {
+             if let Some(controller) = self.vm_controller.take() {
+                 controller.send(VmControllerRpc::Quit);
+@@ -564,7 +568,7 @@ enum Action {
+         }
+         drop(cancel_send);
+         server_task.await?;
+-        Ok(0)
++        Ok(exit_code)
+     }
+ 
+     fn start_rpc<F, R>(
+diff --git a/openvmm/openvmm_entry/src/vm_controller.rs b/openvmm/openvmm_entry/src/vm_controller.rs
+--- a/openvmm/openvmm_entry/src/vm_controller.rs
++++ b/openvmm/openvmm_entry/src/vm_controller.rs
+@@ -298,14 +298,12 @@ enum Event {
+                     let action = action_for(&reason, &self.guest_power_actions);
+                     match action {
+                         GuestPowerAction::Exit(code) => {
+-                            // The VM worker's teardown deadlocks once the guest vCPUs
+-                            // are parked, so don't stop it here; signal the runner to
+-                            // exit instead.
++                            // The runner must release its device RPC senders before
++                            // requesting Quit and joining the controller.
+                             tracing::info!(exit_code = code, "requesting exit on guest halt");
+                             event_send.send(VmControllerEvent::ExitRequested {
+                                 code: i32::from(code),
+                             });
+-                            return;
+                         }
+                         GuestPowerAction::Reset => {
+                             // Reboot the VM in place.

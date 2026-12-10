@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
 	"time"
+
+	embedded "github.com/coalaura/contain/internal/openvmm"
 )
 
 func runMaintenanceVM(ctx context.Context, address string, args []string, marker string, timeout time.Duration, output io.Writer) (int, error) {
@@ -19,35 +19,12 @@ func runMaintenanceVM(ctx context.Context, address string, args []string, marker
 	connectCtx, stopConnect := context.WithCancel(ctx)
 	defer stopConnect()
 
-	cmd := exec.CommandContext(processCtx, paths.OpenVMM, args...)
-
-	cmd.Stdout = output
-	cmd.Stderr = output
-	cmd.WaitDelay = shutdownGrace
-
-	stdinReader, stdinWriter, err := os.Pipe()
-	if err != nil {
-		return 0, fmt.Errorf("create OpenVMM stdin pipe: %w", err)
-	}
-
-	defer stdinReader.Close()
-	defer stdinWriter.Close()
-
-	cmd.Stdin = stdinReader
-
-	err = cmd.Start()
-	if err != nil {
-		return 0, fmt.Errorf("start OpenVMM maintenance VM: %w", err)
-	}
-
-	stdinReader.Close()
-
 	exited := make(chan struct{})
 
 	var processErr error
 
 	go func() {
-		processErr = cmd.Wait()
+		processErr = embedded.Run(processCtx, args, output)
 
 		close(exited)
 		stopConnect()

@@ -1,9 +1,7 @@
 package main
 
 import (
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 )
 
@@ -13,7 +11,6 @@ type Paths struct {
 	ImagesDirectory  string
 	LogsDirectory    string
 	ConfigFile       string
-	OpenVMM          string
 }
 
 func ResolvePaths() (*Paths, error) {
@@ -45,21 +42,11 @@ func ResolvePaths() (*Paths, error) {
 		}
 	}
 
-	bin, err := exec.LookPath("openvmm")
-	if errors.Is(err, exec.ErrNotFound) {
-		return nil, errors.New("openvmm not found in PATH. Download the artifact for your platform from the latest successful CI run and add it to PATH:\nhttps://github.com/microsoft/openvmm/actions/workflows/openvmm-ci.yaml?query=is%3Asuccess+branch%3Amain")
-	}
-
-	if err != nil {
-		return nil, err
-	}
-
 	return &Paths{
 		WorkingDirectory: cwd,
 		DataDirectory:    dataDir,
 		ImagesDirectory:  filepath.Join(dataDir, "images"),
 		LogsDirectory:    logsDir,
 		ConfigFile:       filepath.Join(configDir, "contain.yml"),
-		OpenVMM:          bin,
 	}, nil
 }

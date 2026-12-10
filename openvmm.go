@@ -8,13 +8,13 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/coalaura/contain/internal/mount"
 	"github.com/coalaura/contain/internal/network"
+	embedded "github.com/coalaura/contain/internal/openvmm"
 	"github.com/coalaura/contain/internal/sessionlog"
 	"github.com/coalaura/contain/internal/snapshot"
 	"github.com/coalaura/contain/internal/vmrpc"
@@ -257,23 +257,6 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 	consoleCtx, stopConsole := context.WithCancel(ctx)
 	defer stopConsole()
 
-	cmd := exec.CommandContext(processCtx, paths.OpenVMM, args...)
-
-	cmd.Stdout = output
-	cmd.Stderr = output
-
-	cmd.WaitDelay = shutdownGrace
-
-	stdinReader, stdinWriter, err := os.Pipe()
-	if err != nil {
-		return fmt.Errorf("create OpenVMM stdin pipe: %w", err)
-	}
-
-	defer stdinWriter.Close()
-	defer stdinReader.Close()
-
-	cmd.Stdin = stdinReader
-
 	start := time.Now()
 
 	if startupCtx.Err() != nil {
@@ -284,27 +267,26 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	logStartupStep("Starting VM...")
 
-	processDone, err := startSessionProcess(cmd, processExited)
-	if err != nil {
-		return fmt.Errorf("start OpenVMM: %w", err)
-	}
-
-	stdinReader.Close()
-	logger.Info("vm_started", "pid", cmd.Process.Pid)
+	logger.Info("vm_started", "pid", os.Getpid(), "embedded", true)
 
 	exited := make(chan struct{})
 
 	var processErr error
 
 	go func() {
-		processErr = <-processDone
-		exitCode := -1
+		processErr = embedded.Run(processCtx, args, output)
+		close(processExited)
 
-		if cmd.ProcessState != nil {
-			exitCode = cmd.ProcessState.ExitCode()
+		exitCode := 0
+
+		failure, failed := errors.AsType[*embedded.ExitError](processErr)
+		if failed {
+			exitCode = failure.Code
+		} else if processErr != nil {
+			exitCode = -1
 		}
 
-		logger.Info("vm_exited", "pid", cmd.Process.Pid, "exit_code", exitCode, "exit_code_hex", fmt.Sprintf("0x%08x", uint32(exitCode)), "elapsed_seconds", time.Since(start).Seconds(), "cancellation_requested", processCtx.Err() != nil, "error", processErr)
+		logger.Info("vm_exited", "pid", os.Getpid(), "exit_code", exitCode, "exit_code_hex", fmt.Sprintf("0x%08x", uint32(exitCode)), "elapsed_seconds", time.Since(start).Seconds(), "cancellation_requested", processCtx.Err() != nil, "error", processErr)
 
 		close(exited)
 		stopConsole()
