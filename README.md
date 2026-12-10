@@ -326,7 +326,7 @@ A killed supervisor, host crash, power loss or unresponsive guest can prevent gr
 
 ## Building from source
 
-Use Go 1.27.3 or newer, Rust 1.97.0, Bun and [builder](https://github.com/coalaura/builder). Native builds currently target Linux and Windows amd64. On a Linux build host, install a C/C++ toolchain, Clang/libclang, pkg-config and protoc; Windows cross-builds also require MinGW-w64. Generate the guest helper and compile the pinned OpenVMM library before linking Contain:
+Use Go 1.27.3 or newer, Rust 1.97.0, Bun and [builder](https://github.com/coalaura/builder). Native builds currently target Linux and Windows amd64. On a Linux build host, install a C/C++ toolchain, binutils (including objcopy), Clang/libclang, pkg-config and protoc; Windows cross-builds also require MinGW-w64 GCC and binutils. Generate the guest helper and compile the pinned OpenVMM library before linking Contain:
 
 ```sh
 git submodule update --init native/openvmm
