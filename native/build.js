@@ -52,10 +52,17 @@ function prepareSource() {
 }
 
 function buildLibrary() {
+	const protoc = Bun.which(process.env.PROTOC ?? "protoc");
+
+	if (!protoc) {
+		throw new Error("protoc not found: install the Protocol Buffers compiler or set PROTOC to its executable path");
+	}
+
 	const environment = {
 		...process.env,
 		CONTAIN_EMBEDDED: "1",
 		CARGO_TARGET_DIR: path.join(build, "cargo"),
+		PROTOC: protoc,
 	};
 
 	const args = ["cargo", "rustc", "--locked", "--release", "--target", target, "--package", "openvmm", "--lib", "--no-default-features", "--features", "virt_kvm,virt_whp,net_consomme,vendored_crypto", "--", "--print=native-static-libs"];
