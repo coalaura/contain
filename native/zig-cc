@@ -1,0 +1,12 @@
+#!/bin/bash
+
+arguments=()
+
+for argument in "$@"; do
+	# cc-rs adds Rust's target triple for Clang; Zig needs its own triple below.
+	if [[ "$argument" != --target=x86_64-unknown-linux-gnu ]]; then
+		arguments+=("$argument")
+	fi
+done
+
+exec zig cc -target x86_64-linux-gnu -march=x86_64 "${arguments[@]}"

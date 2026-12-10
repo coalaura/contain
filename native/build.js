@@ -65,6 +65,18 @@ function buildLibrary() {
 		PROTOC: protoc,
 	};
 
+	if (targetOS === "linux") {
+		if (!Bun.which("zig")) {
+			throw new Error("zig not found: install the Zig version used by builder and add it to PATH");
+		}
+
+		// Match builder's GNU sysroot instead of using the build host's glibc headers.
+		const compiler = path.join(root, "native", "zig-cc");
+
+		environment.CC_x86_64_unknown_linux_gnu = compiler;
+		environment.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = compiler;
+	}
+
 	const args = ["cargo", "rustc", "--color", "never", "--message-format=json-render-diagnostics", "--locked", "--release", "--target", target, "--package", "openvmm", "--lib", "--no-default-features", "--features", "virt_kvm,virt_whp,net_consomme,vendored_crypto", "--", "--print=native-static-libs"];
 
 	const result = Bun.spawnSync(args, {
