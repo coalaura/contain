@@ -180,7 +180,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 	}
 
 	if err == nil && (frame.Kind != "join" || request.Signature != owner.signature) {
-		err = errors.New("incompatible VM-wide settings: CPU, memory, kernel, disk, network, credentials, snapshots and startup cleanup must match the running image")
+		err = errors.New("incompatible VM-wide settings: CPU, memory, kernel, disk, network, credentials, snapshots, startup cleanup and cache policies must match the running image")
 	}
 
 	if err == nil {

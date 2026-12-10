@@ -17,6 +17,16 @@ import (
 
 func main() {
 	arguments := os.Args[1:]
+	if len(arguments) == 1 && (arguments[0] == "--cache" || arguments[0] == "--serve-cache") {
+		err := runCacheHelper(arguments[0] == "--serve-cache")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		return
+	}
+
 	if len(arguments) > 0 && strings.HasPrefix(arguments[0], "--session") {
 		err := runSessionHelper(arguments)
 		if err != nil {
@@ -123,7 +133,13 @@ func startGuestService(arguments ...string) error {
 
 	writer.Close()
 
-	reader.SetReadDeadline(time.Now().Add(20 * time.Second))
+	timeout := 20 * time.Second
+
+	if len(arguments) > 0 && arguments[0] == "--serve-cache" {
+		timeout = 5 * time.Minute
+	}
+
+	reader.SetReadDeadline(time.Now().Add(timeout))
 
 	message, err := bufio.NewReader(reader).ReadString('\n')
 	if err == nil && message == "ready\n" {

@@ -7,6 +7,21 @@ import (
 )
 
 func validateNetworkShares(mounts []mount.Mount, snapshots []snapshot.Snapshot) error {
+	guestPaths := make([]string, 0, len(mounts)+len(snapshots))
+
+	for index := range mounts {
+		guestPaths = append(guestPaths, mounts[index].GuestPath)
+	}
+
+	for index := range snapshots {
+		guestPaths = append(guestPaths, snapshots[index].GuestPath)
+	}
+
+	err := config.Machine.Cache.ValidatePaths(guestPaths, "guest shares")
+	if err != nil {
+		return err
+	}
+
 	directories := make([]string, len(mounts))
 	sources := make([]string, len(snapshots))
 

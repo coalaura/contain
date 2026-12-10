@@ -417,6 +417,15 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 	stopHealth := startGuestHealth(startupCtx, con, healthAddress, logger)
 	defer stopHealth()
 
+	if config.Machine.Cache.Enabled {
+		logStartupStep("Maintaining guest caches...")
+
+		err = con.runShell(startupCtx, guestResizeCommand+" --cache")
+		if err != nil {
+			return fmt.Errorf("initialize guest cache maintenance: %w", err)
+		}
+	}
+
 	err = gateway.WaitReady(startupCtx)
 	if err != nil {
 		return err

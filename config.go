@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"github.com/coalaura/contain/internal/cache"
 	"github.com/coalaura/contain/internal/mount"
 	"github.com/coalaura/contain/internal/network"
 	"github.com/coalaura/contain/internal/pathutil"
@@ -33,6 +34,7 @@ type MachineConfig struct {
 	DiskWarningPercent int               `yaml:"disk_warning_percent"`
 	Command            string            `yaml:"command"`
 	Clean              []string          `yaml:"clean"`
+	Cache              cache.Config      `yaml:"cache"`
 	Login              ConfigLogin       `yaml:"login"`
 	Network            network.Config    `yaml:"network"`
 	DNS                network.DNSConfig `yaml:"dns"`
@@ -56,6 +58,16 @@ func (c *Config) Init(image string) error {
 	logErr := c.Logs.Validate()
 	if logErr != nil {
 		return logErr
+	}
+
+	cacheErr := c.Machine.Cache.Validate()
+	if cacheErr != nil {
+		return cacheErr
+	}
+
+	cacheErr = c.Machine.Cache.ValidatePaths(c.Machine.Clean, "machine.clean")
+	if cacheErr != nil {
+		return cacheErr
 	}
 
 	networkErr := c.Machine.Network.Validate()
@@ -117,6 +129,10 @@ func (c *Config) Store() error {
 			"$.machine.disk_warning_percent": {yaml.HeadComment(" warn after shutdown at this image disk usage percentage (1-100); 0 disables")},
 			"$.machine.command":              {yaml.HeadComment(" optional single-line shell command in /workspace/{basename}; ends the session on exit (skipped with --shell)")},
 			"$.machine.clean":                {yaml.HeadComment(" guest directories cleared offline before startup; defaults to [/tmp], [] disables; skipped with --temporary")},
+			"$.machine.cache":                {yaml.HeadComment(" size-aware guest cache maintenance; omitted values retain defaults")},
+			"$.machine.cache.enabled":        {yaml.HeadComment(" enable cache maintenance for all enabled types")},
+			"$.machine.cache.interval":       {yaml.HeadComment(" check Go and Cargo caches at this interval; Zig is checked only at boot")},
+			"$.machine.cache.types":          {yaml.HeadComment(" go, zig and rust; sizes accept MiB, GiB or a percentage of guest filesystem capacity", " per-type enabled: false disables maintenance; recent entries can exceed these soft limits")},
 
 			"$.machine.login":          {yaml.HeadComment("")},
 			"$.machine.login.username": {yaml.HeadComment(" guest console login username")},
@@ -158,6 +174,7 @@ func DefaultConfig() *Config {
 			Memory:             4,
 			DiskWarningPercent: 85,
 			Clean:              []string{"/tmp"},
+			Cache:              cache.DefaultConfig(),
 			Network:            network.DefaultConfig(),
 			DNS:                network.DefaultDNSConfig(),
 			Login: ConfigLogin{

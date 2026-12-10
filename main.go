@@ -496,5 +496,43 @@ func printDryRun(output io.Writer, diskPath string, mounts []mount.Mount, snapsh
 	}
 
 	_, err = fmt.Fprintf(output, "\nStartup cleanup (offline, before boot):\n  %s\n", cleanup)
+	if err != nil {
+		return err
+	}
+
+	return printCachePolicy(output)
+}
+
+func printCachePolicy(output io.Writer) error {
+	policy := config.Machine.Cache
+	if !policy.Enabled {
+		_, err := fmt.Fprintln(output, "\nGuest cache maintenance: disabled")
+		return err
+	}
+
+	_, err := fmt.Fprintf(output, "\nGuest cache maintenance (boot, then every %s):\n", policy.Interval)
+	if err != nil {
+		return err
+	}
+
+	stores := policy.Stores()
+
+	for _, store := range stores {
+		if !store.Policy.Enabled {
+			continue
+		}
+
+		schedule := "boot and periodic"
+
+		if store.Name == "zig" {
+			schedule = "boot only"
+		}
+
+		_, err = fmt.Fprintf(output, "  %s: %s -> %s (%s)\n", store.Name, store.Policy.MaxSize, store.Policy.TargetSize, schedule)
+		if err != nil {
+			return err
+		}
+	}
+
 	return err
 }

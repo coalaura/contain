@@ -73,6 +73,13 @@ machine:
     password: alpine
   command: "" # empty starts a shell; e.g. "opencode"
   clean: [/tmp] # [] disables startup cleanup
+  cache:
+    enabled: true
+    interval: 1h
+    types:
+      go: { enabled: true, max_size: 20%, target_size: 15% }
+      zig: { enabled: true, max_size: 5%, target_size: 3% }
+      rust: { enabled: true, max_size: 10%, target_size: 7% }
   network:
     mode: isolated
     default: deny
@@ -103,11 +110,41 @@ snapshots: []
 
 ### Startup cleanup
 
-`machine.clean` clears the contents of selected guest directories before the initial VM boot, retaining their ownership and permissions. Joining sessions do not repeat cleanup. It defaults to `[/tmp]`; an explicit list replaces that default and `[]` disables it. For example, add `/root/.cache/go-build` to clear the Go build cache each boot.
+`machine.clean` clears the contents of selected guest directories before the initial VM boot, retaining their ownership and permissions. Joining sessions do not repeat cleanup. It defaults to `[/tmp]`; an explicit list replaces that default and `[]` disables it. To clear a managed cache entirely each boot, disable its `machine.cache` policy before adding its path here.
 
 Paths must be canonical absolute directories, cannot overlap each other, host mounts, `/proc`, `/sys`, `/dev` or `/run` and cannot be `/` or contain symlinked components. Missing directories are skipped; symlinks inside them are removed without following them. Cleanup requires a clean filesystem and stops startup on failure. After interrupted deletion, run `contain repair`.
 
 `--temporary` skips startup cleanup to preserve the base image. Dry-run only previews it. Startup cleanup frees guest space; use `contain clean` to also reclaim host disk allocation.
+
+### Cache maintenance
+
+`machine.cache` is enabled by default. Omitted fields and types retain the defaults shown above. For example, override only Go's budget:
+
+```yaml
+machine:
+  cache:
+    types:
+      go:
+        max_size: 4GiB
+        target_size: 3GiB
+```
+
+- **Budgets:** use `MiB`, `GiB` or percentages of the guest root filesystem's total capacity. Capacity is rechecked each pass; `target_size` must be below `max_size`.
+- **Eviction:** exceeding the maximum removes oldest entries toward the target. Entries used within roughly 25 hours are retained, so limits are soft.
+- **Schedule:** once before the first workload, then every `interval` (minimum `1m`). Joining sessions share the service and must use matching policies.
+- **Disable:** set `machine.cache.enabled: false`, or `machine.cache.types.<type>.enabled: false` for one type. Unknown types and fields are rejected.
+
+| Type | Managed cache | Coordination |
+| ---- | ------------- | ------------ |
+| `go` | Build entries in `/root/.cache/go-build` | Uses Go's last-use mtimes and grace period. |
+| `zig` | Global outputs in `/root/.cache/zig` | Boot only; eviction also invalidates global manifests. |
+| `rust` | Registry archives, extracted sources and Git checkouts in `/root/.cargo` | Skips cleanup while Cargo holds build/download locks. |
+
+Budgets count managed entries' allocated space. Go modules, Cargo indices and Git databases, installed toolchains, project-local caches and custom cache locations are retained. Cargo and Zig use conservative filesystem timestamps to estimate recency.
+
+- Traversal does not follow symlinks or cross mount points. Mounts, snapshots and `machine.clean` paths cannot overlap enabled caches.
+- Temporary VMs discard maintenance changes on exit. Dry-run only previews the policy.
+- Results and errors go to `/run/contain-cache.log` in the guest (1 MiB plus one rotated file). Cleanup failures are logged without stopping workloads.
 
 ## Workspaces, mounts and snapshots
 

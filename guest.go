@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -11,7 +12,7 @@ import (
 
 const (
 	guestResizeCommand  = "/run/contain-resize"
-	guestHelperCommand  = "mkdir -p /run/contain-guest && mount -t virtiofs -o ro contain_guest /run/contain-guest && cp /run/contain-guest/mount.sh /run/contain-mount.sh && cp /run/contain-guest/resize /run/contain-resize && chmod 700 /run/contain-resize"
+	guestHelperCommand  = "mkdir -p /run/contain-guest && mount -t virtiofs -o ro contain_guest /run/contain-guest && cp /run/contain-guest/mount.sh /run/contain-mount.sh && cp /run/contain-guest/cache.json /run/contain-cache.json && cp /run/contain-guest/resize /run/contain-resize && chmod 700 /run/contain-resize"
 	guestNetworkCommand = "bash /run/contain-guest/network.sh && umount /run/contain-guest && rmdir /run/contain-guest && export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/contain.crt"
 )
 
@@ -39,6 +40,11 @@ func initializeGuestNetwork(ctx context.Context, con *console) error {
 }
 
 func prepareGuestHelper(imageDirectory string, publicCA []byte) (string, func(), error) {
+	cacheConfig, err := json.Marshal(config.Machine.Cache)
+	if err != nil {
+		return "", nil, fmt.Errorf("encode cache policy: %w", err)
+	}
+
 	directory, err := os.MkdirTemp(imageDirectory, "contain-guest-*")
 	if err != nil {
 		return "", nil, fmt.Errorf("create guest helper directory: %w", err)
@@ -54,6 +60,7 @@ func prepareGuestHelper(imageDirectory string, publicCA []byte) (string, func(),
 		{name: "network.sh", content: guestNetworkScript, mode: 0600},
 		{name: "mount.sh", content: guestMountScript, mode: 0600},
 		{name: "shutdown.sh", content: guestShutdownSetupScript, mode: 0600},
+		{name: "cache.json", content: cacheConfig, mode: 0600},
 	}
 
 	for _, file := range files {
