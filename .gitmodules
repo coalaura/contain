@@ -1,0 +1,3 @@
+[submodule "native/openvmm"]
+	path = native/openvmm
+	url = https://github.com/microsoft/openvmm.git
