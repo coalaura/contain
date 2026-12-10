@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	imagecreate "github.com/coalaura/contain/internal/create"
 	"github.com/coalaura/contain/internal/mount"
@@ -230,6 +231,8 @@ func main() {
 }
 
 func run(ctx context.Context, command *cli.Command) error {
+	start := time.Now()
+
 	if session == nil && command.Bool("temporary") && !command.Bool("dry-run") {
 		return runFrontend(ctx)
 	}
@@ -263,6 +266,8 @@ func run(ctx context.Context, command *cli.Command) error {
 	if err != nil {
 		return err
 	}
+
+	log.Stepln("Preparing session...")
 
 	if plain && command.Bool("temporary") {
 		config.Machine.Clean = nil
@@ -355,7 +360,7 @@ func run(ctx context.Context, command *cli.Command) error {
 	}
 
 	if !temporary {
-		return runPersistentFrontend(ctx, mounts, snapshots, startupCommand)
+		return runPersistentFrontend(ctx, mounts, snapshots, startupCommand, start)
 	}
 
 	err = RunOpenVMM(ctx, mounts, snapshots, startupCommand, temporary)

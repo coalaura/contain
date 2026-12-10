@@ -59,7 +59,7 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 
 	sessionID := sessionlog.NewID()
 
-	log.Stepln("Starting VM...")
+	logStartupStep("Preparing VM...")
 
 	output, err := sessionlog.New(paths.LogsDirectory, "contain-"+sessionID+".log", config.Logs.MaxBytes())
 	if err != nil {
@@ -160,6 +160,8 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		return startupCtx.Err()
 	}
 
+	logStartupStep("Starting network gateway...")
+
 	gateway, err := network.Start(ctx, config.Machine.Network, config.Machine.DNS, authority, credentials, networkOutput)
 	if err != nil {
 		return err
@@ -185,6 +187,8 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	defer cleanupIfSafe(cleanupHealth)
 
+	logStartupStep("Preparing guest environment...")
+
 	helperDirectory, cleanupHelper, err := prepareGuestHelper(config.Machine.directory, authority.PublicCertificate())
 	if err != nil {
 		return err
@@ -201,6 +205,10 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	if startupCtx.Err() != nil {
 		return startupCtx.Err()
+	}
+
+	if len(snapshots) > 0 {
+		logStartupStep("Preparing snapshots...")
 	}
 
 	snapshotDirectory, cleanupSnapshots, err := snapshot.Prepare(config.Machine.directory, snapshots)
@@ -273,6 +281,8 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 	}
 
 	processExited := session.processExited
+
+	logStartupStep("Starting VM...")
 
 	processDone, err := startSessionProcess(cmd, processExited)
 	if err != nil {
@@ -354,7 +364,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	defer con.Close()
 
-	log.Subln("Initializing guest...")
+	logStartupStep("Initializing guest...")
 
 	// Authentication and the helper export are needed to bring up the shutdown
 	// channel. Optional initialization starts only after that channel is ready.
@@ -398,6 +408,10 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		return nil
 	}
 
+	if len(snapshots) > 0 {
+		logStartupStep("Copying snapshots into guest...")
+	}
+
 	err = copyGuestSnapshots(startupCtx, con, snapshots)
 	if err != nil {
 		return startupError(ctx, exited, &processErr, err)
@@ -406,6 +420,8 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 	if channelClosed(session.requested) {
 		return nil
 	}
+
+	logStartupStep("Configuring guest network...")
 
 	err = initializeGuestNetwork(startupCtx, con)
 	if err != nil {

@@ -41,7 +41,7 @@ func cleanStartup(ctx context.Context, temporary bool) error {
 
 	defer disk.Close()
 
-	log.Stepln("Cleaning startup directories offline...")
+	logStartupStep("Cleaning startup directories offline...")
 
 	result, err := imageclean.Directories(ctx, disk, config.Machine.Clean)
 	closeErr := disk.Close()

@@ -17,7 +17,7 @@ import (
 	"golang.org/x/term"
 )
 
-func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string) (result error) {
+func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, start time.Time) (result error) {
 	defer func() {
 		result = errors.Join(result, ctx.Err())
 	}()
@@ -28,6 +28,8 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 	}
 
 	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+
+	log.Stepln("Connecting to image supervisor...")
 
 	conn, err := connectImage(ctx, joinRequest{Signature: signature, Mounts: mounts, Command: command, Interactive: interactive, Terminal: terminal.DetectCapabilities()})
 	if err != nil {
@@ -181,10 +183,16 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 			return errors.New("session cleanup timed out; image supervisor retains any unconfirmed devices")
 		case event := <-events:
 			switch event.Kind {
+			case "progress":
+				if inputDone == nil && !channelClosed(requested) {
+					log.Stepln(string(event.Data))
+				}
 			case "ready":
 				if inputDone != nil || channelClosed(requested) {
 					continue
 				}
+
+				log.Successf("Session ready in %s.\n", time.Since(start).Round(time.Millisecond))
 
 				descriptor := terminal.Descriptor()
 				if interactive && descriptor >= 0 {

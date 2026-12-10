@@ -56,6 +56,8 @@ type imageSupervisor struct {
 	stopped     chan struct{}
 	result      error
 	boot        chan struct{}
+	startup     []string
+	progress    chan struct{}
 	rpc         *vmrpc.Client
 	guest       *sessionwire.Transport
 	ports       [sessionPortCount]bool
@@ -201,17 +203,15 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 
 	go owner.receive(client)
 
-	select {
-	case <-owner.boot:
-	case <-client.stop:
-		return
-	case <-owner.stopped:
-		client.output.Write(sessionwire.Frame{Kind: "error", Error: fmt.Sprintf("image VM startup failed: %v; logs: %s", owner.result, paths.LogsDirectory)})
+	err = owner.waitForBoot(session.ctx, client)
+	if err != nil {
+		client.output.Write(sessionwire.Frame{Kind: "error", Error: fmt.Sprintf("image VM startup failed: %v; logs: %s", err, paths.LogsDirectory)})
 
 		return
-	case <-session.ctx.Done():
-		client.output.Write(sessionwire.Frame{Kind: "error", Error: fmt.Sprintf("image VM startup canceled; logs: %s", paths.LogsDirectory)})
+	}
 
+	err = client.output.Write(sessionwire.Frame{Kind: "progress", Data: []byte("Preparing guest session...")})
+	if err != nil {
 		return
 	}
 
@@ -755,6 +755,8 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 		command.Stdout = output
 		command.Stderr = output
 
+		log.Stepln("Starting image supervisor...")
+
 		err = command.Start()
 		if err != nil {
 			output.Close()
@@ -780,6 +782,8 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 
 			conn, _ = dialer.DialContext(ctx, "unix", endpoint)
 		}
+	} else {
+		log.Stepln("Joining existing image VM...")
 	}
 
 	data, err := json.Marshal(request)
