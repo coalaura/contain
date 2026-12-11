@@ -64,20 +64,22 @@ type imageSupervisor struct {
 	guest       *sessionwire.Transport
 	ports       [sessionPortCount]bool
 	sessions    map[string]*imageSession
+	temporary   *hostTemporary
 }
 
 type imageSession struct {
-	id       string
-	conn     net.Conn
-	output   sessionwire.Writer
-	events   chan sessionwire.Frame
-	cleaned  chan sessionwire.Frame
-	stop     chan struct{}
-	once     sync.Once
-	ports    []int
-	mounts   []sessionwire.Mount
-	finished bool
-	failure  error
+	id        string
+	conn      net.Conn
+	output    sessionwire.Writer
+	events    chan sessionwire.Frame
+	cleaned   chan sessionwire.Frame
+	stop      chan struct{}
+	once      sync.Once
+	ports     []int
+	mounts    []sessionwire.Mount
+	finished  bool
+	failure   error
+	temporary string
 }
 
 type deadlineWriter struct {
@@ -182,7 +184,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 	}
 
 	if err == nil && (frame.Kind != "join" || request.Signature != owner.signature) {
-		err = errors.New("incompatible VM-wide settings: CPU, memory, kernel, disk, network, credentials, snapshots, startup cleanup and cache policies must match the running image")
+		err = errors.New("incompatible VM-wide settings: CPU, memory, kernel, disk, network, credentials, snapshots, startup cleanup, temporary storage and cache policies must match the running image")
 	}
 
 	if err == nil {
@@ -230,18 +232,33 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 
 	defer terminalLog.Close()
 
+	directory := "/"
+
+	if len(request.Mounts) > 0 {
+		directory = request.Mounts[0].GuestPath
+	}
+
+	if config.Machine.Tmp.Backing == "host" {
+		client.temporary, err = owner.temporary.create()
+		if err != nil {
+			client.output.Write(sessionwire.Frame{Kind: "error", Error: err.Error()})
+
+			return
+		}
+
+		request.Mounts = append(request.Mounts, mount.Mount{HostPath: client.temporary, GuestPath: "/tmp"})
+	}
+
 	err = owner.attach(client, request.Mounts)
 	if err != nil {
+		// A failed attach RPC may have committed. Keep its temporary directory
+		// under the VM-owned root until VM teardown confirms all devices are gone.
+		client.temporary = ""
+
 		client.output.Write(sessionwire.Frame{Kind: "error", Error: err.Error()})
 		owner.guest.Write(sessionwire.Frame{Kind: "discard", ID: client.id, Mounts: client.mounts})
 	} else {
-		directory := "/"
-
-		if len(client.mounts) > 0 {
-			directory = client.mounts[0].Path
-		}
-
-		err = owner.guest.Write(sessionwire.Frame{Kind: "open", ID: client.id, Mounts: client.mounts, Command: request.Command, Directory: directory, Interactive: request.Interactive, Terminal: request.Terminal})
+		err = owner.guest.Write(sessionwire.Frame{Kind: "open", ID: client.id, Mounts: client.mounts, Command: request.Command, Directory: directory, Interactive: request.Interactive, Terminal: request.Terminal, Tmp: guestTemporaryPolicy()})
 	}
 
 	if err != nil {
@@ -452,7 +469,7 @@ func (owner *imageSupervisor) release(client *imageSession) error {
 		owner.mutex.Unlock()
 	}
 
-	return nil
+	return owner.temporary.remove(client.temporary)
 }
 
 func (owner *imageSupervisor) serveGuest(reader io.Reader) error {

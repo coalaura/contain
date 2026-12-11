@@ -73,6 +73,8 @@ machine:
     password: alpine
   command: "" # empty starts a shell; e.g. "opencode"
   clean: [/tmp] # [] disables startup cleanup
+  tmp:
+    backing: guest # guest, memory or host
   cache:
     enabled: true
     interval: 1h
@@ -106,7 +108,20 @@ snapshots: []
 | `machine.memory`               | 1-32 GiB; default 4.                                                                                                                                                                     |
 | `machine.command`              | Single-line Bash command in the workspace; empty starts a shell. Command/shell exit ends only that session.                                                                              |
 | `machine.disk_warning_percent` | 1-100 or 0 to disable; default 85. Warns after shutdown without changing exit status. Measures stored-image filesystem usage, including the unchanged base image for temporary sessions. |
+| `machine.tmp`                  | Private temporary storage per session; defaults to guest-disk backing. See below. |
 | `logs.max_size_mib`            | 1-1024 MiB per log file; default 10. See [logs](#logs).                                                                                                                                  |
+
+### Temporary storage
+
+`machine.tmp` selects the backing for each session's private `/tmp`:
+
+- `backing: guest` (default) uses a private directory on the guest filesystem, with no separate size limit.
+- `backing: memory` uses tmpfs and requires `size`, for example `size: 2G` or `size: 512MiB`. Sizes are positive whole numbers of bytes, optionally suffixed with `K`, `M`, `G`, `KiB`, `MiB` or `GiB` (binary units). This is a per-session capacity limit, not a reservation; actual usage competes for guest memory.
+- `backing: host` uses a private host directory shared through virtiofs. Optional `directory` selects its parent, for example `directory: D:/contain-tmp` or `directory: ~/contain-tmp`; it defaults to the image directory. Contain creates and removes only its own subdirectories inside that parent. Host filesystem semantics and performance apply.
+
+`size` is accepted only with `memory`; `directory` only with `host`. Disk-backed modes share the available space on their backing filesystem. Disk-backed session directories are removed after confirmed teardown, with stale directories cleaned at the next VM startup. `/run` and `/dev/shm` retain their separate 256 MiB tmpfs limits.
+
+These settings also apply to `--temporary`: `guest` then uses the VM's memory-backed disk overlay, whose changes are discarded on exit. Choose `host` for actual disk-backed temporary storage in that mode. Joining an existing image VM requires matching temporary storage settings.
 
 ### Startup cleanup
 

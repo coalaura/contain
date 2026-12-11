@@ -35,6 +35,7 @@ type Machine struct {
 	DiskWarningPercent int               `yaml:"disk_warning_percent"`
 	Command            string            `yaml:"command"`
 	Clean              []string          `yaml:"clean"`
+	Tmp                Temporary         `yaml:"tmp"`
 	Cache              cache.Config      `yaml:"cache"`
 	Login              Login             `yaml:"login"`
 	Network            network.Config    `yaml:"network"`
@@ -59,6 +60,18 @@ func (c *Config) Init(paths *Paths, name string) error {
 	logErr := c.Logs.Validate()
 	if logErr != nil {
 		return logErr
+	}
+
+	tmpErr := c.Machine.Tmp.Validate()
+	if tmpErr != nil {
+		return tmpErr
+	}
+
+	if c.Machine.Tmp.Directory != "" {
+		c.Machine.Tmp.Directory, tmpErr = pathutil.Host(c.Machine.Tmp.Directory)
+		if tmpErr != nil {
+			return fmt.Errorf("machine.tmp.directory: %w", tmpErr)
+		}
 	}
 
 	cacheErr := c.Machine.Cache.Validate()
@@ -130,6 +143,8 @@ func (c *Config) Store(paths *Paths) error {
 			"$.machine.disk_warning_percent": {yaml.HeadComment(" warn after shutdown at this image disk usage percentage (1-100); 0 disables")},
 			"$.machine.command":              {yaml.HeadComment(" optional single-line shell command in /workspace/{basename}; ends the session on exit (skipped with --shell)")},
 			"$.machine.clean":                {yaml.HeadComment(" guest directories cleared offline before startup; defaults to [/tmp], [] disables; skipped with --temporary")},
+			"$.machine.tmp":                  {yaml.HeadComment(" private /tmp per session; disk-backed directories are removed after use")},
+			"$.machine.tmp.backing":          {yaml.HeadComment(" guest (default), memory (requires size, e.g. 2G), or host (optional directory)", " size is supported only for memory; directory only for host")},
 			"$.machine.cache":                {yaml.HeadComment(" size-aware guest cache maintenance; omitted values retain defaults")},
 			"$.machine.cache.enabled":        {yaml.HeadComment(" enable cache maintenance for all enabled types")},
 			"$.machine.cache.interval":       {yaml.HeadComment(" check Go and Cargo caches at this interval; Zig is checked only at boot")},
@@ -175,6 +190,7 @@ func Default() *Config {
 			Memory:             4,
 			DiskWarningPercent: 85,
 			Clean:              []string{"/tmp"},
+			Tmp:                Temporary{Backing: "guest"},
 			Cache:              cache.DefaultConfig(),
 			Network:            network.DefaultConfig(),
 			DNS:                network.DefaultDNSConfig(),

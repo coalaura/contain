@@ -21,14 +21,15 @@ import (
 )
 
 type guestSession struct {
-	command *exec.Cmd
-	input   *os.File
-	writer  sessionwire.Writer
-	done    chan struct{}
-	closing bool
-	queue   chan sessionwire.Frame
-	resize  chan sessionwire.Frame
-	failure error
+	command     *exec.Cmd
+	input       *os.File
+	writer      sessionwire.Writer
+	done        chan struct{}
+	closing     bool
+	queue       chan sessionwire.Frame
+	resize      chan sessionwire.Frame
+	failure     error
+	cleanupSafe bool
 }
 
 type guestBroker struct {
@@ -59,9 +60,19 @@ func (broker *guestBroker) start(frame sessionwire.Frame) {
 func (broker *guestBroker) run(child *guestSession, frame sessionwire.Frame) {
 	status := 1
 
-	err := broker.launch(child, frame, &status)
+	child.cleanupSafe = true
+
+	err := prepareGuestTemporary(&frame.Tmp)
 	if err == nil {
-		err = detachSessionDevices(frame.Mounts)
+		err = broker.launch(child, frame, &status)
+	}
+
+	if child.cleanupSafe {
+		if frame.Tmp.Backing == "guest" && frame.Tmp.Directory != "" {
+			err = errors.Join(err, os.RemoveAll(frame.Tmp.Directory))
+		}
+
+		err = errors.Join(err, detachSessionDevices(frame.Mounts))
 	}
 
 	broker.mutex.Lock()
@@ -112,6 +123,8 @@ func (broker *guestBroker) launch(child *guestSession, frame sessionwire.Frame, 
 	if err != nil {
 		return err
 	}
+
+	child.cleanupSafe = false
 
 	input.Close()
 	output.Close()
@@ -185,6 +198,8 @@ func (broker *guestBroker) launch(child *guestSession, frame sessionwire.Frame, 
 	select {
 	case waitErr := <-waited:
 		// Exiting PID 1 kills and reaps all remaining processes in its namespace.
+		child.cleanupSafe = true
+
 		broker.mutex.Lock()
 		closing = child.closing
 		inputErr := child.failure
@@ -310,6 +325,11 @@ func runSessionHelper(arguments []string) error {
 }
 
 func serveSessionBroker() error {
+	err := prepareGuestTemporaryRoot()
+	if err != nil {
+		return err
+	}
+
 	control, err := os.OpenFile("/dev/hvc1", os.O_RDWR|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
@@ -409,7 +429,7 @@ func sessionInit() (result error) {
 		}
 	}()
 
-	err = setupSessionMounts(request.Mounts)
+	err = setupSessionMounts(request.Mounts, request.Tmp)
 	if err != nil {
 		return err
 	}

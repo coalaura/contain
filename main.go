@@ -496,6 +496,28 @@ func printDryRun(output io.Writer, diskPath string, mounts []mount.Mount, snapsh
 		return err
 	}
 
+	tmp := config.Machine.Tmp
+	tmpDescription := tmp.Backing
+
+	switch tmp.Backing {
+	case "memory":
+		tmpDescription += " (limit " + tmp.Size + " per session)"
+	case "guest":
+		tmpDescription += " (" + diskMode + ")"
+	case "host":
+		parent := tmp.Directory
+		if parent == "" {
+			parent = config.Machine.Directory
+		}
+
+		tmpDescription += " (private directories under " + parent + ")"
+	}
+
+	_, err = fmt.Fprintf(output, "\nPrivate /tmp:\n  %s\n", tmpDescription)
+	if err != nil {
+		return err
+	}
+
 	cleanup := strings.Join(directories, ", ")
 
 	if temporary {

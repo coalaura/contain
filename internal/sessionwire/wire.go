@@ -17,19 +17,26 @@ type Mount struct {
 	Readonly bool
 }
 
+type Temporary struct {
+	Backing   string
+	Size      uint64 `json:",omitempty"`
+	Directory string `json:",omitempty"`
+}
+
 type Frame struct {
 	Kind        string
 	ID          string
-	Data        []byte   `json:",omitempty"`
-	Mounts      []Mount  `json:",omitempty"`
-	Command     string   `json:",omitempty"`
-	Directory   string   `json:",omitempty"`
-	Interactive bool     `json:",omitempty"`
-	Terminal    Terminal `json:",omitzero"`
-	Columns     uint16   `json:",omitempty"`
-	Rows        uint16   `json:",omitempty"`
-	Status      int      `json:",omitempty"`
-	Error       string   `json:",omitempty"`
+	Data        []byte    `json:",omitempty"`
+	Mounts      []Mount   `json:",omitempty"`
+	Command     string    `json:",omitempty"`
+	Directory   string    `json:",omitempty"`
+	Interactive bool      `json:",omitempty"`
+	Terminal    Terminal  `json:",omitzero"`
+	Tmp         Temporary `json:",omitzero"`
+	Columns     uint16    `json:",omitempty"`
+	Rows        uint16    `json:",omitempty"`
+	Status      int       `json:",omitempty"`
+	Error       string    `json:",omitempty"`
 }
 
 type Writer struct {

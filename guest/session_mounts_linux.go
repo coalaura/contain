@@ -12,7 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func setupSessionMounts(mounts []sessionwire.Mount) (result error) {
+func setupSessionMounts(mounts []sessionwire.Mount, temporary sessionwire.Temporary) (result error) {
 	operation := "private mount propagation"
 
 	defer func() {
@@ -26,20 +26,27 @@ func setupSessionMounts(mounts []sessionwire.Mount) (result error) {
 		return err
 	}
 
-	private := []string{"/tmp", "/run"}
+	operation = "private /tmp"
 
-	for _, directory := range private {
-		operation = "private " + directory
-		options := "mode=1777,size=256m"
+	err = mountGuestTemporary(temporary)
+	if err != nil {
+		return err
+	}
 
-		if directory == "/run" {
-			options = "mode=0755,size=256m"
-		}
+	// Hide the broker's backing directories from every session, including those
+	// using memory or host storage. The current session retains its /tmp bind.
+	operation = "hide temporary storage"
 
-		err = unix.Mount("tmpfs", directory, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, options)
-		if err != nil {
-			return err
-		}
+	err = unix.Mount("tmpfs", guestTemporaryRoot, "tmpfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "mode=000,size=4k")
+	if err != nil {
+		return err
+	}
+
+	operation = "private /run"
+
+	err = unix.Mount("tmpfs", "/run", "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=0755,size=256m")
+	if err != nil {
+		return err
 	}
 
 	operation = "prepare device source"
@@ -188,6 +195,13 @@ func setupSessionMounts(mounts []sessionwire.Mount) (result error) {
 
 		if err != nil {
 			return fmt.Errorf("mount %s: %w", share.Path, err)
+		}
+
+		if share.Path == "/tmp" {
+			err = os.Chmod("/tmp", 0777|os.ModeSticky)
+			if err != nil {
+				return err
+			}
 		}
 	}
 

@@ -134,7 +134,29 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		}
 	}
 
-	err := validateNetworkShares(mounts, snapshots)
+	temporaryStorage, err := prepareHostTemporary()
+	if err != nil {
+		return err
+	}
+
+	defer func() {
+		if cleanupSafe {
+			result = errors.Join(result, temporaryStorage.close())
+		}
+	}()
+
+	temporaryDirectory := ""
+
+	if imageOwner != nil {
+		imageOwner.temporary = temporaryStorage
+	} else if config.Machine.Tmp.Backing == "host" {
+		temporaryDirectory, err = temporaryStorage.create()
+		if err != nil {
+			return err
+		}
+	}
+
+	err = validateNetworkShares(mounts, snapshots)
 	if err != nil {
 		return err
 	}
@@ -223,7 +245,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	defer cleanupIfSafe(cleanupSnapshots)
 
-	args, err := openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, gateway.Path(), mounts, temporary)
+	args, err := openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, temporaryDirectory, gateway.Path(), mounts, temporary)
 	if err != nil {
 		return err
 	}
@@ -616,7 +638,7 @@ func waitNetworkShutdown(ctx context.Context, disconnected, exited, shutdown <-c
 	}
 }
 
-func openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, vsockPath string, mounts []mount.Mount, temporary bool) ([]string, error) {
+func openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, temporaryDirectory, vsockPath string, mounts []mount.Mount, temporary bool) ([]string, error) {
 	err := mount.Validate(mounts)
 	if err != nil {
 		return nil, err
@@ -642,6 +664,10 @@ func openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapsho
 
 	if strings.ContainsAny(snapshotDirectory, ",\x00") {
 		return nil, fmt.Errorf("OpenVMM cannot represent snapshot directory %q: commas and NUL are unsupported", snapshotDirectory)
+	}
+
+	if strings.ContainsAny(temporaryDirectory, ",\x00") {
+		return nil, fmt.Errorf("OpenVMM cannot represent temporary directory %q: commas and NUL are unsupported", temporaryDirectory)
 	}
 
 	if helperDirectory == "" || vsockPath == "" || strings.ContainsRune(vsockPath, '\x00') {
@@ -670,6 +696,10 @@ func openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapsho
 
 	if snapshotDirectory != "" {
 		args = append(args, "--pcie-root-port", "rc0:snapshots", "--virtio-fs", "pcie_port=snapshots:contain_snapshots,"+snapshotDirectory+",ro")
+	}
+
+	if temporaryDirectory != "" {
+		args = append(args, "--pcie-root-port", "rc0:tmp", "--virtio-fs", "pcie_port=tmp:contain_tmp,"+temporaryDirectory)
 	}
 
 	for index := range mounts {
