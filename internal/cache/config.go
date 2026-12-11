@@ -33,6 +33,11 @@ type Config struct {
 
 type plainConfig Config
 
+type StartupConfig struct {
+	Config
+	Maintained bool
+}
+
 type Store struct {
 	Name   string
 	Path   string

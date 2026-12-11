@@ -1,12 +1,9 @@
 package cache
 
-import (
-	"os"
-	"path"
-)
+import "path"
 
-func collectGo(root *os.File) ([]candidate, error) {
-	shards, err := readDirectory(root, ".")
+func collectGo(root Root) ([]candidate, error) {
+	shards, err := root.ReadDir(".", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -18,7 +15,7 @@ func collectGo(root *os.File) ([]candidate, error) {
 			continue
 		}
 
-		children, childErr := readDirectory(root, shard.Name())
+		children, childErr := root.ReadDir(shard.Name(), shard)
 		if childErr != nil {
 			return nil, childErr
 		}
@@ -29,7 +26,7 @@ func collectGo(root *os.File) ([]candidate, error) {
 				continue
 			}
 
-			entries, err = appendCandidate(entries, root, path.Join(shard.Name(), name), true)
+			entries, err = appendCandidate(entries, root, path.Join(shard.Name(), name), child, true)
 			if err != nil {
 				return nil, err
 			}

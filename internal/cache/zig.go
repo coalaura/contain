@@ -6,12 +6,12 @@ import (
 	"path"
 )
 
-func collectZig(root *os.File) ([]candidate, error) {
+func collectZig(root Root) ([]candidate, error) {
 	entries := make([]candidate, 0, 128)
 	buckets := [...]string{"o", "z", "b"}
 
 	for _, bucket := range buckets {
-		children, err := readDirectory(root, bucket)
+		children, err := root.ReadDir(bucket, nil)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -25,7 +25,7 @@ func collectZig(root *os.File) ([]candidate, error) {
 				continue
 			}
 
-			entries, err = appendCandidate(entries, root, path.Join(bucket, child.Name()), false)
+			entries, err = appendCandidate(entries, root, path.Join(bucket, child.Name()), child, false)
 			if err != nil {
 				return nil, err
 			}
@@ -35,8 +35,8 @@ func collectZig(root *os.File) ([]candidate, error) {
 	return entries, nil
 }
 
-func clearZigManifests(root *os.File) error {
-	entries, err := readDirectory(root, "h")
+func clearZigManifests(root Root) error {
+	entries, err := root.ReadDir("h", nil)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -53,7 +53,7 @@ func clearZigManifests(root *os.File) error {
 			continue
 		}
 
-		err = removeEntry(root, path.Join("h", name))
+		err = root.Remove(path.Join("h", name))
 		if err != nil {
 			return err
 		}

@@ -7,8 +7,6 @@ import (
 	"os"
 	"slices"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 type Result struct {
@@ -22,25 +20,31 @@ type Result struct {
 
 type candidate struct {
 	Path  string
-	State tree
+	State State
 }
 
-func Capacity() (uint64, error) {
-	var status unix.Statfs_t
-
-	err := unix.Statfs("/", &status)
-	if err != nil {
-		return 0, err
-	}
-
-	return status.Blocks * uint64(status.Bsize), nil
+type State struct {
+	Bytes    uint64
+	Used     int64
+	Modified int64
+	Inode    uint64
 }
 
-func Clean(store Store, capacity uint64, startup bool) (Result, error) {
-	return clean(store, capacity, startup, time.Now())
+// Root provides confined cache access. Entry hints must come from ReadDir for
+// the same path; live filesystems must refresh metadata despite these hints.
+// A nil hint always requests current metadata, including before eviction.
+type Root interface {
+	ReadDir(string, os.DirEntry) ([]os.DirEntry, error)
+	Measure(string, os.DirEntry) (State, error)
+	Remove(string) error
 }
 
-func clean(store Store, capacity uint64, startup bool, now time.Time) (Result, error) {
+// CleanRoot applies the cache policy to a root protected by the caller's disk or Cargo locks.
+func CleanRoot(root Root, store Store, capacity uint64, startup bool) (Result, error) {
+	return clean(root, store, capacity, startup, time.Now())
+}
+
+func clean(root Root, store Store, capacity uint64, startup bool, now time.Time) (Result, error) {
 	result := Result{Type: store.Name}
 
 	maximum, target, err := store.Policy.Limits(capacity)
@@ -52,32 +56,6 @@ func clean(store Store, capacity uint64, startup bool, now time.Time) (Result, e
 
 	if store.Name == "zig" && !startup {
 		return result, nil
-	}
-
-	root, err := openStore(store.Path)
-	if errors.Is(err, os.ErrNotExist) {
-		return result, nil
-	}
-
-	if err != nil {
-		return result, err
-	}
-
-	defer root.Close()
-
-	if store.Name == "rust" {
-		locks, lockErr := lockCargo(root)
-		if errors.Is(lockErr, unix.EWOULDBLOCK) {
-			result.Deferred = "Cargo cache is in use"
-
-			return result, nil
-		}
-
-		if lockErr != nil {
-			return result, lockErr
-		}
-
-		defer closeLocks(locks)
 	}
 
 	entries, err := collect(root, store.Name)
@@ -107,7 +85,7 @@ func clean(store Store, capacity uint64, startup bool, now time.Time) (Result, e
 			continue
 		}
 
-		current, currentErr := measure(root, entry.Path)
+		current, currentErr := root.Measure(entry.Path, nil)
 		if errors.Is(currentErr, os.ErrNotExist) {
 			continue
 		}
@@ -135,7 +113,7 @@ func clean(store Store, capacity uint64, startup bool, now time.Time) (Result, e
 			invalidated = true
 		}
 
-		err = removeEntry(root, entry.Path)
+		err = root.Remove(entry.Path)
 		if err != nil {
 			return result, err
 		}
@@ -151,7 +129,7 @@ func clean(store Store, capacity uint64, startup bool, now time.Time) (Result, e
 	return result, nil
 }
 
-func collect(root *os.File, kind string) ([]candidate, error) {
+func collect(root Root, kind string) ([]candidate, error) {
 	switch kind {
 	case "go":
 		return collectGo(root)
@@ -164,8 +142,8 @@ func collect(root *os.File, kind string) ([]candidate, error) {
 	}
 }
 
-func appendCandidate(entries []candidate, root *os.File, path string, goCache bool) ([]candidate, error) {
-	state, err := measure(root, path)
+func appendCandidate(entries []candidate, root Root, path string, entry os.DirEntry, goCache bool) ([]candidate, error) {
+	state, err := root.Measure(path, entry)
 	if errors.Is(err, os.ErrNotExist) {
 		return entries, nil
 	}
@@ -188,4 +166,10 @@ func compareCandidates(first, second candidate) int {
 	}
 
 	return cmp.Compare(first.Path, second.Path)
+}
+
+func oldEnough(used int64, now time.Time) bool {
+	// Go only refreshes last-use mtimes hourly and requires a one-day grace
+	// period for concurrent builds. Use the same conservative floor for Cargo.
+	return used < now.Add(-25*time.Hour).UnixNano()
 }

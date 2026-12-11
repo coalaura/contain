@@ -35,14 +35,16 @@ func serveCache(ready *os.File) error {
 		return err
 	}
 
-	config := cache.DefaultConfig()
+	startup := cache.StartupConfig{Config: cache.DefaultConfig()}
 
-	err = json.NewDecoder(file).Decode(&config)
+	err = json.NewDecoder(file).Decode(&startup)
 	file.Close()
 
 	if err != nil {
 		return err
 	}
+
+	config := startup.Config
 
 	err = config.Validate()
 	if err != nil {
@@ -101,7 +103,9 @@ func serveCache(ready *os.File) error {
 
 	defer logger.Close()
 
-	maintainCaches(config, logger, true)
+	if !startup.Maintained {
+		maintainCaches(config, logger, true)
+	}
 
 	_, err = io.WriteString(ready, "ready\n")
 	ready.Close()

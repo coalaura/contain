@@ -31,14 +31,14 @@ func validateStartupClean(directories []string, mounts []mount.Mount) error {
 	return nil
 }
 
-func cleanStartup(ctx context.Context, temporary bool) error {
-	if temporary || len(config.Machine.Clean) == 0 {
-		return nil
+func cleanStartup(ctx context.Context, temporary bool) (bool, error) {
+	if temporary || len(config.Machine.Clean) == 0 && !config.Machine.Cache.Enabled {
+		return false, nil
 	}
 
 	disk, err := os.OpenFile(config.Machine.Disk, os.O_RDWR, 0)
 	if err != nil {
-		return fmt.Errorf("open image for startup cleanup: %w", err)
+		return false, fmt.Errorf("open image for startup cleanup: %w", err)
 	}
 
 	defer disk.Close()
@@ -46,21 +46,35 @@ func cleanStartup(ctx context.Context, temporary bool) error {
 	timer := log.NewTimer(time.Millisecond)
 	defer timer.Done()
 
-	logStartupStep(timer, "Cleaning startup directories offline...")
+	if len(config.Machine.Clean) > 0 {
+		logStartupStep(timer, "Cleaning startup directories offline...")
 
-	result, err := imageclean.Directories(ctx, disk, config.Machine.Clean)
-	closeErr := disk.Close()
-
-	err = errors.Join(err, closeErr)
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			log.Subln(err.Error())
+		result, cleanErr := imageclean.Directories(ctx, disk, config.Machine.Clean)
+		if cleanErr != nil {
+			return false, fmt.Errorf("startup cleanup (%d entries removed): %w", result.Removed, cleanErr)
 		}
 
-		return fmt.Errorf("startup cleanup (%d entries removed): %w", result.Removed, err)
+		log.Subf("Removed %d entries; freed %s inside the guest.\n", result.Removed, image.FormatSize(result.FreedBytes))
 	}
 
-	log.Subf("Removed %d entries; freed %s inside the guest.\n", result.Removed, image.FormatSize(result.FreedBytes))
+	maintained := false
 
-	return nil
+	if config.Machine.Cache.Enabled {
+		logStartupStep(timer, "Maintaining guest caches offline...")
+
+		results, cacheErr := imageclean.Caches(ctx, disk, config.Machine.Cache)
+		if errors.Is(cacheErr, imageclean.ErrCacheFallback) {
+			log.Subf("Using guest startup cache maintenance: %v\n", cacheErr)
+		} else if cacheErr != nil {
+			return false, cacheErr
+		} else {
+			maintained = true
+		}
+
+		for _, result := range results {
+			log.Subf("%s cache: removed=%d before=%d after=%d target=%d retained=%q\n", result.Type, result.Removed, result.Before, result.After, result.Target, result.Deferred)
+		}
+	}
+
+	return maintained, disk.Close()
 }

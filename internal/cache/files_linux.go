@@ -6,16 +6,78 @@ import (
 	"os"
 	"path"
 	"strings"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-type tree struct {
-	Bytes    uint64
-	Used     int64
-	Modified int64
-	Inode    uint64
+type guestRoot struct {
+	file *os.File
+}
+
+func (root guestRoot) ReadDir(name string, _ os.DirEntry) ([]os.DirEntry, error) {
+	return readDirectory(root.file, name)
+}
+
+func (root guestRoot) Measure(name string, _ os.DirEntry) (State, error) {
+	return measure(root.file, name)
+}
+
+func (root guestRoot) Remove(name string) error {
+	return removeEntry(root.file, name)
+}
+
+func Capacity() (uint64, error) {
+	var status unix.Statfs_t
+
+	err := unix.Statfs("/", &status)
+	if err != nil {
+		return 0, err
+	}
+
+	return status.Blocks * uint64(status.Bsize), nil
+}
+
+func Clean(store Store, capacity uint64, startup bool) (Result, error) {
+	result := Result{Type: store.Name}
+
+	_, target, err := store.Policy.Limits(capacity)
+	if err != nil {
+		return result, err
+	}
+
+	result.Target = target
+
+	if store.Name == "zig" && !startup {
+		return result, nil
+	}
+
+	root, err := openStore(store.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return result, nil
+	}
+
+	if err != nil {
+		return result, err
+	}
+
+	defer root.Close()
+
+	if store.Name == "rust" {
+		locks, lockErr := lockCargo(root)
+		if errors.Is(lockErr, unix.EWOULDBLOCK) {
+			result.Deferred = "Cargo cache is in use"
+
+			return result, nil
+		}
+
+		if lockErr != nil {
+			return result, lockErr
+		}
+
+		defer closeLocks(locks)
+	}
+
+	return CleanRoot(guestRoot{file: root}, store, capacity, startup)
 }
 
 func openStore(directory string) (*os.File, error) {
@@ -81,18 +143,18 @@ func readDirectory(parent *os.File, name string) ([]os.DirEntry, error) {
 	return directory.ReadDir(-1)
 }
 
-func measure(parent *os.File, name string) (tree, error) {
+func measure(parent *os.File, name string) (State, error) {
 	info, err := statEntry(parent, name)
 	if err != nil {
-		return tree{}, err
+		return State{}, err
 	}
 
 	kind := info.Mode & unix.S_IFMT
 	if kind != unix.S_IFREG && kind != unix.S_IFDIR && kind != unix.S_IFLNK {
-		return tree{}, fmt.Errorf("cache entry %s is not a regular file or directory", name)
+		return State{}, fmt.Errorf("cache entry %s is not a regular file or directory", name)
 	}
 
-	result := tree{
+	result := State{
 		Bytes:    uint64(info.Blocks) * 512,
 		Used:     max(info.Atim.Nano(), info.Mtim.Nano(), info.Ctim.Nano()),
 		Modified: info.Mtim.Nano(),
@@ -105,14 +167,14 @@ func measure(parent *os.File, name string) (tree, error) {
 
 	directory, err := openDirectory(parent, name)
 	if err != nil {
-		return tree{}, err
+		return State{}, err
 	}
 
 	defer directory.Close()
 
 	entries, err := directory.ReadDir(-1)
 	if err != nil {
-		return tree{}, err
+		return State{}, err
 	}
 
 	for _, entry := range entries {
@@ -122,7 +184,7 @@ func measure(parent *os.File, name string) (tree, error) {
 		}
 
 		if childErr != nil {
-			return tree{}, childErr
+			return State{}, childErr
 		}
 
 		result.Bytes += child.Bytes
@@ -183,8 +245,36 @@ func removeChild(parent *os.File, name string) error {
 	return unix.Unlinkat(int(parent.Fd()), name, unix.AT_REMOVEDIR)
 }
 
-func oldEnough(used int64, now time.Time) bool {
-	// Go only refreshes last-use mtimes hourly and requires a one-day grace
-	// period for concurrent builds. Use the same conservative floor for Cargo.
-	return used < now.Add(-25*time.Hour).UnixNano()
+func lockCargo(root *os.File) ([]*os.File, error) {
+	locks := make([]*os.File, 0, 2)
+
+	// This is Cargo's MutateExclusive protocol: mutation first, downloads second.
+	// Never wait for a build or download, and keep both locks through deletion.
+	names := [...]string{".package-cache-mutate", ".package-cache"}
+
+	for _, name := range names {
+		file, err := openRelative(root, name, unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC|unix.O_NOFOLLOW)
+		if err != nil {
+			closeLocks(locks)
+
+			return nil, err
+		}
+
+		locks = append(locks, file)
+
+		err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err != nil {
+			closeLocks(locks)
+
+			return nil, err
+		}
+	}
+
+	return locks, nil
+}
+
+func closeLocks(locks []*os.File) {
+	for _, lock := range locks {
+		lock.Close()
+	}
 }

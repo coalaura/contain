@@ -54,7 +54,7 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 		return nil
 	}
 
-	err = cleanStartup(ctx, temporary)
+	cacheMaintained, err := cleanStartup(ctx, temporary)
 	if err != nil {
 		return err
 	}
@@ -88,7 +88,7 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 
 	logger.Info("session_start", "processors", config.Machine.Processors, "memory_gib", config.Machine.Memory)
 
-	err = runOpenVMM(ctx, output, networkOutput, logger, mounts, snapshots, command, temporary)
+	err = runOpenVMM(ctx, output, networkOutput, logger, mounts, snapshots, command, temporary, cacheMaintained)
 
 	_, unsafe := errors.AsType[*processCleanupError](err)
 	if unsafe {
@@ -113,7 +113,7 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 	return errors.Join(err, closeErr, networkCloseErr, healthCloseErr)
 }
 
-func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *slog.Logger, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) (result error) {
+func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *slog.Logger, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary, cacheMaintained bool) (result error) {
 	timer := log.NewTimer(time.Millisecond)
 	defer timer.Done()
 
@@ -216,7 +216,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	logStartupStep(timer, "Preparing guest environment...")
 
-	helperDirectory, cleanupHelper, err := prepareGuestHelper(config.Machine.Directory, authority.PublicCertificate())
+	helperDirectory, cleanupHelper, err := prepareGuestHelper(config.Machine.Directory, authority.PublicCertificate(), cacheMaintained)
 	if err != nil {
 		return err
 	}
@@ -445,7 +445,11 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 	defer stopHealth()
 
 	if config.Machine.Cache.Enabled {
-		logStartupStep(timer, "Maintaining guest caches...")
+		if cacheMaintained {
+			logStartupStep(timer, "Starting guest cache maintenance...")
+		} else {
+			logStartupStep(timer, "Maintaining guest caches...")
+		}
 
 		err = con.runShell(startupCtx, guestResizeCommand+" --cache")
 		if err != nil {

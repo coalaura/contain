@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/coalaura/contain/internal/cache"
 )
 
 const (
@@ -39,8 +41,8 @@ func initializeGuestNetwork(ctx context.Context, con *console) error {
 	return nil
 }
 
-func prepareGuestHelper(imageDirectory string, publicCA []byte) (string, func(), error) {
-	cacheConfig, err := json.Marshal(config.Machine.Cache)
+func prepareGuestHelper(imageDirectory string, publicCA []byte, cacheMaintained bool) (string, func(), error) {
+	cacheConfig, err := json.Marshal(cache.StartupConfig{Config: config.Machine.Cache, Maintained: cacheMaintained})
 	if err != nil {
 		return "", nil, fmt.Errorf("encode cache policy: %w", err)
 	}
