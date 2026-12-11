@@ -1,4 +1,4 @@
-package main
+package image
 
 import (
 	"errors"
@@ -11,7 +11,7 @@ import (
 	"github.com/diskfs/go-diskfs/filesystem/ext4"
 )
 
-func imageAlpineVersion(path string) string {
+func AlpineVersion(path string) string {
 	disk, err := os.Open(path)
 	if err != nil {
 		return "unknown"
@@ -65,7 +65,7 @@ func imageAlpineVersion(path string) string {
 	return version
 }
 
-func imageStatus(directory string) string {
+func Status(directory string) string {
 	names := [...]string{"disk.raw", "vmlinuz-virt", "initramfs-virt"}
 
 	for _, name := range names {

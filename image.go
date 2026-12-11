@@ -10,17 +10,16 @@ import (
 	"path/filepath"
 	"text/tabwriter"
 
+	"github.com/coalaura/contain/internal/image"
 	"github.com/urfave/cli/v3"
 )
-
-const defaultImageName = "alpine"
 
 func listImages(ctx context.Context, command *cli.Command) error {
 	if command.Args().Present() {
 		return fmt.Errorf("unexpected argument %q", command.Args().First())
 	}
 
-	directory, err := imagesDirectory()
+	directory, err := image.Directory()
 	if err != nil {
 		return err
 	}
@@ -45,14 +44,14 @@ func listImages(ctx context.Context, command *cli.Command) error {
 
 		name := entry.Name()
 
-		err = validateImageName(name)
+		err = image.ValidateName(name)
 		if err != nil {
 			continue
 		}
 
 		imageDirectory := filepath.Join(directory, name)
 
-		size, err := imageSize(ctx, imageDirectory)
+		size, err := image.Size(ctx, imageDirectory)
 		if err != nil {
 			return fmt.Errorf("image %q: %w", name, err)
 		}
@@ -64,11 +63,11 @@ func listImages(ctx context.Context, command *cli.Command) error {
 			}
 		}
 
-		alpine := imageAlpineVersion(filepath.Join(imageDirectory, "disk.raw"))
-		kernel := imageKernelVersion(filepath.Join(imageDirectory, "vmlinuz-virt"))
-		status := imageStatus(imageDirectory)
+		alpine := image.AlpineVersion(filepath.Join(imageDirectory, "disk.raw"))
+		kernel := image.KernelVersion(filepath.Join(imageDirectory, "vmlinuz-virt"))
+		status := image.Status(imageDirectory)
 
-		_, err = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\n", name, formatImageSize(size.logical), formatImageSize(size.allocated), alpine, kernel, status)
+		_, err = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\n", name, image.FormatSize(size.Logical), image.FormatSize(size.Allocated), alpine, kernel, status)
 		if err != nil {
 			return err
 		}
@@ -93,12 +92,12 @@ func removeImage(ctx context.Context, command *cli.Command) error {
 
 	name := command.Args().First()
 
-	err := validateImageName(name)
+	err := image.ValidateName(name)
 	if err != nil {
 		return err
 	}
 
-	directory, err := imagesDirectory()
+	directory, err := image.Directory()
 	if err != nil {
 		return err
 	}
@@ -110,7 +109,7 @@ func removeImage(ctx context.Context, command *cli.Command) error {
 
 	defer root.Close()
 
-	lock, err := lockImage(filepath.Join(directory, name))
+	lock, err := image.Lock(filepath.Join(directory, name))
 	if err != nil {
 		return err
 	}
@@ -159,37 +158,8 @@ func imageFlag() *cli.StringFlag {
 		Name:    "image",
 		Aliases: []string{"i"},
 		Usage:   "Image `NAME` in ~/.local/contain/images",
-		Value:   defaultImageName,
+		Value:   image.DefaultName,
 	}
-}
-
-func validateImageName(name string) error {
-	if name == "" || len(name) > 255 || !filepath.IsLocal(name) {
-		return fmt.Errorf("invalid image name %q", name)
-	}
-
-	for index := range len(name) {
-		character := name[index]
-
-		letter := character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z'
-		digit := character >= '0' && character <= '9'
-		separator := index > 0 && (character == '-' || character == '_')
-
-		if !letter && !digit && !separator {
-			return fmt.Errorf("invalid image name %q: use letters, digits, hyphens or underscores, starting with a letter or digit", name)
-		}
-	}
-
-	return nil
-}
-
-func imagesDirectory() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-
-	return filepath.Join(home, ".local", "contain", "images"), nil
 }
 
 func confirmImageRemoval(ctx context.Context, input io.Reader, output io.Writer, name string) error {

@@ -1,4 +1,4 @@
-package main
+package image
 
 import (
 	"fmt"
@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 )
 
-func lockImage(directory string) (*os.File, error) {
+func Lock(directory string) (*os.File, error) {
 	name := filepath.Base(directory)
 	locks := filepath.Join(filepath.Dir(directory), ".locks")
 
@@ -22,7 +22,7 @@ func lockImage(directory string) (*os.File, error) {
 		return nil, fmt.Errorf("open image %q lock: %w", name, err)
 	}
 
-	locked, err := tryImageLock(file)
+	locked, err := TryLock(file)
 	if err != nil {
 		file.Close()
 

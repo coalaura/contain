@@ -12,7 +12,9 @@ import (
 	"text/tabwriter"
 	"time"
 
+	appconfig "github.com/coalaura/contain/internal/config"
 	imagecreate "github.com/coalaura/contain/internal/create"
+	"github.com/coalaura/contain/internal/image"
 	"github.com/coalaura/contain/internal/mount"
 	"github.com/coalaura/contain/internal/network"
 	"github.com/coalaura/contain/internal/snapshot"
@@ -21,8 +23,8 @@ import (
 )
 
 var (
-	paths  *Paths
-	config *Config
+	paths  *appconfig.Paths
+	config *appconfig.Config
 
 	version = "dev"
 	log     = minimal.New(minimal.ToStdErr())
@@ -246,23 +248,23 @@ func run(ctx context.Context, command *cli.Command) error {
 		return errors.New("--shell and --run cannot be used together")
 	}
 
-	image := command.String("image")
+	imageName := command.String("image")
 
-	err := validateImageName(image)
+	err := image.ValidateName(imageName)
 	if err != nil {
 		return err
 	}
 
 	log.Stepln("Resolving paths...")
 
-	paths, err = ResolvePaths()
+	paths, err = appconfig.ResolvePaths()
 	if err != nil {
 		return err
 	}
 
 	log.Stepln("Loading configuration...")
 
-	config, err = LoadConfig(image)
+	config, err = appconfig.Load(paths, imageName)
 	if err != nil {
 		return err
 	}
@@ -352,7 +354,7 @@ func run(ctx context.Context, command *cli.Command) error {
 			return err
 		}
 
-		return printDryRun(command.Writer, config.Machine.disk, mounts, snapshots, ports, startupCommand, temporary, config.Machine.Clean)
+		return printDryRun(command.Writer, config.Machine.Disk, mounts, snapshots, ports, startupCommand, temporary, config.Machine.Clean)
 	}
 
 	if imageOwner != nil {

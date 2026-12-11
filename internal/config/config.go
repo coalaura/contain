@@ -1,4 +1,4 @@
-package main
+package config
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"runtime"
 
 	"github.com/coalaura/contain/internal/cache"
+	"github.com/coalaura/contain/internal/image"
 	"github.com/coalaura/contain/internal/mount"
 	"github.com/coalaura/contain/internal/network"
 	"github.com/coalaura/contain/internal/pathutil"
@@ -18,16 +19,16 @@ import (
 	"github.com/goccy/go-yaml"
 )
 
-type ConfigLogin struct {
+type Login struct {
 	Username string `yaml:"username"`
 	Password string `yaml:"password"`
 }
 
-type MachineConfig struct {
-	directory string
-	disk      string
-	initrd    string
-	kernel    string
+type Machine struct {
+	Directory string `yaml:"-" json:"-"`
+	Disk      string `yaml:"-" json:"-"`
+	Initrd    string `yaml:"-" json:"-"`
+	Kernel    string `yaml:"-" json:"-"`
 
 	Processors         int               `yaml:"processors"`
 	Memory             int               `yaml:"memory"`
@@ -35,22 +36,22 @@ type MachineConfig struct {
 	Command            string            `yaml:"command"`
 	Clean              []string          `yaml:"clean"`
 	Cache              cache.Config      `yaml:"cache"`
-	Login              ConfigLogin       `yaml:"login"`
+	Login              Login             `yaml:"login"`
 	Network            network.Config    `yaml:"network"`
 	DNS                network.DNSConfig `yaml:"dns"`
 }
 
 type Config struct {
-	Machine   MachineConfig     `yaml:"machine"`
+	Machine   Machine           `yaml:"machine"`
 	Logs      sessionlog.Config `yaml:"logs"`
 	Mounts    []mount.Config    `yaml:"mounts"`
 	Snapshots []snapshot.Config `yaml:"snapshots"`
 }
 
-var MaxProcs = runtime.GOMAXPROCS(0)
+var maxProcs = runtime.GOMAXPROCS(0)
 
-func (c *Config) Init(image string) error {
-	err := validateImageName(image)
+func (c *Config) Init(paths *Paths, name string) error {
+	err := image.ValidateName(name)
 	if err != nil {
 		return err
 	}
@@ -81,8 +82,8 @@ func (c *Config) Init(image string) error {
 	}
 
 	// validate processor count
-	if c.Machine.Processors > MaxProcs {
-		return fmt.Errorf("machine.processors can be at most %d", MaxProcs)
+	if c.Machine.Processors > maxProcs {
+		return fmt.Errorf("machine.processors can be at most %d", maxProcs)
 	} else if c.Machine.Processors < 1 {
 		return errors.New("machine.processors has to be 1 or more")
 	}
@@ -99,25 +100,25 @@ func (c *Config) Init(image string) error {
 	}
 
 	// validate guest image files
-	directory := filepath.Join(paths.ImagesDirectory, image)
+	directory := filepath.Join(paths.ImagesDirectory, name)
 	disk := filepath.Join(directory, "disk.raw")
 	initrd := filepath.Join(directory, "initramfs-virt")
 	kernel := filepath.Join(directory, "vmlinuz-virt")
 
 	err = pathutil.FilesExist(disk, initrd, kernel)
 	if err != nil {
-		return fmt.Errorf("image %q: %w", image, err)
+		return fmt.Errorf("image %q: %w", name, err)
 	}
 
-	c.Machine.directory = directory
-	c.Machine.disk = disk
-	c.Machine.initrd = initrd
-	c.Machine.kernel = kernel
+	c.Machine.Directory = directory
+	c.Machine.Disk = disk
+	c.Machine.Initrd = initrd
+	c.Machine.Kernel = kernel
 
 	return nil
 }
 
-func (c *Config) Store() error {
+func (c *Config) Store(paths *Paths) error {
 	var (
 		buffer   bytes.Buffer
 		comments = yaml.CommentMap{
@@ -167,17 +168,17 @@ func (c *Config) Store() error {
 	return os.WriteFile(paths.ConfigFile, body, 0600)
 }
 
-func DefaultConfig() *Config {
+func Default() *Config {
 	return &Config{
-		Machine: MachineConfig{
-			Processors:         max(1, min(4, MaxProcs-2)),
+		Machine: Machine{
+			Processors:         max(1, min(4, maxProcs-2)),
 			Memory:             4,
 			DiskWarningPercent: 85,
 			Clean:              []string{"/tmp"},
 			Cache:              cache.DefaultConfig(),
 			Network:            network.DefaultConfig(),
 			DNS:                network.DefaultDNSConfig(),
-			Login: ConfigLogin{
+			Login: Login{
 				Username: "root",
 				Password: "alpine",
 			},
@@ -190,8 +191,8 @@ func DefaultConfig() *Config {
 	}
 }
 
-func LoadConfig(image string) (*Config, error) {
-	cfg := DefaultConfig()
+func Load(paths *Paths, name string) (*Config, error) {
+	cfg := Default()
 
 	file, err := os.OpenFile(paths.ConfigFile, os.O_RDONLY, 0)
 	if err == nil {
@@ -218,13 +219,13 @@ func LoadConfig(image string) (*Config, error) {
 			return nil, err
 		}
 
-		err = cfg.Store()
+		err = cfg.Store(paths)
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	err = cfg.Init(image)
+	err = cfg.Init(paths, name)
 	if err != nil {
 		return nil, err
 	}

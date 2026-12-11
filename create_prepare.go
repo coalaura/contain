@@ -9,11 +9,12 @@ import (
 	"sync"
 	"time"
 
+	appconfig "github.com/coalaura/contain/internal/config"
 	imagecreate "github.com/coalaura/contain/internal/create"
 	"github.com/coalaura/contain/internal/network"
 )
 
-func prepareAlpine(ctx context.Context, directory string, size int64, machine *MachineConfig, modloop string) (string, []byte, error) {
+func prepareAlpine(ctx context.Context, directory string, size int64, machine *appconfig.Machine, modloop string) (string, []byte, error) {
 	err := ctx.Err()
 	if err != nil {
 		return "", nil, err
@@ -32,7 +33,7 @@ func prepareAlpine(ctx context.Context, directory string, size int64, machine *M
 
 	// Fixed fan-out: disk and CA work alongside at most three ISO range downloads.
 	workers.Go(func() {
-		err := imagecreate.CreateDisk(machine.disk, size)
+		err := imagecreate.CreateDisk(machine.Disk, size)
 		if err != nil {
 			cancel(err)
 		}
@@ -69,7 +70,7 @@ func prepareAlpine(ctx context.Context, directory string, size int64, machine *M
 	return baseURL, publicCA, nil
 }
 
-func downloadAlpine(ctx context.Context, machine *MachineConfig, modloop string) (string, error) {
+func downloadAlpine(ctx context.Context, machine *appconfig.Machine, modloop string) (string, error) {
 	client := &http.Client{Timeout: 5 * time.Minute}
 
 	log.Stepln("Resolving latest stable Alpine release...")
@@ -79,7 +80,7 @@ func downloadAlpine(ctx context.Context, machine *MachineConfig, modloop string)
 		return "", err
 	}
 
-	archive := filepath.Join(filepath.Dir(machine.kernel), "netboot.iso")
+	archive := filepath.Join(filepath.Dir(machine.Kernel), "netboot.iso")
 
 	log.Stepf("Downloading Alpine %s boot environment...\n", release.Version)
 
@@ -88,7 +89,7 @@ func downloadAlpine(ctx context.Context, machine *MachineConfig, modloop string)
 		return "", err
 	}
 
-	err = imagecreate.ExtractNetboot(archive, machine.kernel, machine.initrd, modloop)
+	err = imagecreate.ExtractNetboot(archive, machine.Kernel, machine.Initrd, modloop)
 	if err != nil {
 		return "", err
 	}

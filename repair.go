@@ -11,7 +11,9 @@ import (
 	"runtime"
 	"time"
 
+	appconfig "github.com/coalaura/contain/internal/config"
 	imagecreate "github.com/coalaura/contain/internal/create"
+	"github.com/coalaura/contain/internal/image"
 	"github.com/coalaura/contain/internal/sessionlog"
 	"github.com/urfave/cli/v3"
 )
@@ -29,19 +31,19 @@ func repair(ctx context.Context, command *cli.Command) error {
 
 	name := command.String("image")
 
-	err := validateImageName(name)
+	err := image.ValidateName(name)
 	if err != nil {
 		return err
 	}
 
-	paths, err = ResolvePaths()
+	paths, err = appconfig.ResolvePaths()
 	if err != nil {
 		return err
 	}
 
 	directory := filepath.Join(paths.ImagesDirectory, name)
 
-	lock, err := lockImage(directory)
+	lock, err := image.Lock(directory)
 	if err != nil {
 		return err
 	}
@@ -108,11 +110,11 @@ func repair(ctx context.Context, command *cli.Command) error {
 }
 
 func repairDisk(ctx context.Context, directory, disk string, yes bool, output io.Writer) (int, error) {
-	machine := DefaultConfig().Machine
+	machine := appconfig.Default().Machine
 
-	machine.disk = disk
-	machine.kernel = filepath.Join(directory, "netboot-kernel")
-	machine.initrd = filepath.Join(directory, "netboot-initramfs")
+	machine.Disk = disk
+	machine.Kernel = filepath.Join(directory, "netboot-kernel")
+	machine.Initrd = filepath.Join(directory, "netboot-initramfs")
 
 	modloop := filepath.Join(directory, "netboot-modloop")
 
@@ -123,7 +125,7 @@ func repairDisk(ctx context.Context, directory, disk string, yes bool, output io
 
 	marker := "__CONTAIN_REPAIR_" + rand.Text() + ":"
 
-	err = imagecreate.AppendRepair(machine.initrd, repository, marker, yes)
+	err = imagecreate.AppendRepair(machine.Initrd, repository, marker, yes)
 	if err != nil {
 		return 0, fmt.Errorf("prepare recovery initramfs: %w", err)
 	}

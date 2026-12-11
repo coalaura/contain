@@ -11,7 +11,9 @@ import (
 	"runtime"
 	"time"
 
+	appconfig "github.com/coalaura/contain/internal/config"
 	imagecreate "github.com/coalaura/contain/internal/create"
+	"github.com/coalaura/contain/internal/image"
 	"github.com/coalaura/contain/internal/sessionlog"
 	"github.com/urfave/cli/v3"
 )
@@ -27,7 +29,7 @@ func create(ctx context.Context, command *cli.Command) error {
 
 	name := command.String("image")
 
-	err := validateImageName(name)
+	err := image.ValidateName(name)
 	if err != nil {
 		return err
 	}
@@ -47,7 +49,7 @@ func create(ctx context.Context, command *cli.Command) error {
 	start := time.Now()
 	sessionID := sessionlog.NewID()
 
-	paths, err = ResolvePaths()
+	paths, err = appconfig.ResolvePaths()
 	if err != nil {
 		return err
 	}
@@ -64,7 +66,7 @@ func create(ctx context.Context, command *cli.Command) error {
 		return err
 	}
 
-	lock, err := lockImage(directory)
+	lock, err := image.Lock(directory)
 	if err != nil {
 		return err
 	}
@@ -133,11 +135,11 @@ func create(ctx context.Context, command *cli.Command) error {
 }
 
 func buildAlpine(ctx context.Context, directory string, size int64, kernel string, tools bool, output io.Writer) error {
-	machine := DefaultConfig().Machine
+	machine := appconfig.Default().Machine
 
-	machine.disk = filepath.Join(directory, "disk.raw")
-	machine.kernel = filepath.Join(directory, "netboot-kernel")
-	machine.initrd = filepath.Join(directory, "netboot-initramfs")
+	machine.Disk = filepath.Join(directory, "disk.raw")
+	machine.Kernel = filepath.Join(directory, "netboot-kernel")
+	machine.Initrd = filepath.Join(directory, "netboot-initramfs")
 
 	modloop := filepath.Join(directory, "netboot-modloop")
 
@@ -148,7 +150,7 @@ func buildAlpine(ctx context.Context, directory string, size int64, kernel strin
 
 	marker := "__CONTAIN_INSTALL_" + rand.Text() + ":"
 
-	err = imagecreate.AppendInstaller(machine.initrd, baseURL, marker, kernel, tools, publicCA)
+	err = imagecreate.AppendInstaller(machine.Initrd, baseURL, marker, kernel, tools, publicCA)
 	if err != nil {
 		return fmt.Errorf("prepare installer initramfs: %w", err)
 	}
@@ -171,12 +173,12 @@ func buildAlpine(ctx context.Context, directory string, size int64, kernel strin
 		return err
 	}
 
-	err = os.Remove(machine.kernel)
+	err = os.Remove(machine.Kernel)
 	if err != nil {
 		return err
 	}
 
-	err = os.Remove(machine.initrd)
+	err = os.Remove(machine.Initrd)
 	if err != nil {
 		return err
 	}

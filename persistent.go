@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	appconfig "github.com/coalaura/contain/internal/config"
+	"github.com/coalaura/contain/internal/image"
 	"github.com/coalaura/contain/internal/mount"
 	"github.com/coalaura/contain/internal/network"
 	"github.com/coalaura/contain/internal/sessionlog"
@@ -35,7 +37,7 @@ type joinRequest struct {
 }
 
 type vmIdentity struct {
-	Machine     MachineConfig
+	Machine     appconfig.Machine
 	Kernel      string
 	Initrd      string
 	Disk        string
@@ -572,7 +574,7 @@ func persistentSignature(snapshots []snapshot.Snapshot) (string, error) {
 		snapshots = nil
 	}
 
-	identity := vmIdentity{Machine: machine, Kernel: machine.kernel, Initrd: machine.initrd, Disk: machine.disk, Snapshots: snapshots, Credentials: credentialKey}
+	identity := vmIdentity{Machine: machine, Kernel: machine.Kernel, Initrd: machine.Initrd, Disk: machine.Disk, Snapshots: snapshots, Credentials: credentialKey}
 
 	data, err := json.Marshal(identity)
 	if err != nil {
@@ -584,7 +586,7 @@ func persistentSignature(snapshots []snapshot.Snapshot) (string, error) {
 }
 
 func persistentDirectory() (string, error) {
-	canonical, err := filepath.EvalSymlinks(config.Machine.directory)
+	canonical, err := filepath.EvalSymlinks(config.Machine.Directory)
 	if err != nil {
 		return "", err
 	}
@@ -623,7 +625,7 @@ func runImageOwner(ctx context.Context, mounts []mount.Mount, snapshots []snapsh
 
 	// Acquire ownership before touching a stale endpoint. This also serializes
 	// orphaned startups if their launching frontend died during discovery.
-	imageOwner.imageLock, err = lockImage(config.Machine.directory)
+	imageOwner.imageLock, err = image.Lock(config.Machine.Directory)
 	if err != nil {
 		return err
 	}
@@ -703,7 +705,7 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 	deadline := time.Now().Add(60 * time.Second)
 
 	for {
-		locked, lockErr := tryImageLock(lock)
+		locked, lockErr := image.TryLock(lock)
 		if lockErr != nil {
 			return nil, fmt.Errorf("lock image supervisor discovery: %w", lockErr)
 		}
@@ -726,7 +728,7 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 	if err != nil {
 		// Probe the image lock before launching. A closing or unresponsive owner
 		// cannot be replaced while its VM still owns the image.
-		imageLock, lockErr := lockImage(config.Machine.directory)
+		imageLock, lockErr := image.Lock(config.Machine.Directory)
 		if lockErr != nil {
 			return nil, fmt.Errorf("image is busy or its supervisor is unavailable: %w; supervisor log: %s; VM logs: %s", lockErr, filepath.Join(directory, "supervisor.log"), paths.LogsDirectory)
 		}

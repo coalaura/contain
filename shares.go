@@ -33,5 +33,5 @@ func validateNetworkShares(mounts []mount.Mount, snapshots []snapshot.Snapshot) 
 		sources[index] = snapshots[index].HostPath
 	}
 
-	return network.ValidateShares(paths.DataDirectory, config.Machine.directory, directories, sources)
+	return network.ValidateShares(paths.DataDirectory, config.Machine.Directory, directories, sources)
 }

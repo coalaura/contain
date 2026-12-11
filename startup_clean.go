@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/coalaura/contain/internal/image"
 	"github.com/coalaura/contain/internal/imageclean"
 	"github.com/coalaura/contain/internal/mount"
 	"github.com/coalaura/contain/internal/pathutil"
@@ -34,7 +35,7 @@ func cleanStartup(ctx context.Context, temporary bool) error {
 		return nil
 	}
 
-	disk, err := os.OpenFile(config.Machine.disk, os.O_RDWR, 0)
+	disk, err := os.OpenFile(config.Machine.Disk, os.O_RDWR, 0)
 	if err != nil {
 		return fmt.Errorf("open image for startup cleanup: %w", err)
 	}
@@ -55,7 +56,7 @@ func cleanStartup(ctx context.Context, temporary bool) error {
 		return fmt.Errorf("startup cleanup (%d entries removed): %w", result.Removed, err)
 	}
 
-	log.Subf("Removed %d entries; freed %s inside the guest.\n", result.Removed, formatImageSize(result.FreedBytes))
+	log.Subf("Removed %d entries; freed %s inside the guest.\n", result.Removed, image.FormatSize(result.FreedBytes))
 
 	return nil
 }

@@ -1,4 +1,4 @@
-package main
+package image
 
 import (
 	"context"
@@ -7,13 +7,13 @@ import (
 	"path/filepath"
 )
 
-type imageStorage struct {
-	allocated int64
-	logical   int64
+type Storage struct {
+	Allocated int64
+	Logical   int64
 }
 
-func imageSize(ctx context.Context, directory string) (imageStorage, error) {
-	var size imageStorage
+func Size(ctx context.Context, directory string) (Storage, error) {
+	var size Storage
 
 	err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -39,8 +39,8 @@ func imageSize(ctx context.Context, directory string) (imageStorage, error) {
 			return fmt.Errorf("allocated size of %q: %w", path, err)
 		}
 
-		size.allocated += allocated
-		size.logical += info.Size()
+		size.Allocated += allocated
+		size.Logical += info.Size()
 
 		return nil
 	})
@@ -48,7 +48,7 @@ func imageSize(ctx context.Context, directory string) (imageStorage, error) {
 	return size, err
 }
 
-func formatImageSize(size int64) string {
+func FormatSize(size int64) string {
 	if size < 1024 {
 		return fmt.Sprintf("%d B", size)
 	}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	appconfig "github.com/coalaura/contain/internal/config"
 	"github.com/coalaura/contain/internal/mount"
 )
 
@@ -200,7 +201,7 @@ func ConnectConsole(ctx context.Context, address string, output io.Writer) (*con
 	}
 }
 
-func InitializeGuest(ctx context.Context, con *console, login ConfigLogin, mounts []mount.Mount) error {
+func InitializeGuest(ctx context.Context, con *console, login appconfig.Login, mounts []mount.Mount) error {
 	err := mount.Validate(mounts)
 	if err != nil {
 		return err

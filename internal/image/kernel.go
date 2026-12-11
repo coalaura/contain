@@ -1,4 +1,4 @@
-package main
+package image
 
 import (
 	"bytes"
@@ -8,7 +8,7 @@ import (
 	"os"
 )
 
-func imageKernelVersion(path string) string {
+func KernelVersion(path string) string {
 	file, err := os.Open(path)
 	if err != nil {
 		return "unknown"

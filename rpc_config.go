@@ -10,7 +10,7 @@ const sessionPortCount = 24
 
 func persistentVMConfig(consolePath, healthPath, resizePath, sessionsPath, helperPath, snapshotPath, networkPath string) []byte {
 	root := vmrpc.Message(vmrpc.String(1, "rc0"), vmrpc.Number(4, 255), vmrpc.Number(5, 64<<20), vmrpc.Number(6, 1<<30))
-	disk := vmrpc.Bytes(1, vmrpc.Bytes(1, vmrpc.String(1, config.Machine.disk)))
+	disk := vmrpc.Bytes(1, vmrpc.Bytes(1, vmrpc.String(1, config.Machine.Disk)))
 
 	root = append(root, rpcPort("disk", 1, vmrpc.Message(disk, vmrpc.String(3, "contain-root")))...)
 
@@ -29,7 +29,7 @@ func persistentVMConfig(consolePath, healthPath, resizePath, sessionsPath, helpe
 	}
 
 	serial := vmrpc.Message(vmrpc.Bytes(3, vmrpc.String(2, healthPath)), vmrpc.Bytes(3, vmrpc.Message(vmrpc.Number(1, 1), vmrpc.String(2, resizePath))))
-	boot := vmrpc.Message(vmrpc.String(1, config.Machine.kernel), vmrpc.String(2, config.Machine.initrd), vmrpc.String(3, "root=/dev/vda rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,virtio_blk,ext4"))
+	boot := vmrpc.Message(vmrpc.String(1, config.Machine.Kernel), vmrpc.String(2, config.Machine.Initrd), vmrpc.String(3, "root=/dev/vda rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,virtio_blk,ext4"))
 	bios := vmrpc.Message(vmrpc.String(1, "OEM"), vmrpc.String(2, "1.0"), vmrpc.String(3, "01/01/2024"), vmrpc.Bytes(4, vmrpc.Number(1, 1)))
 	system := vmrpc.Message(vmrpc.String(1, "System manufacturer"), vmrpc.String(2, "System Product Name"), vmrpc.String(3, "1.0"), vmrpc.String(4, "Default string"), vmrpc.String(5, "Default string"), vmrpc.String(6, "Desktop"))
 

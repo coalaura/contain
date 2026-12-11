@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	appconfig "github.com/coalaura/contain/internal/config"
+	"github.com/coalaura/contain/internal/image"
 	"github.com/coalaura/contain/internal/mount"
 	"github.com/coalaura/contain/internal/network"
 	embedded "github.com/coalaura/contain/internal/openvmm"
@@ -40,7 +42,7 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 	if imageOwner != nil {
 		lock = imageOwner.imageLock
 	} else {
-		lock, err = lockImage(config.Machine.directory)
+		lock, err = image.Lock(config.Machine.Directory)
 		if err != nil {
 			return err
 		}
@@ -134,7 +136,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		return err
 	}
 
-	authority, err := network.LoadAuthority(config.Machine.directory)
+	authority, err := network.LoadAuthority(config.Machine.Directory)
 	if err != nil {
 		return fmt.Errorf("load network CA: %w", err)
 	}
@@ -189,7 +191,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	logStartupStep("Preparing guest environment...")
 
-	helperDirectory, cleanupHelper, err := prepareGuestHelper(config.Machine.directory, authority.PublicCertificate())
+	helperDirectory, cleanupHelper, err := prepareGuestHelper(config.Machine.Directory, authority.PublicCertificate())
 	if err != nil {
 		return err
 	}
@@ -211,7 +213,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		logStartupStep("Preparing snapshots...")
 	}
 
-	snapshotDirectory, cleanupSnapshots, err := snapshot.Prepare(config.Machine.directory, snapshots)
+	snapshotDirectory, cleanupSnapshots, err := snapshot.Prepare(config.Machine.Directory, snapshots)
 	if err != nil {
 		return err
 	}
@@ -682,18 +684,18 @@ func openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapsho
 	return args, nil
 }
 
-func machineArgs(machine *MachineConfig, address, cmdline string, temporary bool, extra int) ([]string, error) {
+func machineArgs(machine *appconfig.Machine, address, cmdline string, temporary bool, extra int) ([]string, error) {
 	// exec.Command quotes OS arguments. OpenVMM's compound values have no
 	// escaping syntax, so reject delimiters that would change their meaning.
-	if strings.ContainsAny(machine.disk, ",;\x00") || !balancedBrackets(machine.disk) {
-		return nil, fmt.Errorf("OpenVMM cannot represent disk path %q: commas, semicolons, NUL and unbalanced brackets are unsupported", machine.disk)
+	if strings.ContainsAny(machine.Disk, ",;\x00") || !balancedBrackets(machine.Disk) {
+		return nil, fmt.Errorf("OpenVMM cannot represent disk path %q: commas, semicolons, NUL and unbalanced brackets are unsupported", machine.Disk)
 	}
 
 	if strings.ContainsAny(address, ",=\x00") {
 		return nil, fmt.Errorf("OpenVMM cannot represent console path %q: commas, equals signs and NUL are unsupported", address)
 	}
 
-	disk := "file:" + machine.disk
+	disk := "file:" + machine.Disk
 
 	if temporary {
 		disk = "memdiff:" + disk
@@ -705,8 +707,8 @@ func machineArgs(machine *MachineConfig, address, cmdline string, temporary bool
 		"--smbios", "type=1,manufacturer=System manufacturer,product=System Product Name,version=1.0,serial=Default string,sku=Default string,family=Desktop",
 		"--processors", strconv.Itoa(machine.Processors),
 		"--memory", fmt.Sprintf("%dG", machine.Memory),
-		"--kernel", machine.kernel,
-		"--initrd", machine.initrd,
+		"--kernel", machine.Kernel,
+		"--initrd", machine.Initrd,
 		"--virtio-blk", disk + ",pcie_port=disk,serial=contain-root",
 		"--cmdline", cmdline,
 		"--pcie-root-complex", "rc0",

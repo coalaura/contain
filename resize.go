@@ -12,7 +12,9 @@ import (
 	"runtime"
 	"time"
 
+	appconfig "github.com/coalaura/contain/internal/config"
 	imagecreate "github.com/coalaura/contain/internal/create"
+	"github.com/coalaura/contain/internal/image"
 	"github.com/coalaura/contain/internal/sessionlog"
 	"github.com/urfave/cli/v3"
 )
@@ -30,7 +32,7 @@ func resize(ctx context.Context, command *cli.Command) error {
 
 	name := command.String("image")
 
-	err := validateImageName(name)
+	err := image.ValidateName(name)
 	if err != nil {
 		return err
 	}
@@ -40,14 +42,14 @@ func resize(ctx context.Context, command *cli.Command) error {
 		return err
 	}
 
-	paths, err = ResolvePaths()
+	paths, err = appconfig.ResolvePaths()
 	if err != nil {
 		return err
 	}
 
 	directory := filepath.Join(paths.ImagesDirectory, name)
 
-	lock, err := lockImage(directory)
+	lock, err := image.Lock(directory)
 	if err != nil {
 		return err
 	}
@@ -82,7 +84,7 @@ func resize(ctx context.Context, command *cli.Command) error {
 
 	log.Subf("Resize log: %s\n", output.Name())
 	log.Subf("Disk: %s\n", disk)
-	log.Subf("Size: %s -> %s\n", formatImageSize(info.Size()), formatImageSize(size))
+	log.Subf("Size: %s -> %s\n", image.FormatSize(info.Size()), image.FormatSize(size))
 
 	fmt.Fprintf(output, "Resizing %s from %d to %d bytes\n", disk, info.Size(), size)
 
@@ -98,18 +100,18 @@ func resize(ctx context.Context, command *cli.Command) error {
 		return fmt.Errorf("resize image %q (log: %s): %w", name, output.Name(), err)
 	}
 
-	log.Successf("Image %q resized to %s.\n", name, formatImageSize(size))
+	log.Successf("Image %q resized to %s.\n", name, image.FormatSize(size))
 	log.Subf("Run with: contain --image %s\n", name)
 
 	return nil
 }
 
 func resizeDisk(ctx context.Context, directory, disk string, previousSize, size int64, output io.Writer) error {
-	machine := DefaultConfig().Machine
+	machine := appconfig.Default().Machine
 
-	machine.disk = disk
-	machine.kernel = filepath.Join(directory, "netboot-kernel")
-	machine.initrd = filepath.Join(directory, "netboot-initramfs")
+	machine.Disk = disk
+	machine.Kernel = filepath.Join(directory, "netboot-kernel")
+	machine.Initrd = filepath.Join(directory, "netboot-initramfs")
 
 	modloop := filepath.Join(directory, "netboot-modloop")
 
@@ -120,7 +122,7 @@ func resizeDisk(ctx context.Context, directory, disk string, previousSize, size 
 
 	marker := "__CONTAIN_RESIZE_" + rand.Text() + ":"
 
-	err = imagecreate.AppendResize(machine.initrd, repository, marker, size)
+	err = imagecreate.AppendResize(machine.Initrd, repository, marker, size)
 	if err != nil {
 		return fmt.Errorf("prepare recovery initramfs: %w", err)
 	}

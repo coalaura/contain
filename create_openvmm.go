@@ -7,11 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	appconfig "github.com/coalaura/contain/internal/config"
 )
 
 const installTimeout = 20 * time.Minute
 
-func installAlpine(ctx context.Context, machine *MachineConfig, modloop, marker string, output io.Writer) error {
+func installAlpine(ctx context.Context, machine *appconfig.Machine, modloop, marker string, output io.Writer) error {
 	address, cleanup, err := consoleAddress()
 	if err != nil {
 		return err
@@ -26,7 +28,7 @@ func installAlpine(ctx context.Context, machine *MachineConfig, modloop, marker 
 		return err
 	}
 
-	exportDirectory := filepath.Join(filepath.Dir(machine.disk), "boot")
+	exportDirectory := filepath.Join(filepath.Dir(machine.Disk), "boot")
 
 	err = os.Mkdir(exportDirectory, 0700)
 	if err != nil {
