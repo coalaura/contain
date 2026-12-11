@@ -690,6 +690,9 @@ func runImageOwner(ctx context.Context, mounts []mount.Mount, snapshots []snapsh
 }
 
 func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
+	timer := log.NewTimer(time.Millisecond)
+	defer timer.Done()
+
 	directory, err := persistentDirectory()
 	if err != nil {
 		return nil, err
@@ -757,7 +760,7 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 		command.Stdout = output
 		command.Stderr = output
 
-		log.Stepln("Starting image supervisor...")
+		timer.Step("Starting image supervisor...")
 
 		err = command.Start()
 		if err != nil {
@@ -785,7 +788,7 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 			conn, _ = dialer.DialContext(ctx, "unix", endpoint)
 		}
 	} else {
-		log.Stepln("Joining existing image VM...")
+		timer.Step("Joining existing image VM...")
 	}
 
 	data, err := json.Marshal(request)

@@ -255,21 +255,24 @@ func run(ctx context.Context, command *cli.Command) error {
 		return err
 	}
 
-	log.Stepln("Resolving paths...")
+	timer := log.NewTimer(time.Millisecond)
+	defer timer.Done()
+
+	timer.Step("Resolving paths...")
 
 	paths, err = appconfig.ResolvePaths()
 	if err != nil {
 		return err
 	}
 
-	log.Stepln("Loading configuration...")
+	timer.Step("Loading configuration...")
 
 	config, err = appconfig.Load(paths, imageName)
 	if err != nil {
 		return err
 	}
 
-	log.Stepln("Preparing session...")
+	timer.Step("Preparing session...")
 
 	if plain && command.Bool("temporary") {
 		config.Machine.Clean = nil
@@ -354,8 +357,12 @@ func run(ctx context.Context, command *cli.Command) error {
 			return err
 		}
 
+		timer.Done()
+
 		return printDryRun(command.Writer, config.Machine.Disk, mounts, snapshots, ports, startupCommand, temporary, config.Machine.Clean)
 	}
+
+	timer.Done()
 
 	if imageOwner != nil {
 		return runImageOwner(ctx, mounts, snapshots)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/coalaura/contain/internal/image"
 	"github.com/coalaura/contain/internal/imageclean"
@@ -42,7 +43,10 @@ func cleanStartup(ctx context.Context, temporary bool) error {
 
 	defer disk.Close()
 
-	logStartupStep("Cleaning startup directories offline...")
+	timer := log.NewTimer(time.Millisecond)
+	defer timer.Done()
+
+	logStartupStep(timer, "Cleaning startup directories offline...")
 
 	result, err := imageclean.Directories(ctx, disk, config.Machine.Clean)
 	closeErr := disk.Close()

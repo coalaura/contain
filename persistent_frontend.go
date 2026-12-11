@@ -29,7 +29,10 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 
 	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 
-	log.Stepln("Connecting to image supervisor...")
+	progress := log.NewTimer(time.Millisecond)
+	defer progress.Done()
+
+	progress.Step("Connecting to image supervisor...")
 
 	conn, err := connectImage(ctx, joinRequest{Signature: signature, Mounts: mounts, Command: command, Interactive: interactive, Terminal: terminal.DetectCapabilities()})
 	if err != nil {
@@ -171,6 +174,7 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 			request()
 		case <-shutdown:
 			shutdown = nil
+			progress.Done()
 
 			err = writer.Write(sessionwire.Frame{Kind: "close"})
 			if err != nil {
@@ -185,7 +189,7 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 			switch event.Kind {
 			case "progress":
 				if inputDone == nil && !channelClosed(requested) {
-					log.Stepln(string(event.Data))
+					progress.Step(string(event.Data))
 				}
 			case "ready":
 				if inputDone != nil || channelClosed(requested) {
@@ -206,6 +210,10 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 					return err
 				}
 			case "output", "stderr":
+				if inputDone == nil {
+					progress.Done()
+				}
+
 				queue := output
 
 				if event.Kind == "stderr" {

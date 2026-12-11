@@ -155,18 +155,21 @@ func buildAlpine(ctx context.Context, directory string, size int64, kernel strin
 		return fmt.Errorf("prepare installer initramfs: %w", err)
 	}
 
-	log.Stepf("Installing Alpine with linux-%s in OpenVMM...\n", kernel)
-
 	if tools {
 		log.Subln("Including common development tools and dependencies.")
 	}
+
+	timer := log.NewTimer(time.Millisecond)
+	defer timer.Done()
+
+	timer.Stepf("Installing Alpine with linux-%s in OpenVMM...", kernel)
 
 	err = installAlpine(ctx, &machine, modloop, marker, output)
 	if err != nil {
 		return err
 	}
 
-	log.Stepln("Finalizing installed kernel and initramfs...")
+	timer.Step("Finalizing installed kernel and initramfs...")
 
 	err = imagecreate.CollectBootFiles(directory)
 	if err != nil {

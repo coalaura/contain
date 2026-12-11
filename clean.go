@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/coalaura/contain/internal/image"
 	"github.com/coalaura/contain/internal/imageclean"
@@ -50,7 +51,10 @@ func clean(ctx context.Context, command *cli.Command) error {
 
 	defer disk.Close()
 
-	log.Stepf("Cleaning image %q offline...\n", name)
+	timer := log.NewTimer(time.Millisecond)
+	defer timer.Done()
+
+	timer.Stepf("Cleaning image %q offline...", name)
 
 	result, err := imageclean.Run(ctx, disk)
 	closeErr := disk.Close()

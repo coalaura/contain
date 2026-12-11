@@ -29,7 +29,10 @@ func prepareAlpine(ctx context.Context, directory string, size int64, machine *a
 		publicCA []byte
 	)
 
-	log.Stepf("Creating ext4 disk (%d bytes) and private network CA...\n", size)
+	timer := log.NewTimer(time.Millisecond)
+	defer timer.Done()
+
+	timer.Stepf("Creating ext4 disk (%d bytes) and private network CA...", size)
 
 	// Fixed fan-out: disk and CA work alongside at most three ISO range downloads.
 	workers.Go(func() {
@@ -73,7 +76,10 @@ func prepareAlpine(ctx context.Context, directory string, size int64, machine *a
 func downloadAlpine(ctx context.Context, machine *appconfig.Machine, modloop string) (string, error) {
 	client := &http.Client{Timeout: 5 * time.Minute}
 
-	log.Stepln("Resolving latest stable Alpine release...")
+	timer := log.NewTimer(time.Millisecond)
+	defer timer.Done()
+
+	timer.Step("Resolving latest stable Alpine release...")
 
 	release, err := imagecreate.ResolveAlpine(ctx, client)
 	if err != nil {
@@ -82,7 +88,7 @@ func downloadAlpine(ctx context.Context, machine *appconfig.Machine, modloop str
 
 	archive := filepath.Join(filepath.Dir(machine.Kernel), "netboot.iso")
 
-	log.Stepf("Downloading Alpine %s boot environment...\n", release.Version)
+	timer.Stepf("Downloading Alpine %s boot environment...", release.Version)
 
 	err = imagecreate.DownloadAlpine(ctx, client, &release, archive)
 	if err != nil {

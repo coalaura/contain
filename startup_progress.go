@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/coalaura/contain/internal/sessionwire"
+	"github.com/coalaura/plain/minimal"
 )
 
 func (owner *imageSupervisor) startupStep(message string) {
@@ -83,8 +84,8 @@ func (owner *imageSupervisor) waitForBoot(ctx context.Context, client *imageSess
 	}
 }
 
-func logStartupStep(message string) {
-	log.Stepln(message)
+func logStartupStep(timer *minimal.Timer, message string) {
+	timer.Step(message)
 
 	if imageOwner != nil {
 		imageOwner.startupStep(message)

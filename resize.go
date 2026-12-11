@@ -154,7 +154,10 @@ func resizeDisk(ctx context.Context, directory, disk string, previousSize, size 
 		}
 	}
 
-	log.Stepln("Checking and resizing the offline filesystem in OpenVMM...")
+	timer := log.NewTimer(time.Millisecond)
+	defer timer.Done()
+
+	timer.Step("Checking and resizing the offline filesystem in OpenVMM...")
 
 	// Run even at the current file size so an interrupted growth can be retried.
 	status, err := runMaintenanceVM(ctx, address, args, marker, resizeTimeout, output)

@@ -144,13 +144,16 @@ func repairDisk(ctx context.Context, directory, disk string, yes bool, output io
 
 	args = append(args, "--pcie-root-port", "rc0:net", "--virtio-net", "pcie_port=net:consomme")
 
-	log.Stepln("Checking and repairing the offline filesystem in OpenVMM...")
-
 	if yes {
 		log.Subln("Answering yes to all e2fsck repairs.")
 	} else {
 		log.Subln("Applying safe e2fsck repairs only.")
 	}
+
+	timer := log.NewTimer(time.Millisecond)
+	defer timer.Done()
+
+	timer.Step("Checking and repairing the offline filesystem in OpenVMM...")
 
 	return runMaintenanceVM(ctx, address, args, marker, repairTimeout, output)
 }
