@@ -113,10 +113,8 @@ func (gateway *Gateway) connectPublishedTCP(host net.Conn, port Port) {
 
 	// Retain closing endpoints in the shared flow budget, like outbound TCP.
 	identifier := stack.TransportEndpointID{
-		LocalAddress:  local.Addr,
-		LocalPort:     uint16(guest.LocalAddr().(*net.TCPAddr).Port),
-		RemoteAddress: remote.Addr,
-		RemotePort:    remote.Port,
+		Local:  netip.AddrPortFrom(local.Addr, uint16(guest.LocalAddr().(*net.TCPAddr).Port)),
+		Remote: netip.AddrPortFrom(remote.Addr, remote.Port),
 	}
 
 	endpoint := gateway.stack.FindTransportEndpoint(ipv4.ProtocolNumber, tcp.ProtocolNumber, identifier, 1)
@@ -134,8 +132,8 @@ func (gateway *Gateway) connectPublishedTCP(host net.Conn, port Port) {
 }
 
 func publishedAddresses(port uint16) (tcpip.FullAddress, tcpip.FullAddress) {
-	local := tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(publishAddress.As4())}
-	remote := tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(guestAddress4.As4()), Port: port}
+	local := tcpip.FullAddress{NIC: 1, Addr: publishAddress}
+	remote := tcpip.FullAddress{NIC: 1, Addr: guestAddress4, Port: port}
 
 	return local, remote
 }

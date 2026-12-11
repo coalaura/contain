@@ -10,7 +10,7 @@ require (
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
-	gvisor.dev/gvisor v0.0.0-20261211093038-c631dad2de71
+	gvisor.dev/gvisor v0.0.0-20261211093950-04810f6297f3
 )
 
 require (

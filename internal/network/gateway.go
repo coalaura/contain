@@ -818,7 +818,7 @@ func configureNetworkStack(gateway *Gateway) tcpip.Error {
 
 	address := tcpip.ProtocolAddress{
 		Protocol:          ipv4.ProtocolNumber,
-		AddressWithPrefix: tcpip.AddrFrom4(publishAddress.As4()).WithPrefix(),
+		AddressWithPrefix: netip.PrefixFrom(publishAddress, publishAddress.BitLen()),
 	}
 
 	stackErr = gateway.stack.AddProtocolAddress(1, address, stack.AddressProperties{})
@@ -856,8 +856,7 @@ func configureNetworkStack(gateway *Gateway) tcpip.Error {
 }
 
 func networkEndpointDestination(endpoint stack.TransportEndpointID) netip.AddrPort {
-	address, _ := netip.AddrFromSlice(endpoint.LocalAddress.AsSlice())
-	return netip.AddrPortFrom(address.Unmap(), endpoint.LocalPort)
+	return netip.AddrPortFrom(endpoint.Local.Addr().Unmap(), endpoint.Local.Port())
 }
 
 func relayNetworkDatagrams(guest, host net.Conn) {
