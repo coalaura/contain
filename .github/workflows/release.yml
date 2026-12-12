@@ -34,7 +34,18 @@ jobs:
           targets: ${{ matrix.os == 'windows' && 'x86_64-pc-windows-gnu' || 'x86_64-unknown-linux-gnu' }}
 
       - name: Install native build tools
-        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config clang libclang-dev protobuf-compiler mingw-w64
+        timeout-minutes: 10
+        env:
+          TARGET_OS: ${{ matrix.os }}
+        run: |
+          packages=(build-essential pkg-config clang libclang-dev protobuf-compiler)
+          if [[ "$TARGET_OS" == windows ]]; then
+            packages+=(g++-mingw-w64-x86-64-win32)
+          fi
+
+          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends "${packages[@]}"
 
       - name: Set up Zig for Linux native dependencies
         if: matrix.os == 'linux'
