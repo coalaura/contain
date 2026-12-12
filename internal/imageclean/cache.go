@@ -17,10 +17,11 @@ import (
 
 type cacheCleaner struct {
 	cleaner
-	ctx    context.Context
-	disk   *os.File
-	layout *layout
-	dirty  bool
+	ctx     context.Context
+	disk    *os.File
+	layout  *layout
+	scanner *cacheScanner
+	dirty   bool
 }
 
 type cacheRoot struct {
@@ -39,6 +40,7 @@ func (cleanup *cacheCleaner) begin() error {
 	// Reopen after persisting the dirty state so the writer cannot overwrite it
 	// with the clean superblock it read during the scan.
 	cleanup.dirty = true
+	cleanup.scanner = nil
 
 	err := cleanup.layout.setState(cleanup.disk, 0)
 	if err != nil {
@@ -169,6 +171,17 @@ func (cleanup *cacheCleaner) measure(filename string, info fs.FileInfo) (cache.S
 		return state, nil
 	}
 
+	if !cleanup.dirty && cleanup.layout != nil {
+		if cleanup.scanner == nil {
+			cleanup.scanner = &cacheScanner{disk: cleanup.disk, layout: cleanup.layout, ctx: cleanup.ctx}
+		}
+
+		measured, scanErr := cleanup.scanner.measure(stat.Ino, 0)
+		if !errors.Is(scanErr, errCacheScanUnsupported) {
+			return measured, scanErr
+		}
+	}
+
 	entries, err := cleanup.filesystem.ReadDir(filename)
 	if err != nil {
 		return cache.State{}, err
@@ -243,7 +256,9 @@ func Caches(ctx context.Context, disk *os.File, config cache.Config) ([]cache.Re
 		return nil, fmt.Errorf("%w: filesystem overhead is not recorded", ErrCacheFallback)
 	}
 
-	filesystem, err := ext4.Read(file.New(disk, true), int64(diskLayout.blocks)*blockSize, 0, 512)
+	storage := &cacheReadStorage{Storage: file.New(disk, true)}
+
+	filesystem, err := ext4.Read(storage, int64(diskLayout.blocks)*blockSize, 0, 512)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrCacheFallback, err)
 	}
