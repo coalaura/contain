@@ -29,7 +29,7 @@ func persistentVMConfig(consolePath, healthPath, resizePath, sessionsPath, helpe
 	}
 
 	serial := vmrpc.Message(vmrpc.Bytes(3, vmrpc.String(2, healthPath)), vmrpc.Bytes(3, vmrpc.Message(vmrpc.Number(1, 1), vmrpc.String(2, resizePath))))
-	boot := vmrpc.Message(vmrpc.String(1, config.Machine.Kernel), vmrpc.String(2, config.Machine.Initrd), vmrpc.String(3, "root=/dev/vda rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,virtio_blk,ext4"))
+	boot := vmrpc.Message(vmrpc.String(1, config.Machine.Kernel), vmrpc.String(2, config.Machine.Initrd), vmrpc.String(3, guestKernelCommandLine))
 	bios := vmrpc.Message(vmrpc.String(1, "OEM"), vmrpc.String(2, "1.0"), vmrpc.String(3, "01/01/2024"), vmrpc.Bytes(4, vmrpc.Number(1, 1)))
 	system := vmrpc.Message(vmrpc.String(1, "System manufacturer"), vmrpc.String(2, "System Product Name"), vmrpc.String(3, "1.0"), vmrpc.String(4, "Default string"), vmrpc.String(5, "Default string"), vmrpc.String(6, "Desktop"))
 

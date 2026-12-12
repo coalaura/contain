@@ -287,25 +287,10 @@ func InitializeGuest(ctx context.Context, con *console, login appconfig.Login, m
 		}
 	}
 
-	err = con.suspendHistory(ctx)
-	if err != nil {
-		return fmt.Errorf("suspend guest Bash history: %w", err)
-	}
-
-	err = con.runShell(ctx, `[[ $EUID == 0 ]]`)
-	if err != nil {
-		return fmt.Errorf("guest login must have root privileges: %w", err)
-	}
-
 	// The mount watcher outlives setup, so run its script from /run rather than the export.
-	err = con.runShell(ctx, guestHelperCommand)
+	err = con.bootstrapGuest(ctx)
 	if err != nil {
-		return fmt.Errorf("prepare guest helper export: %w", err)
-	}
-
-	err = con.runShell(ctx, guestShutdownSetupCommand)
-	if err != nil {
-		return fmt.Errorf("prepare guest shutdown: %w", err)
+		return fmt.Errorf("prepare guest helpers and shutdown: %w", err)
 	}
 
 	return nil

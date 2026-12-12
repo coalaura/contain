@@ -206,8 +206,9 @@ EOF_FSTAB
 
 # OpenVMM's virtio console appears as /dev/hvc0. Alpine does not create this
 # getty by default.
+# Let login prompt for the username to avoid getty's 100ms input-flush delay.
 if ! "${SUDO[@]}" grep -q '^hvc0:' "$MNT/etc/inittab"; then
-    echo 'hvc0::respawn:/sbin/getty 115200 hvc0' |
+    echo 'hvc0::respawn:/sbin/getty -n 115200 hvc0' |
         "${SUDO[@]}" tee -a "$MNT/etc/inittab" >/dev/null
 fi
 

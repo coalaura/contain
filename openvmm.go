@@ -23,8 +23,9 @@ import (
 )
 
 const (
-	shutdownGrace        = 2 * time.Second
-	networkShutdownGrace = 10 * time.Second
+	shutdownGrace          = 2 * time.Second
+	networkShutdownGrace   = 10 * time.Second
+	guestKernelCommandLine = "root=/dev/vda rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,virtio_blk,ext4"
 )
 
 func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) error {
@@ -648,7 +649,7 @@ func openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapsho
 		return nil, err
 	}
 
-	cmdline := "root=/dev/vda rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,virtio_blk,ext4"
+	cmdline := guestKernelCommandLine
 
 	if len(mounts) > 0 {
 		cmdline += " contain.mounts=1"

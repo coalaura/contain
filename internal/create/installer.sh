@@ -129,7 +129,8 @@ iface lo inet loopback
 NETWORK
 
 printf '/dev/vda / ext4 rw,relatime 0 0\n' > /etc/fstab
-printf '\nhvc0::respawn:/sbin/getty 115200 hvc0\n' >> /etc/inittab
+# Let login prompt for the username to avoid getty's 100ms input-flush delay.
+printf '\nhvc0::respawn:/sbin/getty -n 115200 hvc0\n' >> /etc/inittab
 printf 'root:alpine\n' | chpasswd
 sed -i 's|^\(root:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:\).*|\1/bin/bash|' /etc/passwd
 
