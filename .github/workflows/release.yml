@@ -38,7 +38,7 @@ jobs:
         env:
           TARGET_OS: ${{ matrix.os }}
         run: |
-          packages=(build-essential pkg-config clang libclang-dev protobuf-compiler)
+          packages=(build-essential pkg-config clang libclang-dev protobuf-compiler libprotobuf-dev)
           if [[ "$TARGET_OS" == windows ]]; then
             packages+=(g++-mingw-w64-x86-64-win32)
           fi
