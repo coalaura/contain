@@ -52,6 +52,7 @@ contain --dry                        # preview without booting
 | `--plain`, `-p`                                          | Shell at `/`, skipping the session's workspace, mounts and commands. Overrides `--shell`, `--run` and `--mount`. |
 | `--mount HOST[:NAME][:ro\|rw]`, `-m`                     | Repeatable mount at `/projects/<name>`; defaults to the directory basename and read/write.                       |
 | `--readonly`                                             | Make only the workspace read-only.                                                                               |
+| `--no-shared`                                            | Skip the global read/write `/shared` mount for this session.                                                      |
 | `--publish [HOST_IP:]HOST:GUEST[/tcp\|udp]`, `--forward` | Add a published port; defaults to localhost and TCP.                                                             |
 | `--temporary`, `--temp`, `-t`                            | Discard guest disk changes using a memory-backed overlay.                                                        |
 | `--dry-run`, `--dry`, `-d`                               | Validate and preview sharing, ports, disk mode, cleanup paths and command.                                       |
@@ -62,7 +63,7 @@ Dry-run inspects the stored disk read-only, before boot-time changes. In its `OV
 
 ## Configuration
 
-Contain creates `~/.config/contain.yml` on first session use. Omitted settings retain their defaults. This example shows the main settings; CPU count is chosen automatically unless specified:
+Contain creates `~/.config/contain.yml` on first session use. Unknown keys cause an error. Omitted settings retain their defaults. This example shows the main settings; CPU count is chosen automatically unless specified:
 
 ```yaml
 machine:
@@ -97,6 +98,10 @@ machine:
 
 logs:
   max_size_mib: 10
+
+shared:
+  enabled: true
+  # directory: ~/.local/contain/shared
 
 mounts: []
 snapshots: []
@@ -164,6 +169,10 @@ Budgets count managed entries' allocated space. Go modules, Cargo indices and Gi
 ## Workspaces, mounts and snapshots
 
 The current directory is mounted at `/workspace/{basename}` (`/workspace/root` for a filesystem root). Every session has its own mounts, even when guest paths coincide. Use mounts for live access to host files and snapshots for copies on the shared guest disk whose edits never sync back to the host.
+
+By default, all Contain instances for the same host user mount `~/.local/contain/shared` read/write at `/shared`. Sessions across projects and images can read, change and delete each other's files there. Changes survive `--temporary` sessions and image deletion. Contain creates the directory on first use and never clears it. `--dry-run` previews the mount without creating it.
+
+Set `shared.directory` to an absolute host path or a path starting with `~/` to change the location. Set `shared.enabled: false` to disable the mount globally, or use `--no-shared` for one session. `--plain` skips it, while `--readonly` leaves it writable.
 
 ```yaml
 mounts:
@@ -333,7 +342,7 @@ On Linux, run `./setup-deps.sh` then `./build-alpine.sh` from `alpine/`; optiona
 
 The first invocation starts an ephemeral, detached image supervisor and boots OpenVMM. Subsequent invocations automatically join through owner-restricted IPC. No frontend owns the VM. Workspace, mounts, command and terminal state are session-local; CPU, memory, kernel/disk, networking, credentials, snapshots and startup cleanup must match the running VM or joining fails.
 
-Ctrl+C goes to the guest application in an interactive terminal. **Ctrl+Alt+X ends only that session**, as do command exit, terminal closure, frontend termination and unrecoverable terminal I/O failure. Redirected stdin EOF alone does not end the session; persistently blocked terminal output is treated as unavailable. Session PID 1 reaps children and kills background processes before filesystems are unmounted. Guest PCI removal is acknowledged before host device removal and port reuse. Unconfirmed teardown quarantines ports until VM shutdown without forcibly removing devices used by a running VM. Capacity is bounded to 24 sessions and 24 dynamic shares, including workspaces and writable overrides.
+Ctrl+C goes to the guest application in an interactive terminal. **Ctrl+Alt+X ends only that session**, as do command exit, terminal closure, frontend termination and unrecoverable terminal I/O failure. Redirected stdin EOF alone does not end the session; persistently blocked terminal output is treated as unavailable. Session PID 1 reaps children and kills background processes before filesystems are unmounted. Guest PCI removal is acknowledged before host device removal and port reuse. Unconfirmed teardown quarantines ports until VM shutdown without forcibly removing devices used by a running VM. Capacity is bounded to 24 sessions and 24 dynamic shares, including each session's workspace, `/shared` mount and writable overrides.
 
 Persistent sessions allocate a PTY only when both stdin and stdout are terminals. Otherwise commands use ordinary pipes, receive actual stdin EOF, and retain separate stdout and stderr streams without terminal newline conversion. This supports pipelines, redirected files and binary data. Temporary mode retains its existing console-based execution.
 

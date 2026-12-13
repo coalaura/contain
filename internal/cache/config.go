@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/coalaura/contain/internal/pathutil"
-	"github.com/goccy/go-yaml"
 )
 
 type Size string
@@ -30,8 +29,6 @@ type Config struct {
 	Interval string `yaml:"interval"`
 	Types    Types  `yaml:"types"`
 }
-
-type plainConfig Config
 
 type StartupConfig struct {
 	Config
@@ -118,20 +115,6 @@ func (policy Policy) Limits(capacity uint64) (uint64, uint64, error) {
 	}
 
 	return maximum, target, nil
-}
-
-func (config *Config) UnmarshalYAML(data []byte) error {
-	// Decode into the current values so nested, partial overrides retain defaults.
-	decoded := plainConfig(*config)
-
-	err := yaml.UnmarshalWithOptions(data, &decoded, yaml.Strict())
-	if err != nil {
-		return err
-	}
-
-	*config = Config(decoded)
-
-	return nil
 }
 
 func (config Config) Stores() [3]Store {

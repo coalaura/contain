@@ -26,6 +26,10 @@ type Mount struct {
 }
 
 func Validate(mounts []Mount) error {
+	return validate(mounts, false)
+}
+
+func validate(mounts []Mount, allowMissingShared bool) error {
 	if len(mounts) == 0 {
 		return nil
 	}
@@ -49,7 +53,11 @@ func Validate(mounts []Mount) error {
 			return fmt.Errorf("invalid guest mount path %q", mount.GuestPath)
 		}
 
-		if mount.ParentPath == "" && index > 0 {
+		if mount.Tag == "shared" {
+			if mount.GuestPath != "/shared" || mount.Readonly || mount.ParentPath != "" {
+				return errors.New("shared mount must be read/write at /shared")
+			}
+		} else if mount.ParentPath == "" && index > 0 {
 			allowed := strings.HasPrefix(mount.GuestPath, guestProjectsRoot+"/") || strings.HasPrefix(mount.GuestPath, guestConfigRoot+"/") || strings.HasPrefix(mount.GuestPath, guestLocalRoot+"/")
 			if !allowed {
 				return fmt.Errorf("additional guest mount path %q must be beneath /projects, ~/.config or ~/.local", mount.GuestPath)
@@ -100,11 +108,13 @@ func Validate(mounts []Mount) error {
 		}
 
 		info, err := os.Stat(mount.HostPath)
-		if err != nil {
+		missingShared := allowMissingShared && mount.Tag == "shared" && os.IsNotExist(err)
+
+		if err != nil && !missingShared {
 			return fmt.Errorf("stat host path for virtio-fs tag %q: %w", mount.Tag, err)
 		}
 
-		if !info.IsDir() {
+		if err == nil && !info.IsDir() {
 			return fmt.Errorf("host path %q for virtio-fs tag %q is not a directory", mount.HostPath, mount.Tag)
 		}
 

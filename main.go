@@ -103,6 +103,10 @@ func main() {
 						Name:  "readonly",
 						Usage: "Mount the workspace read-only",
 					},
+					&cli.BoolFlag{
+						Name:  "no-shared",
+						Usage: "Skip the global read/write /shared mount for this session",
+					},
 					&cli.StringSliceFlag{
 						Name:    "publish",
 						Aliases: []string{"forward"},
@@ -292,6 +296,7 @@ func run(ctx context.Context, command *cli.Command) error {
 
 	var (
 		mounts         []mount.Mount
+		shared         string
 		snapshots      []snapshot.Snapshot
 		startupCommand string
 	)
@@ -312,7 +317,14 @@ func run(ctx context.Context, command *cli.Command) error {
 			}
 		}
 
-		mounts, err = mount.Resolve(config.Mounts, paths.WorkingDirectory, additionalMounts...)
+		if !command.Bool("no-shared") {
+			shared, err = config.Shared.Resolve(paths.DataDirectory)
+			if err != nil {
+				return err
+			}
+		}
+
+		mounts, err = mount.Resolve(config.Mounts, paths.WorkingDirectory, shared, additionalMounts...)
 		if err != nil {
 			return err
 		}
@@ -351,21 +363,28 @@ func run(ctx context.Context, command *cli.Command) error {
 		return err
 	}
 
-	if command.Bool("dry-run") {
-		err = validateStartupClean(config.Machine.Clean, mounts)
-		if err != nil {
-			return err
-		}
+	err = validateStartupClean(config.Machine.Clean, mounts)
+	if err != nil {
+		return err
+	}
 
+	if command.Bool("dry-run") {
 		timer.Done()
 
 		return printDryRun(command.Writer, config.Machine.Disk, mounts, snapshots, ports, startupCommand, temporary, config.Machine.Clean)
 	}
 
+	if shared != "" {
+		err = os.MkdirAll(shared, 0700)
+		if err != nil {
+			return fmt.Errorf("create shared directory: %w", err)
+		}
+	}
+
 	timer.Done()
 
 	if imageOwner != nil {
-		return runImageOwner(ctx, mounts, snapshots)
+		return runImageOwner(ctx, snapshots)
 	}
 
 	if !temporary {

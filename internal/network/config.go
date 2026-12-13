@@ -1,13 +1,10 @@
 package network
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
-
-	"github.com/goccy/go-yaml"
 )
 
 type Config struct {
@@ -33,27 +30,6 @@ type networkPolicy struct {
 	allowLAN      bool
 	inspectHTTPS  bool
 	local         networkLocalAccess
-}
-
-type networkConfigValue Config
-
-// Decode this security boundary strictly, without changing unrelated config parsing.
-func (config *Config) UnmarshalYAML(data []byte) error {
-	value := DefaultConfig()
-	decoder := yaml.NewDecoder(bytes.NewReader(data), yaml.Strict())
-
-	// An alias prevents recursively invoking this method.
-	decoded := networkConfigValue(value)
-
-	err := decoder.Decode(&decoded)
-	if err != nil {
-		return err
-	}
-
-	*config = Config(decoded)
-
-	_, err = compileNetworkPolicy(*config)
-	return err
 }
 
 func (policy *networkPolicy) permits(address netip.Addr) bool {

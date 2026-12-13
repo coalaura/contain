@@ -622,11 +622,8 @@ func persistentDirectory() (string, error) {
 	return directory, err
 }
 
-func runImageOwner(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot) error {
-	err := validateStartupClean(config.Machine.Clean, mounts)
-	if err != nil {
-		return err
-	}
+func runImageOwner(ctx context.Context, snapshots []snapshot.Snapshot) error {
+	var err error
 
 	imageOwner.signature, err = persistentSignature(snapshots)
 	if err != nil {

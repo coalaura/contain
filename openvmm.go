@@ -33,12 +33,10 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 		return nil
 	}
 
-	err := validateStartupClean(config.Machine.Clean, mounts)
-	if err != nil {
-		return err
-	}
-
-	var lock *os.File
+	var (
+		lock *os.File
+		err  error
+	)
 
 	if imageOwner != nil {
 		lock = imageOwner.imageLock

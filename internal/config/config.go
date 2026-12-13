@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -43,9 +44,15 @@ type Machine struct {
 	DNS                network.DNSConfig `yaml:"dns"`
 }
 
+type Shared struct {
+	Enabled   bool   `yaml:"enabled"`
+	Directory string `yaml:"directory,omitempty"`
+}
+
 type Config struct {
 	Machine   Machine           `yaml:"machine"`
 	Logs      sessionlog.Config `yaml:"logs"`
+	Shared    Shared            `yaml:"shared"`
 	Mounts    []mount.Config    `yaml:"mounts"`
 	Snapshots []snapshot.Config `yaml:"snapshots"`
 }
@@ -54,6 +61,27 @@ var (
 	maxProcs  = runtime.GOMAXPROCS(0)
 	maxMem, _ = memory.Available()
 )
+
+func (shared Shared) Resolve(dataDirectory string) (string, error) {
+	if !shared.Enabled {
+		return "", nil
+	}
+
+	if shared.Directory == "" {
+		return filepath.Join(dataDirectory, "shared"), nil
+	}
+
+	if !filepath.IsAbs(shared.Directory) && shared.Directory[0] != '~' {
+		return "", errors.New("shared.directory must be an absolute path or start with ~/")
+	}
+
+	directory, err := pathutil.Host(shared.Directory)
+	if err != nil {
+		return "", fmt.Errorf("shared.directory: %w", err)
+	}
+
+	return directory, nil
+}
 
 func (c *Config) Init(paths *Paths, name string) error {
 	err := image.ValidateName(name)
@@ -172,6 +200,7 @@ func (c *Config) Store(paths *Paths) error {
 			"$.machine.dns.primary":   {yaml.HeadComment(" host resolver upstream: IP:port, domain:port or https://... DoH URL")},
 			"$.machine.dns.secondary": {yaml.HeadComment(" fallback DNS upstream; empty disables fallback")},
 
+			"$.shared":    {yaml.HeadComment("", " read/write /shared across all images and sessions", " optional directory: absolute host path or ~/... (default ~/.local/contain/shared)")},
 			"$.mounts":    {yaml.HeadComment("", " additional mounts: host, guest and optional readonly (default false)", " guest: a directory beneath /projects, ~/.config or ~/.local; nested paths are allowed", " writable lists existing relative subdirectories exported read/write; requires readonly: true")},
 			"$.snapshots": {yaml.HeadComment("", " files or directories copied once per session: host and guest (absolute path or ~/...; guest ~ means /root)", " directory snapshots replace the entire guest destination; file copies are private (0600)", " destinations overlapping host mounts or other snapshots are rejected")},
 		}
@@ -206,6 +235,7 @@ func Default() *Config {
 		Logs: sessionlog.Config{
 			MaxSizeMiB: sessionlog.DefaultMaxSizeMiB,
 		},
+		Shared:    Shared{Enabled: true},
 		Mounts:    []mount.Config{},
 		Snapshots: []snapshot.Config{},
 	}
@@ -230,8 +260,11 @@ func Load(paths *Paths, name string) (*Config, error) {
 			}
 		}
 
-		err = yaml.NewDecoder(file).Decode(cfg)
-		if err != nil {
+		err = yaml.NewDecoder(file, yaml.Strict()).Decode(cfg)
+		if errors.Is(err, io.EOF) {
+			// The decoder clears the destination for empty or comment-only files.
+			cfg = Default()
+		} else if err != nil {
 			return nil, err
 		}
 	} else {

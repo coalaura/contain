@@ -1,7 +1,6 @@
 package network
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"net"
@@ -9,29 +8,11 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-
-	"github.com/goccy/go-yaml"
 )
 
 type DNSConfig struct {
 	Primary   string `yaml:"primary"`
 	Secondary string `yaml:"secondary"`
-}
-
-type dnsConfigValue DNSConfig
-
-func (config *DNSConfig) UnmarshalYAML(data []byte) error {
-	decoded := dnsConfigValue(DefaultDNSConfig())
-	decoder := yaml.NewDecoder(bytes.NewReader(data), yaml.Strict())
-
-	err := decoder.Decode(&decoded)
-	if err != nil {
-		return err
-	}
-
-	*config = DNSConfig(decoded)
-
-	return config.Validate()
 }
 
 func (config DNSConfig) Validate() error {

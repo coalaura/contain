@@ -15,7 +15,7 @@ type Config struct {
 	Writable []string `yaml:"writable,omitempty"`
 }
 
-func Resolve(configured []Config, workspace string, additional ...Config) ([]Mount, error) {
+func Resolve(configured []Config, workspace, shared string, additional ...Config) ([]Mount, error) {
 	workspace, err := filepath.Abs(workspace)
 	if err != nil {
 		return nil, fmt.Errorf("resolve workspace: %w", err)
@@ -29,6 +29,10 @@ func Resolve(configured []Config, workspace string, additional ...Config) ([]Mou
 	groups := [2][]Config{configured, additional}
 	count := len(configured) + len(additional) + 1
 
+	if shared != "" {
+		count++
+	}
+
 	for _, group := range groups {
 		for index := range group {
 			count += len(group[index].Writable)
@@ -41,6 +45,14 @@ func Resolve(configured []Config, workspace string, additional ...Config) ([]Mou
 		Tag:       "workspace",
 		GuestPath: "/workspace/" + basename,
 		HostPath:  workspace,
+	}
+
+	if shared != "" {
+		mounts = append(mounts, Mount{
+			Tag:       "shared",
+			GuestPath: "/shared",
+			HostPath:  shared,
+		})
 	}
 
 	number := 0
@@ -90,7 +102,8 @@ func Resolve(configured []Config, workspace string, additional ...Config) ([]Mou
 		}
 	}
 
-	err = Validate(mounts)
+	// The shared directory is created only after share validation, outside dry-run.
+	err = validate(mounts, true)
 	if err != nil {
 		return nil, err
 	}

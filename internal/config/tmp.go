@@ -6,29 +6,12 @@ import (
 	"math"
 	"strconv"
 	"strings"
-
-	"github.com/goccy/go-yaml"
 )
 
 type Temporary struct {
 	Backing   string `yaml:"backing"`
 	Size      string `yaml:"size,omitempty"`
 	Directory string `yaml:"directory,omitempty"`
-}
-
-type plainTemporary Temporary
-
-func (temporary *Temporary) UnmarshalYAML(data []byte) error {
-	decoded := plainTemporary(*temporary)
-
-	err := yaml.UnmarshalWithOptions(data, &decoded, yaml.Strict())
-	if err != nil {
-		return err
-	}
-
-	*temporary = Temporary(decoded)
-
-	return nil
 }
 
 func (temporary Temporary) Validate() error {
