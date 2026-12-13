@@ -21,7 +21,7 @@ type MEMORYSTATUSEX struct {
 
 var globalMemoryStatusEx = syscall.NewLazyDLL("kernel32.dll").NewProc("GlobalMemoryStatusEx")
 
-// Available returns the system's estimate of available physical RAM in bytes.
+// Available returns the system's estimate of available physical RAM in GiB.
 func Available() (uint64, error) {
 	err := globalMemoryStatusEx.Find()
 	if err != nil {
@@ -37,5 +37,5 @@ func Available() (uint64, error) {
 		return 0, err
 	}
 
-	return s.availPhys, nil
+	return s.availPhys >> 30, nil
 }

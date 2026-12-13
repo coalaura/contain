@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// Available returns the system's estimate of available physical RAM in bytes.
+// Available returns the system's estimate of available physical RAM in GiB.
 func Available() (uint64, error) {
 	data, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
@@ -30,5 +30,5 @@ func Available() (uint64, error) {
 		return 0, err
 	}
 
-	return kib * 1024, nil
+	return kib >> 20, nil
 }
