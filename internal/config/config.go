@@ -10,6 +10,7 @@ import (
 
 	"github.com/coalaura/contain/internal/cache"
 	"github.com/coalaura/contain/internal/image"
+	"github.com/coalaura/contain/internal/memory"
 	"github.com/coalaura/contain/internal/mount"
 	"github.com/coalaura/contain/internal/network"
 	"github.com/coalaura/contain/internal/pathutil"
@@ -49,7 +50,10 @@ type Config struct {
 	Snapshots []snapshot.Config `yaml:"snapshots"`
 }
 
-var maxProcs = runtime.GOMAXPROCS(0)
+var (
+	maxProcs  = runtime.GOMAXPROCS(0)
+	maxMem, _ = memory.Available()
+)
 
 func (c *Config) Init(paths *Paths, name string) error {
 	err := image.ValidateName(name)
@@ -102,7 +106,7 @@ func (c *Config) Init(paths *Paths, name string) error {
 	}
 
 	// validate memory size
-	if c.Machine.Memory > 32 {
+	if c.Machine.Memory > int(maxMem) {
 		return errors.New("machine.memory can be at most 32G")
 	} else if c.Machine.Memory < 1 {
 		return errors.New("machine.memory has to be 1G or more")
@@ -187,7 +191,7 @@ func Default() *Config {
 	return &Config{
 		Machine: Machine{
 			Processors:         max(1, min(4, maxProcs-2)),
-			Memory:             4,
+			Memory:             max(1, min(8, int(maxMem)-2)),
 			DiskWarningPercent: 85,
 			Clean:              []string{"/tmp"},
 			Tmp:                Temporary{Backing: "guest"},
