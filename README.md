@@ -313,7 +313,7 @@ contain remove dev                   # requires typing dev to confirm
 | `clean`              | Clear known guest caches and reclaim unused host allocation without a VM, downloads or configuration.                                                                                                                                               |
 | `remove NAME`        | Permanently delete the entire image directory, including disk, boot files and CA, after exact-name confirmation.                                                                                                                                    |
 
-Creation always includes Bash, CA certificates and `iproute2`. `--tools` adds Python, C/C++ build tools, Git, shell utilities and [Tap](https://github.com/coalaura/tap), which installs Go, PACE, Zig, Bun, builder, vet and ffwebp. Disk sizes accept bytes or binary `K`, `M`, `G`, `T` suffixes, with a 512 MiB minimum and 4096-byte alignment; resize size is the new total, not an increment.
+Creation always includes Bash, CA certificates and `iproute2`. `--tools` adds Python, Rust/Cargo, C/C++ build tools, Git, shell utilities and [Tap](https://github.com/coalaura/tap), which installs Go, PACE, Zig, Bun, builder, vet and ffwebp. Disk sizes accept bytes or binary `K`, `M`, `G`, `T` suffixes, with a 512 MiB minimum and 4096-byte alignment; resize size is the new total, not an increment.
 
 **Create, resize and repair require an amd64 host, a CGO build of Contain and host/guest internet access. They use unrestricted provisioning/recovery networking, outside normal-session rules.** Resize/repair use an independent recovery environment and need neither session configuration nor working image boot files. List/remove also need no VM or configuration.
 
