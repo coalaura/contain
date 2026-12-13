@@ -16,12 +16,12 @@ func Available() (uint64, error) {
 		return 0, err
 	}
 
-	_, rest, found := strings.Cut(string(data), "MemAvailable:")
+	_, rest, found := strings.Cut(string(data), "MemTotal:")
 	line, _, _ := strings.Cut(rest, "\n")
 	fields := strings.Fields(line)
 
 	if !found || len(fields) != 2 || fields[1] != "kB" {
-		return 0, errors.New("ram: missing or invalid MemAvailable in /proc/meminfo")
+		return 0, errors.New("ram: missing or invalid MemTotal in /proc/meminfo")
 	}
 
 	kib, err := strconv.ParseUint(fields[0], 10, 64)

@@ -37,5 +37,5 @@ func Available() (uint64, error) {
 		return 0, err
 	}
 
-	return s.availPhys >> 30, nil
+	return s.totalPhys >> 30, nil
 }
