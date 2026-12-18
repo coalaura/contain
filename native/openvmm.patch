@@ -1,9 +1,9 @@
 diff --git a/Cargo.lock b/Cargo.lock
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -6070,8 +6070,10 @@ dependencies = [
+@@ -6103,8 +6103,10 @@ dependencies = [
  name = "openvmm"
- version = "0.5.0"
+ version = "0.7.0"
  dependencies = [
 + "anyhow",
   "crypto",
@@ -60,7 +60,7 @@ diff --git a/openvmm/openvmm_entry/src/lib.rs b/openvmm/openvmm_entry/src/lib.rs
  mod crash_dump;
  mod kvp;
  mod meshworker;
-@@ -2913,7 +2914,7 @@ fn do_main(pidfile_guard: &mut Option<pidfile::Pidfile>) -> anyhow::Result<i32>
+@@ -2927,7 +2928,7 @@ fn do_main(pidfile_guard: &mut Option<pidfile::Pidfile>) -> anyhow::Result<i32>
          }
      }
  
@@ -69,7 +69,7 @@ diff --git a/openvmm/openvmm_entry/src/lib.rs b/openvmm/openvmm_entry/src/lib.rs
  }
  
  fn new_hvsock_service_id(port: u32) -> Guid {
-@@ -2925,9 +2926,9 @@ fn new_hvsock_service_id(port: u32) -> Guid {
+@@ -2939,9 +2940,9 @@ fn new_hvsock_service_id(port: u32) -> Guid {
      }
  }
  
@@ -81,15 +81,15 @@ diff --git a/openvmm/openvmm_entry/src/lib.rs b/openvmm/openvmm_entry/src/lib.rs
      // If setup failed before the mesh was handed to the controller, shut it
      // down so the child host process exits cleanly without noisy logs.
      if let Some(mesh) = mesh {
-@@ -2940,6 +2941,7 @@ async fn run_control_inner(
+@@ -2954,6 +2955,7 @@ async fn run_control_inner(
      driver: &DefaultDriver,
      mesh_slot: &mut Option<VmmMesh>,
-     opt: Options,
+     mut opt: Options,
 +    stop: Option<futures::channel::oneshot::Receiver<()>>,
  ) -> anyhow::Result<i32> {
-     let mesh = mesh_slot.as_ref().unwrap();
-     let (mut vm_config, mut resources) = vm_config_from_command_line(driver, mesh, &opt).await?;
-@@ -3166,9 +3168,7 @@ async fn run_control_inner(
+     let hypervisor = match &opt.hypervisor {
+         Some(name) => openvmm_helpers::hypervisor::hypervisor_resource(name)?,
+@@ -3187,9 +3189,7 @@ async fn run_control_inner(
      );
  
      // Run the REPL with shareable resources.
@@ -100,7 +100,7 @@ diff --git a/openvmm/openvmm_entry/src/lib.rs b/openvmm/openvmm_entry/src/lib.rs
              vm_rpc,
              vm_controller: vm_controller_send,
              vm_controller_events: vm_controller_event_recv,
-@@ -3180,9 +3180,11 @@ async fn run_control_inner(
+@@ -3201,9 +3201,11 @@ async fn run_control_inner(
              kvp_ic: resources.kvp_ic,
              console_in: resources.console_in,
              has_vtl2,
@@ -129,7 +129,16 @@ diff --git a/openvmm/openvmm_entry/src/meshworker.rs b/openvmm/openvmm_entry/src
 diff --git a/openvmm/openvmm_entry/src/ttrpc/mod.rs b/openvmm/openvmm_entry/src/ttrpc/mod.rs
 --- a/openvmm/openvmm_entry/src/ttrpc/mod.rs
 +++ b/openvmm/openvmm_entry/src/ttrpc/mod.rs
-@@ -448,6 +448,7 @@ async fn run(
+@@ -125,7 +125,7 @@
+ use storvsp_resources::ScsiControllerHandle;
+ use storvsp_resources::ScsiControllerRequest;
+ use storvsp_resources::ScsiDeviceAndPath;
+-use unicycle::FuturesUnordered;
++use futures::stream::FuturesUnordered;
+ use unix_socket::UnixListener;
+ use virtio_resources::VirtioPciDeviceHandle;
+ use vm_manifest_builder::VmManifestBuilder;
+@@ -449,6 +449,7 @@ async fn run(
              }
          });
  
@@ -137,7 +146,7 @@ diff --git a/openvmm/openvmm_entry/src/ttrpc/mod.rs b/openvmm/openvmm_entry/src/
          let quit = loop {
              // Take the controller events receiver out of self so it can be
              // polled in the select without borrowing self.
-@@ -527,9 +528,8 @@ enum Action {
+@@ -530,9 +531,8 @@ enum Action {
                  }
                  Action::ControllerEvent(Some(event)) => {
                      if let Some(code) = self.handle_controller_event(event) {
@@ -149,19 +158,27 @@ diff --git a/openvmm/openvmm_entry/src/ttrpc/mod.rs b/openvmm/openvmm_entry/src/
                      }
                  }
                  Action::ControllerEvent(None) => {} // handled above
-@@ -543,6 +543,10 @@ enum Action {
+@@ -547,6 +547,14 @@ enum Action {
          };
  
-         // If the controller is still alive (non-Quit exit), shut it down.
-+        for task in self.rpc_tasks.drain(..) {
++        // Release device RPC senders before waiting for the controller to stop.
++        for task in std::mem::take(&mut self.rpc_tasks) {
 +            task.cancel().await;
 +        }
-+        self.vm.take();
++        if let Some(vm) = self.vm.take() {
++            let _ = Arc::try_unwrap(vm).ok().expect("no more VM references");
++        }
++
+         // If the controller is still alive (non-Quit exit), shut it down.
          if !quit {
              if let Some(controller) = self.vm_controller.take() {
                  controller.send(VmControllerRpc::Quit);
-@@ -564,7 +568,7 @@ enum Action {
-         }
+@@ -564,11 +572,6 @@ enum Action {
+-        // Drain any remaining RPCs.
+-        while self.rpc_tasks.next().await.is_some() {}
+-        if let Some(vm) = self.vm.take() {
+-            let _ = Arc::try_unwrap(vm).ok().expect("no more VM references");
+-        }
          drop(cancel_send);
          server_task.await?;
 -        Ok(0)
