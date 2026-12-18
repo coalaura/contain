@@ -32,7 +32,7 @@ func (authority *Authority) PublicCertificate() []byte {
 }
 
 func (authority *Authority) sign(identity string, expires time.Time) (*tls.Certificate, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +111,7 @@ func LoadAuthority(imageDirectory string) (*Authority, error) {
 }
 
 func createNetworkCA(filename string) ([]byte, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, err
 	}
