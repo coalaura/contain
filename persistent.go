@@ -630,6 +630,13 @@ func runImageOwner(ctx context.Context, snapshots []snapshot.Snapshot) error {
 		return err
 	}
 
+	// Project-local credentials are resolved above. Windows locks the current
+	// directory, so the supervisor must leave the first session's workspace.
+	err = os.Chdir(config.Machine.Directory)
+	if err != nil {
+		return fmt.Errorf("set image supervisor working directory: %w", err)
+	}
+
 	directory, err := persistentDirectory()
 	if err != nil {
 		return err
