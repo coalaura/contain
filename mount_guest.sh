@@ -26,8 +26,7 @@ mount_state() {
 		[ "$state" -eq 1 ] || return 2
 
 		case "$rest" in
-			*" - fuse contain_fuse "*) [ "$2" = contain_fuse ] || return 2; state=0 ;;
-			*" - virtiofs $2 "*) state=0 ;;
+			*" - $filesystem $2 "*) state=0 ;;
 			*) return 2 ;;
 		esac
 	done < /proc/self/mountinfo || return 3
@@ -94,11 +93,7 @@ mount_exports() {
 	while [ "$#" -gt 0 ]; do
 		if [ "$overrides" = no ] && [ -z "$4" ]; then
 			mkdir -p "$1" || fail 'cannot create guest mount destination' "$1"
-			if [ "$2" = contain_fuse ]; then
-				/run/contain-resize --fuse "$1" "$3" || fail 'cannot mount workspace' "$1"
-			else
-				mount -t virtiofs -o "$3" "$2" "$1" || fail 'cannot mount virtio-fs export' "$1"
-			fi
+			mount -t virtiofs -o "$3" "$2" "$1" || fail 'cannot mount virtio-fs export' "$1"
 		elif [ "$overrides" = yes ] && [ -n "$4" ]; then
 			mount -t virtiofs -o rw "$2" "$1" || fail 'cannot mount writable export' "$1"
 		fi
@@ -107,6 +102,8 @@ mount_exports() {
 	done
 }
 
+filesystem=$1
+shift
 trap 'cleanup_mounts "$@"' EXIT
 trap 'exit 1' HUP INT TERM
 
@@ -115,8 +112,11 @@ trap 'exit 1' HUP INT TERM
 	trap - EXIT HUP INT TERM
 	mkdir -p /projects || fail 'cannot create guest projects directory' /projects
 
-	mount_exports no "$@"
-	mount_exports yes "$@"
+	/run/contain-resize --tmp || exit 1
+	if [ "$filesystem" = virtiofs ]; then
+		mount_exports no "$@"
+		mount_exports yes "$@"
+	fi
 ) || exit 1
 
 # The guest shutdown signal reaches this process before filesystems go read-only.

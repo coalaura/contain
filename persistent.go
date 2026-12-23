@@ -61,6 +61,7 @@ type imageSupervisor struct {
 	startup     []string
 	progress    chan struct{}
 	rpc         *vmrpc.Client
+	fuse        *fuseServer
 	guest       *sessionwire.Transport
 	ports       [sessionPortCount]bool
 	sessions    map[string]*imageSession
@@ -184,7 +185,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 	}
 
 	if err == nil && (frame.Kind != "join" || request.Signature != owner.signature) {
-		err = errors.New("incompatible VM-wide settings: CPU, memory, kernel, disk, network, credentials, snapshots, startup cleanup, temporary storage and cache policies must match the running image")
+		err = errors.New("incompatible VM-wide settings: CPU, memory, kernel, disk, filesystem, network, credentials, snapshots, startup cleanup, temporary storage and cache policies must match the running image")
 	}
 
 	if err == nil {
@@ -246,11 +247,19 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 			return
 		}
 
-		request.Mounts = append(request.Mounts, mount.Mount{HostPath: client.temporary, GuestPath: "/tmp"})
+		request.Mounts = append(request.Mounts, temporaryMount(client.temporary))
 	}
 
 	err = owner.attach(client, request.Mounts)
 	if err != nil {
+		if owner.fuse != nil {
+			// FUSE reserves all shares atomically, before publishing any token.
+			err = errors.Join(err, owner.temporary.remove(client.temporary))
+			client.output.Write(sessionwire.Frame{Kind: "error", Error: err.Error()})
+
+			return
+		}
+
 		// A failed attach RPC may have committed. Keep its temporary directory
 		// under the VM-owned root until VM teardown confirms all devices are gone.
 		client.temporary = ""
@@ -278,7 +287,10 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 
 	stop := client.stop
 
-	var deliveryErr error
+	var (
+		deliveryErr error
+		releaseErr  error
+	)
 
 	for {
 		select {
@@ -293,12 +305,15 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 				client.close()
 			}
 		case event := <-client.cleaned:
-			if event.Error == "" {
-				err = owner.release(client)
-				if err != nil {
-					event.Error = err.Error()
-				}
+			if owner.fuse != nil && stop != nil {
+				releaseErr = owner.fuse.release(client.mounts)
 			}
+
+			if event.Error == "" && releaseErr == nil {
+				releaseErr = owner.release(client)
+			}
+
+			deliveryErr = errors.Join(deliveryErr, releaseErr)
 
 			// Bound the entire drain, rather than allowing every queued frame its
 			// own deadline when a frontend has stopped consuming output.
@@ -335,10 +350,15 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 		case <-stop:
 			stop = nil
 			owner.guest.Write(sessionwire.Frame{Kind: "close", ID: client.id})
+
+			if owner.fuse != nil {
+				releaseErr = owner.fuse.release(client.mounts)
+			}
+
 			timer = time.NewTimer(30 * time.Second)
 			deadline = timer.C
 		case <-deadline:
-			client.output.Write(sessionwire.Frame{Kind: "error", Error: "session teardown unconfirmed; its hotplug ports remain quarantined until VM shutdown"})
+			client.output.Write(sessionwire.Frame{Kind: "error", Error: "session teardown unconfirmed; remaining resources quarantined until VM shutdown"})
 
 			return
 		case <-session.ctx.Done():
@@ -408,6 +428,13 @@ func (owner *imageSupervisor) finished(client *imageSession) bool {
 }
 
 func (owner *imageSupervisor) attach(client *imageSession, mounts []mount.Mount) error {
+	if owner.fuse != nil {
+		var err error
+
+		client.mounts, err = owner.fuse.attach(mounts)
+		return err
+	}
+
 	ctx, cancel := context.WithTimeout(session.ctx, 30*time.Second)
 	defer cancel()
 

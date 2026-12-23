@@ -9,12 +9,16 @@ import (
 	"sync"
 )
 
-const MaxFrame = 1 << 20
+const (
+	MaxFrame = 1 << 20
+	FusePort = 1025
+)
 
 type Mount struct {
-	Tag      string
-	Path     string
-	Readonly bool
+	Tag       string
+	Path      string
+	Readonly  bool
+	FuseToken string `json:",omitempty"`
 }
 
 type Temporary struct {

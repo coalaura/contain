@@ -18,6 +18,7 @@ import (
 	"github.com/coalaura/contain/internal/network"
 	embedded "github.com/coalaura/contain/internal/openvmm"
 	"github.com/coalaura/contain/internal/sessionlog"
+	"github.com/coalaura/contain/internal/sessionwire"
 	"github.com/coalaura/contain/internal/snapshot"
 	"github.com/coalaura/contain/internal/vmrpc"
 )
@@ -172,6 +173,11 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		}
 	}
 
+	err = mount.Validate(mounts)
+	if err != nil {
+		return err
+	}
+
 	err = validateNetworkShares(mounts, snapshots)
 	if err != nil {
 		return err
@@ -216,6 +222,38 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		}
 	}()
 
+	var fuseMounts []sessionwire.Mount
+
+	if config.Machine.Filesystem == "fuse" {
+		server, listenErr := startFuseServer(gateway.Path())
+		if listenErr != nil {
+			return fmt.Errorf("start FUSE relay: %w", listenErr)
+		}
+
+		defer func() {
+			closeErr := server.close()
+			if closeErr != nil {
+				cleanupSafe = false
+				result = errors.Join(result, closeErr)
+			}
+		}()
+
+		if imageOwner != nil {
+			imageOwner.fuse = server
+		} else {
+			exports := mounts
+
+			if temporaryDirectory != "" {
+				exports = append(exports, temporaryMount(temporaryDirectory))
+			}
+
+			fuseMounts, err = server.attach(exports)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
 	address, cleanup, err := consoleAddress()
 	if err != nil {
 		return err
@@ -232,7 +270,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	logStartupStep(timer, "Preparing guest environment...")
 
-	helperDirectory, cleanupHelper, err := prepareGuestHelper(config.Machine.Directory, authority.PublicCertificate(), cacheMaintained)
+	helperDirectory, cleanupHelper, err := prepareGuestHelper(config.Machine.Directory, authority.PublicCertificate(), cacheMaintained, fuseMounts)
 	if err != nil {
 		return err
 	}
@@ -270,7 +308,6 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		args            []string
 		rpcAddress      string
 		sessionsAddress string
-		fuseWorkspace   bool
 	)
 
 	if imageOwner != nil {
@@ -295,9 +332,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 		args = []string{"--rpc", "path=" + rpcAddress + ",transport=ttrpc"}
 	} else {
-		fuseWorkspace = temporary && os.Getenv("CONTAIN_EXPERIMENT_FUSE") == "1"
-
-		args, err = openVMMArgs(boot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, temporaryDirectory, gateway.Path(), mounts, temporary, fuseWorkspace)
+		args, err = openVMMArgs(boot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, temporaryDirectory, gateway.Path(), mounts, temporary)
 		if err != nil {
 			return err
 		}
@@ -433,7 +468,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		return nil
 	}
 
-	err = initializeGuestMounts(startupCtx, con, mounts, fuseWorkspace)
+	err = initializeGuestMounts(startupCtx, con, mounts)
 	if err != nil {
 		return err
 	}
@@ -667,12 +702,7 @@ func waitNetworkShutdown(ctx context.Context, disconnected, exited, shutdown <-c
 	}
 }
 
-func openVMMArgs(boot machineBoot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, temporaryDirectory, vsockPath string, mounts []mount.Mount, temporary, fuseWorkspace bool) ([]string, error) {
-	err := mount.Validate(mounts)
-	if err != nil {
-		return nil, err
-	}
-
+func openVMMArgs(boot machineBoot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, temporaryDirectory, vsockPath string, mounts []mount.Mount, temporary bool) ([]string, error) {
 	if strings.ContainsAny(resizeAddress, ",=\x00") {
 		return nil, fmt.Errorf("OpenVMM cannot represent resize channel path %q: commas, equals signs and NUL are unsupported", resizeAddress)
 	}
@@ -721,25 +751,16 @@ func openVMMArgs(boot machineBoot, address, resizeAddress, healthAddress, helper
 		args = append(args, "--pcie-root-port", "rc0:snapshots", "--virtio-fs", "pcie_port=snapshots:contain_snapshots,"+snapshotDirectory+",ro")
 	}
 
+	if config.Machine.Filesystem == "fuse" {
+		return args, nil
+	}
+
 	if temporaryDirectory != "" {
 		args = append(args, "--pcie-root-port", "rc0:tmp", "--virtio-fs", "pcie_port=tmp:contain_tmp,"+temporaryDirectory)
 	}
 
 	for index := range mounts {
 		mount := &mounts[index]
-
-		if index == 0 && fuseWorkspace {
-			mode := "rw"
-
-			if mount.Readonly {
-				mode = "ro"
-			}
-
-			// Only the validated host export reaches the embedded server.
-			args = append([]string{"--contain-workspace", vsockPath + "_1025", mount.HostPath, mode}, args...)
-
-			continue
-		}
 
 		port := "fs" + strconv.Itoa(index)
 		options := ""

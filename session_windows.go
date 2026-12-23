@@ -15,6 +15,12 @@ import (
 
 var isProcessInJob = windows.NewLazySystemDLL("kernel32.dll").NewProc("IsProcessInJob")
 
+func stopFuseSocket(socket uintptr) {
+	// Winsock shutdown alone can leave a synchronous AF_UNIX receive pending.
+	windows.Shutdown(windows.Handle(socket), windows.SHUT_RDWR)
+	windows.CancelIoEx(windows.Handle(socket), nil)
+}
+
 func newSessionPipe() (*os.File, *os.File, error) {
 	var (
 		reader windows.Handle

@@ -296,23 +296,21 @@ func InitializeGuest(ctx context.Context, con *console, login appconfig.Login, m
 	return nil
 }
 
-func initializeGuestMounts(ctx context.Context, con *console, mounts []mount.Mount, fuseWorkspace bool) error {
+func initializeGuestMounts(ctx context.Context, con *console, mounts []mount.Mount) error {
 	directory := "/"
 
-	if imageOwner == nil {
-		err := con.runShell(ctx, "/run/contain-resize --tmp")
-		if err != nil {
-			return fmt.Errorf("prepare guest temporary storage: %w", err)
-		}
-	}
-
 	if len(mounts) > 0 {
-		err := mountGuestFilesystems(ctx, con, mounts, fuseWorkspace)
+		err := mountGuestFilesystems(ctx, con, mounts)
 		if err != nil {
 			return err
 		}
 
 		directory = mounts[0].GuestPath
+	} else if imageOwner == nil {
+		err := con.runShell(ctx, "/run/contain-resize --tmp")
+		if err != nil {
+			return fmt.Errorf("prepare guest temporary storage: %w", err)
+		}
 	}
 
 	err := con.runShell(ctx, "cd "+shellQuote(directory))

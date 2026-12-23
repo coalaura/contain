@@ -1,0 +1,246 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/coalaura/contain/internal/mount"
+	"github.com/coalaura/contain/internal/openvmm"
+	"github.com/coalaura/contain/internal/sessionwire"
+)
+
+const fuseTokenSize = 16
+
+type fuseServer struct {
+	listener *net.UnixListener
+	mutex    sync.Mutex
+	exports  map[string]*fuseExport
+	pending  map[*net.UnixConn]struct{}
+	closed   bool
+	workers  sync.WaitGroup
+}
+
+type fuseExport struct {
+	path     string
+	readonly bool
+	socket   *os.File
+	done     chan struct{}
+}
+
+func (server *fuseServer) attach(mounts []mount.Mount) ([]sessionwire.Mount, error) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+
+	if server.closed {
+		return nil, net.ErrClosed
+	}
+
+	if len(mounts) > sessionPortCount-len(server.exports) {
+		return nil, errors.New("too many FUSE shares (maximum 24 per VM)")
+	}
+
+	shares := make([]sessionwire.Mount, len(mounts))
+
+	var secret [fuseTokenSize]byte
+
+	for index := range mounts {
+		share := &mounts[index]
+
+		rand.Read(secret[:])
+		token := hex.EncodeToString(secret[:])
+
+		server.exports[token] = &fuseExport{path: share.HostPath, readonly: share.Readonly}
+		shares[index] = sessionwire.Mount{Tag: share.Tag, Path: share.GuestPath, Readonly: share.Readonly, FuseToken: token}
+	}
+
+	return shares, nil
+}
+
+func (server *fuseServer) accept() {
+	defer server.workers.Done()
+
+	for {
+		conn, err := server.listener.AcceptUnix()
+		if err != nil {
+			return
+		}
+
+		// Half-open handshakes must not consume active share slots.
+		server.mutex.Lock()
+
+		if server.closed || len(server.pending) >= sessionPortCount {
+			server.mutex.Unlock()
+
+			conn.Close()
+
+			continue
+		}
+
+		server.pending[conn] = struct{}{}
+		server.mutex.Unlock()
+
+		server.workers.Go(func() {
+			server.serve(conn)
+		})
+	}
+}
+
+func (server *fuseServer) serve(conn *net.UnixConn) {
+	defer conn.Close()
+
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	var token [2 * fuseTokenSize]byte
+
+	_, err := io.ReadFull(conn, token[:])
+
+	server.mutex.Lock()
+	delete(server.pending, conn)
+
+	// Only the host chooses the directory and access mode. Keep a claimed
+	// token reserved until teardown, even if its stream disconnects early.
+	export := server.exports[string(token[:])]
+	if err != nil || server.closed || export == nil || export.socket != nil {
+		server.mutex.Unlock()
+
+		return
+	}
+
+	// Disassociate the socket from the runtime poller before native blocking I/O.
+	file, err := conn.File()
+	if err != nil {
+		server.mutex.Unlock()
+
+		return
+	}
+
+	socket := file.Fd()
+	export.socket = file
+	export.done = make(chan struct{})
+
+	server.mutex.Unlock()
+
+	defer close(export.done)
+	defer file.Close()
+
+	openvmm.ServeFuse(socket, export.path, export.readonly)
+}
+
+func (server *fuseServer) release(shares []sessionwire.Mount) error {
+	if len(shares) == 0 {
+		return nil
+	}
+
+	active := make([]*fuseExport, 0, len(shares))
+
+	server.mutex.Lock()
+
+	for index := range shares {
+		token := shares[index].FuseToken
+
+		export := server.exports[token]
+		if export == nil || export.socket == nil {
+			delete(server.exports, token)
+
+			continue
+		}
+
+		active = append(active, export)
+	}
+
+	server.mutex.Unlock()
+
+	for _, export := range active {
+		export.stop()
+	}
+
+	// Keep slots and host temporary storage quarantined if a native filesystem
+	// operation outlives cancellation. Other sessions can continue independently.
+	timer := time.NewTimer(shutdownGrace)
+	defer timer.Stop()
+
+	for _, export := range active {
+		select {
+		case <-export.done:
+		case <-timer.C:
+			return errors.New("FUSE worker shutdown timed out; shares quarantined until VM shutdown")
+		}
+	}
+
+	server.mutex.Lock()
+
+	for index := range shares {
+		delete(server.exports, shares[index].FuseToken)
+	}
+
+	server.mutex.Unlock()
+
+	return nil
+}
+
+func (server *fuseServer) close() error {
+	server.listener.Close()
+
+	server.mutex.Lock()
+	server.closed = true
+
+	for conn := range server.pending {
+		conn.Close()
+	}
+
+	for _, export := range server.exports {
+		if export.socket != nil {
+			export.stop()
+		}
+	}
+
+	server.mutex.Unlock()
+
+	done := make(chan struct{})
+
+	go func() {
+		server.workers.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		return nil
+	case <-time.After(shutdownGrace):
+		return &processCleanupError{err: errors.New("FUSE workers did not stop")}
+	}
+}
+
+func (export *fuseExport) stop() {
+	raw, err := export.socket.SyscallConn()
+	if err == nil {
+		raw.Control(stopFuseSocket)
+	}
+}
+
+func startFuseServer(base string) (*fuseServer, error) {
+	address := &net.UnixAddr{Name: base + "_" + strconv.Itoa(sessionwire.FusePort), Net: "unix"}
+
+	listener, err := net.ListenUnix("unix", address)
+	if err != nil {
+		return nil, err
+	}
+
+	server := &fuseServer{
+		listener: listener,
+		exports:  make(map[string]*fuseExport, sessionPortCount),
+		pending:  make(map[*net.UnixConn]struct{}, sessionPortCount),
+	}
+
+	server.workers.Add(1)
+	go server.accept()
+
+	return server, nil
+}

@@ -14,8 +14,8 @@ const guestMountCommandPrefix = "bash /run/contain-mount.sh"
 //go:embed mount_guest.sh
 var guestMountScript []byte
 
-func mountGuestFilesystems(ctx context.Context, con *console, mounts []mount.Mount, fuseWorkspace bool) error {
-	err := con.runShell(ctx, guestMountCommand(mounts, fuseWorkspace))
+func mountGuestFilesystems(ctx context.Context, con *console, mounts []mount.Mount) error {
+	err := con.runShell(ctx, guestMountCommand(mounts))
 	if err != nil {
 		return fmt.Errorf("prepare guest mounts: %w", err)
 	}
@@ -23,8 +23,8 @@ func mountGuestFilesystems(ctx context.Context, con *console, mounts []mount.Mou
 	return nil
 }
 
-func guestMountCommand(mounts []mount.Mount, fuseWorkspace bool) string {
-	size := len(guestMountCommandPrefix)
+func guestMountCommand(mounts []mount.Mount) string {
+	size := len(guestMountCommandPrefix) + 1 + len(config.Machine.Filesystem)
 
 	for index := range mounts {
 		mount := &mounts[index]
@@ -35,6 +35,8 @@ func guestMountCommand(mounts []mount.Mount, fuseWorkspace bool) string {
 
 	command.Grow(size)
 	command.WriteString(guestMountCommandPrefix)
+	command.WriteByte(' ')
+	command.WriteString(config.Machine.Filesystem)
 
 	// Children precede their parents for rollback and shutdown cleanup.
 	for index := len(mounts) - 1; index >= 0; index-- {
@@ -44,12 +46,7 @@ func guestMountCommand(mounts []mount.Mount, fuseWorkspace bool) string {
 		command.WriteString(" \\\n")
 		command.WriteString(shellQuote(mount.GuestPath))
 		command.WriteByte(' ')
-
-		if index == 0 && fuseWorkspace {
-			command.WriteString("contain_fuse")
-		} else {
-			command.WriteString(shellQuote(mount.Tag))
-		}
+		command.WriteString(shellQuote(mount.Tag))
 
 		if mount.Readonly {
 			command.WriteString(" ro")

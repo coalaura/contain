@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/coalaura/contain/internal/mount"
 	"github.com/coalaura/contain/internal/sessionlog"
 	"github.com/coalaura/contain/internal/sessionwire"
 )
@@ -147,6 +148,10 @@ func clearHostTemporary(manifest string) error {
 	}
 
 	return os.Remove(manifest)
+}
+
+func temporaryMount(directory string) mount.Mount {
+	return mount.Mount{Tag: "contain_tmp", HostPath: directory, GuestPath: "/tmp"}
 }
 
 func guestTemporaryPolicy() sessionwire.Temporary {

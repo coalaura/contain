@@ -45,7 +45,7 @@ func validate(mounts []Mount, allowMissingShared bool) error {
 		mount := &mounts[index]
 
 		if !validMountIdentifier(mount.Tag) {
-			return fmt.Errorf("invalid virtio-fs tag %q", mount.Tag)
+			return fmt.Errorf("invalid mount tag %q", mount.Tag)
 		}
 
 		resolved, err := pathutil.Guest(mount.GuestPath)
@@ -104,18 +104,18 @@ func validate(mounts []Mount, allowMissingShared bool) error {
 		}
 
 		if mount.HostPath == "" || strings.ContainsAny(mount.HostPath, ",\x00") {
-			return fmt.Errorf("invalid host path %q for virtio-fs tag %q: path must be nonempty and contain no commas or NUL", mount.HostPath, mount.Tag)
+			return fmt.Errorf("invalid host path %q for mount %q: path must be nonempty and contain no commas or NUL", mount.HostPath, mount.Tag)
 		}
 
 		info, err := os.Stat(mount.HostPath)
 		missingShared := allowMissingShared && mount.Tag == "shared" && os.IsNotExist(err)
 
 		if err != nil && !missingShared {
-			return fmt.Errorf("stat host path for virtio-fs tag %q: %w", mount.Tag, err)
+			return fmt.Errorf("stat host path for mount %q: %w", mount.Tag, err)
 		}
 
 		if err == nil && !info.IsDir() {
-			return fmt.Errorf("host path %q for virtio-fs tag %q is not a directory", mount.HostPath, mount.Tag)
+			return fmt.Errorf("host path %q for mount %q is not a directory", mount.HostPath, mount.Tag)
 		}
 
 		seenTags[mount.Tag] = true

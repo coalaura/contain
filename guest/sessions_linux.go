@@ -527,6 +527,12 @@ func sessionInit() (result error) {
 	// All file handles are closed before unmounting. Namespace destruction is the
 	// final cleanup barrier even if a command altered its own mount topology.
 	for _, v := range slices.Backward(request.Mounts) {
+		if v.FuseToken != "" {
+			// The relay exited with the other children. Namespace teardown
+			// drops even nested mounts whose disconnected parents cannot be walked.
+			continue
+		}
+
 		err = unix.Unmount(v.Path, 0)
 		if err != nil {
 			return err
@@ -603,7 +609,12 @@ func sessionPTY() (*os.File, *os.File, error) {
 
 func detachSessionDevices(mounts []sessionwire.Mount) error {
 	for index := range mounts {
+		if mounts[index].FuseToken != "" {
+			continue
+		}
+
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+
 		command := exec.CommandContext(ctx, "/proc/self/exe", "--session-detach", mounts[index].Tag)
 		command.Stderr = os.Stderr
 

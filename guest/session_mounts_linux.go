@@ -33,6 +33,14 @@ func setupSessionMounts(mounts []sessionwire.Mount, temporary sessionwire.Tempor
 		return err
 	}
 
+	// FUSE relays need /dev/fuse before the private device tree hides it.
+	operation = "session shares"
+
+	err = mountSessionShares(mounts)
+	if err != nil {
+		return err
+	}
+
 	// Hide the broker's backing directories from every session, including those
 	// using memory or host storage. The current session retains its /tmp bind.
 	operation = "hide temporary storage"
@@ -159,40 +167,14 @@ func setupSessionMounts(mounts []sessionwire.Mount, temporary sessionwire.Tempor
 		}
 	}
 
+	return nil
+}
+
+func mountSessionShares(mounts []sessionwire.Mount) error {
 	for index := range mounts {
 		share := &mounts[index]
-		operation = "prepare " + share.Path
 
-		if !path.IsAbs(share.Path) || path.Clean(share.Path) != share.Path {
-			return errors.New("invalid session mount path")
-		}
-
-		target, prepareErr := prepareMountpoint(share.Path)
-
-		err = prepareErr
-		if err != nil {
-			return err
-		}
-
-		flags := uintptr(unix.MS_NODEV | unix.MS_NOSUID)
-
-		if share.Readonly {
-			flags |= unix.MS_RDONLY
-		}
-
-		deadline := time.Now().Add(10 * time.Second)
-
-		for {
-			err = unix.Mount(share.Tag, target.Name(), "virtiofs", flags, "")
-			if err == nil || time.Now().After(deadline) {
-				break
-			}
-
-			time.Sleep(100 * time.Millisecond)
-		}
-
-		target.Close()
-
+		err := mountSessionShare(share)
 		if err != nil {
 			return fmt.Errorf("mount %s: %w", share.Path, err)
 		}
@@ -206,6 +188,40 @@ func setupSessionMounts(mounts []sessionwire.Mount, temporary sessionwire.Tempor
 	}
 
 	return nil
+}
+
+func mountSessionShare(share *sessionwire.Mount) error {
+	if !path.IsAbs(share.Path) || path.Clean(share.Path) != share.Path {
+		return errors.New("invalid session mount path")
+	}
+
+	if share.FuseToken != "" {
+		return mountFuse(share)
+	}
+
+	target, err := prepareMountpoint(share.Path)
+	if err != nil {
+		return err
+	}
+
+	defer target.Close()
+
+	flags := uintptr(unix.MS_NODEV | unix.MS_NOSUID)
+
+	if share.Readonly {
+		flags |= unix.MS_RDONLY
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+
+	for {
+		err = unix.Mount(share.Tag, target.Name(), "virtiofs", flags, "")
+		if err == nil || time.Now().After(deadline) {
+			return err
+		}
+
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 func prepareMountpoint(target string) (*os.File, error) {

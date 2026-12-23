@@ -81,7 +81,7 @@ func mountGuestTemporary(temporary sessionwire.Temporary) error {
 
 		return unix.Mount("", "/tmp", "", unix.MS_BIND|unix.MS_REMOUNT|flags, "")
 	case "host":
-		// Shared sessions attach /tmp along with their other virtiofs mounts.
+		// Shared sessions attach /tmp along with their other host mounts.
 		return nil
 	default:
 		return fmt.Errorf("invalid temporary storage backing %q", temporary.Backing)
@@ -94,12 +94,14 @@ func setupTemporaryGuest() error {
 		return err
 	}
 
-	var temporary sessionwire.Temporary
+	var request sessionwire.Frame
 
-	err = json.Unmarshal(data, &temporary)
+	err = json.Unmarshal(data, &request)
 	if err != nil {
 		return err
 	}
+
+	temporary := request.Tmp
 
 	err = prepareGuestTemporaryRoot()
 	if err != nil {
@@ -116,14 +118,9 @@ func setupTemporaryGuest() error {
 		return err
 	}
 
-	if temporary.Backing == "host" {
-		err = unix.Mount("contain_tmp", "/tmp", "virtiofs", unix.MS_NOSUID|unix.MS_NODEV, "")
-		if err != nil {
-			return err
-		}
-
-		return os.Chmod("/tmp", 0777|os.ModeSticky)
+	if temporary.Backing == "host" && len(request.Mounts) == 0 {
+		request.Mounts = []sessionwire.Mount{{Tag: "contain_tmp", Path: "/tmp"}}
 	}
 
-	return nil
+	return mountSessionShares(request.Mounts)
 }

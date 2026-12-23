@@ -123,9 +123,7 @@ fn run(handle: &Handle, arguments: &[*const c_char]) -> anyhow::Result<i32> {
 
 	// Clap and VM setup need more stack than a foreign thread may provide.
 	let worker = std::thread::Builder::new().name("openvmm".into()).stack_size(WORKER_STACK_SIZE);
-	let worker = worker.spawn(move || {
-		workspace::run(parsed_arguments, |arguments| openvmm_entry::embedded::run(arguments, stop, || LogWriter))
-	})?;
+	let worker = worker.spawn(move || openvmm_entry::embedded::run(parsed_arguments, stop, || LogWriter))?;
 
 	// A panic cannot confirm worker teardown; abort rather than returning to Go.
 	worker.join().unwrap()

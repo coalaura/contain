@@ -51,6 +51,7 @@ contain --dry                        # preview without booting
 | `--run COMMAND`, `-r`                                    | Run a single-line Bash command; incompatible with `--shell`.                                                     |
 | `--plain`, `-p`                                          | Shell at `/`, skipping the session's workspace, mounts and commands. Overrides `--shell`, `--run` and `--mount`. |
 | `--mount HOST[:NAME][:ro\|rw]`, `-m`                     | Repeatable mount at `/projects/<name>`; defaults to the directory basename and read/write.                       |
+| `--filesystem TYPE`, `--fs TYPE`                         | Override `machine.filesystem` for this invocation: `virtiofs` (default) or `fuse`. Must match a running VM.      |
 | `--readonly`                                             | Make only the workspace read-only.                                                                               |
 | `--no-shared`                                            | Skip the global read/write `/shared` mount for this session.                                                      |
 | `--publish [HOST_IP:]HOST:GUEST[/tcp\|udp]`, `--forward` | Add a published port; defaults to localhost and TCP.                                                             |
@@ -68,6 +69,7 @@ Contain creates `~/.config/contain.yml` on first session use. Unknown keys cause
 ```yaml
 machine:
   memory: 4 # GiB
+  filesystem: virtiofs # virtiofs or fuse
   disk_warning_percent: 85 # 0 disables
   login:
     username: root
@@ -111,10 +113,15 @@ snapshots: []
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `machine.processors`           | Defaults to up to four CPUs, reserving two of Go's available CPUs where possible, with a minimum of one. Explicit values must be between one and Go's available CPU count.               |
 | `machine.memory`               | 1-32 GiB; default 4.                                                                                                                                                                     |
+| `machine.filesystem`           | Transport for live host mounts: `virtiofs` (default) or `fuse` (FUSE over VSOCK).                                                                                                        |
 | `machine.command`              | Single-line Bash command in the workspace; empty starts a shell. Command/shell exit ends only that session.                                                                              |
 | `machine.disk_warning_percent` | 1-100 or 0 to disable; default 85. Warns after shutdown without changing exit status. Measures stored-image filesystem usage, including the unchanged base image for temporary sessions. |
 | `machine.tmp`                  | Private temporary storage per session; defaults to guest-disk backing. See below. |
 | `logs.max_size_mib`            | 1-1024 MiB per log file; default 10. See [logs](#logs).                                                                                                                                  |
+
+The VM selects its filesystem transport at startup. For example, run `contain --fs fuse` or `contain --temporary --fs fuse` with an existing image. To switch a persistent VM, end its sessions and start it again with the new setting. Joining sessions must select the same transport.
+
+The setting applies to the workspace, additional mounts, writable overrides, `/shared` and host-backed `/tmp`. Host edits are visible in the guest, and guest writes to writable mounts update the host. Bootstrap files and snapshot staging still use read-only VirtIO-FS.
 
 ### Temporary storage
 
@@ -122,7 +129,7 @@ snapshots: []
 
 - `backing: guest` (default) uses a private directory on the guest filesystem, with no separate size limit.
 - `backing: memory` uses tmpfs and requires `size`, for example `size: 2G` or `size: 512MiB`. Sizes are positive whole numbers of bytes, optionally suffixed with `K`, `M`, `G`, `KiB`, `MiB` or `GiB` (binary units). This is a per-session capacity limit, not a reservation; actual usage competes for guest memory.
-- `backing: host` uses a private host directory shared through virtiofs. Optional `directory` selects its parent, for example `directory: D:/contain-tmp` or `directory: ~/contain-tmp`; it defaults to the image directory. Contain creates and removes only its own subdirectories inside that parent. Host filesystem semantics and performance apply.
+- `backing: host` uses a private host directory shared through `machine.filesystem`. Optional `directory` selects its parent, for example `directory: D:/contain-tmp` or `directory: ~/contain-tmp`; it defaults to the image directory. Contain creates and removes only its own subdirectories inside that parent. Host filesystem semantics and performance apply. On Windows, `/tmp` may report mode `0777` even after setting the sticky bit.
 
 `size` is accepted only with `memory`; `directory` only with `host`. Disk-backed modes share the available space on their backing filesystem. Disk-backed session directories are removed after confirmed teardown, with stale directories cleaned at the next VM startup. `/run` and `/dev/shm` retain their separate 256 MiB tmpfs limits.
 
@@ -339,13 +346,17 @@ The image supervisor holds an exclusive image lock for the entire VM lifetime. P
 
 ### Manual images
 
-On Linux, run `./setup-deps.sh` then `./build-alpine.sh` from `alpine/`; optionally run `./prepare-vm.sh` to preinstall tools. Move the resulting `alpine/build/` directory into `~/.local/contain/images/<name>/`. Required files are `disk.raw`, `vmlinuz-virt` and `initramfs-virt`; these names are used for every kernel choice. Normal sessions require Bash, an IPv6-capable `ip` and TUN/virtio-vsock kernel support. Persistent sessions additionally require OpenVMM's ttrpc VM creation and virtio-fs PCIe hotplug RPCs, guest PCIe hotplug, virtio-fs tag discovery under `/sys/fs/virtiofs`, mount/PID/IPC/UTS namespaces, private devpts and recursive `mount_setattr` support. Missing capabilities fail explicitly.
+On Linux, run `./setup-deps.sh` then `./build-alpine.sh` from `alpine/`; optionally run `./prepare-vm.sh` to preinstall tools. Move the resulting `alpine/build/` directory into `~/.local/contain/images/<name>/`. Required files are `disk.raw`, `vmlinuz-virt` and `initramfs-virt`; these names are used for every kernel choice. Normal sessions require Bash, an IPv6-capable `ip` and kernel support for TUN, virtio-vsock and VirtIO-FS. Selecting `fuse` also requires guest FUSE support and `/dev/fuse`.
+
+Persistent sessions require OpenVMM's ttrpc VM creation, mount/PID/IPC/UTS namespaces, private devpts and recursive `mount_setattr` support. With `virtiofs`, they also require OpenVMM's PCIe hotplug RPCs, guest PCIe hotplug and tag discovery under `/sys/fs/virtiofs`.
 
 ## Session lifecycle and logging
 
-The first invocation starts an ephemeral, detached image supervisor and boots OpenVMM. Subsequent invocations automatically join through owner-restricted IPC. No frontend owns the VM. Workspace, mounts, command and terminal state are session-local; CPU, memory, kernel/disk, networking, credentials, snapshots and startup cleanup must match the running VM or joining fails.
+The first invocation starts an ephemeral, detached image supervisor and boots OpenVMM. Subsequent invocations automatically join through owner-restricted IPC. No frontend owns the VM. Workspace, mounts, command and terminal state are session-local; CPU, memory, kernel/disk, filesystem transport, networking, credentials, snapshots and startup cleanup must match the running VM or joining fails.
 
-Ctrl+C goes to the guest application in an interactive terminal. **Ctrl+Alt+X ends only that session**, as do command exit, terminal closure, frontend termination and unrecoverable terminal I/O failure. Redirected stdin EOF alone does not end the session; persistently blocked terminal output is treated as unavailable. Session PID 1 reaps children and kills background processes before filesystems are unmounted. Guest PCI removal is acknowledged before host device removal and port reuse. Unconfirmed teardown quarantines ports until VM shutdown without forcibly removing devices used by a running VM. Capacity is bounded to 24 sessions and 24 dynamic shares, including each session's workspace, `/shared` mount and writable overrides.
+Ctrl+C goes to the guest application in an interactive terminal. **Ctrl+Alt+X ends only that session**, as do command exit, terminal closure, frontend termination and unrecoverable terminal I/O failure. Redirected stdin EOF alone does not end the session; persistently blocked terminal output is treated as unavailable. Session PID 1 reaps children and kills background processes before filesystems are unmounted.
+
+Persistent VMs support up to 24 sessions and 24 live shares in total. Each workspace, additional mount, writable override, `/shared` and host-backed `/tmp` counts separately. VirtIO-FS waits for guest PCI removal before removing the host device and reusing its port. FUSE uses a separate authenticated VSOCK stream per share and closes the session's streams on teardown. Unconfirmed device or worker cleanup reserves the affected slots until shutdown. Temporary FUSE VMs also support up to 24 live shares.
 
 Persistent sessions allocate a PTY only when both stdin and stdout are terminals. Otherwise commands use ordinary pipes, receive actual stdin EOF, and retain separate stdout and stderr streams without terminal newline conversion. This supports pipelines, redirected files and binary data. Temporary mode retains its existing console-based execution.
 

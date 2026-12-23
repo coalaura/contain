@@ -34,6 +34,7 @@ type Machine struct {
 
 	Processors         int               `yaml:"processors"`
 	Memory             int               `yaml:"memory"`
+	Filesystem         string            `yaml:"filesystem"`
 	DiskWarningPercent int               `yaml:"disk_warning_percent"`
 	Command            string            `yaml:"command"`
 	Clean              []string          `yaml:"clean"`
@@ -62,6 +63,14 @@ var (
 	maxMem, _ = memory.Available()
 )
 
+func (machine *Machine) ValidateFilesystem() error {
+	if machine.Filesystem != "virtiofs" && machine.Filesystem != "fuse" {
+		return errors.New("machine.filesystem must be virtiofs or fuse")
+	}
+
+	return nil
+}
+
 func (shared Shared) Resolve(dataDirectory string) (string, error) {
 	if !shared.Enabled {
 		return "", nil
@@ -85,6 +94,11 @@ func (shared Shared) Resolve(dataDirectory string) (string, error) {
 
 func (c *Config) Init(paths *Paths, name string) error {
 	err := image.ValidateName(name)
+	if err != nil {
+		return err
+	}
+
+	err = c.Machine.ValidateFilesystem()
 	if err != nil {
 		return err
 	}
@@ -172,6 +186,7 @@ func (c *Config) Store(paths *Paths) error {
 
 			"$.machine.processors":           {yaml.HeadComment(" amount of processors to assign to the vm")},
 			"$.machine.memory":               {yaml.HeadComment(" amount of memory to assign to the vm (in GiB)")},
+			"$.machine.filesystem":           {yaml.HeadComment(" live host mounts: virtiofs (default) or fuse over VSOCK")},
 			"$.machine.disk_warning_percent": {yaml.HeadComment(" warn after shutdown at this image disk usage percentage (1-100); 0 disables")},
 			"$.machine.command":              {yaml.HeadComment(" optional single-line shell command in /workspace/{basename}; ends the session on exit (skipped with --shell)")},
 			"$.machine.clean":                {yaml.HeadComment(" guest directories cleared offline before startup; defaults to [/tmp], [] disables; skipped with --temporary")},
@@ -221,6 +236,7 @@ func Default() *Config {
 		Machine: Machine{
 			Processors:         max(1, min(4, maxProcs-2)),
 			Memory:             max(1, min(8, int(maxMem)-2)),
+			Filesystem:         "virtiofs",
 			DiskWarningPercent: 85,
 			Clean:              []string{"/tmp"},
 			Tmp:                Temporary{Backing: "guest"},

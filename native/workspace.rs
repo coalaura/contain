@@ -1,67 +1,46 @@
-//! One host-authorized FUSE session on the VM's private VSOCK relay.
+//! Serve a single authenticated stream on the VM's private VSOCK relay.
 
 use fuse::{FuseOperation, ReplySender, Request, RequestReader, Session};
-use std::ffi::OsString;
+use std::ffi::{CStr, c_char};
 use std::io::{self, BufRead, BufReader, IoSlice, Read, Write};
+use std::mem::ManuallyDrop;
 use std::net::Shutdown;
-use std::sync::{Mutex, OnceLock, RwLock};
+#[cfg(unix)]
+use std::os::fd::FromRawFd;
+#[cfg(windows)]
+use std::os::windows::io::{FromRawSocket, OwnedSocket};
+use std::sync::{Mutex, RwLock};
 use std::thread;
-use std::time::Duration;
-use unix_socket::{UnixListener, UnixStream};
+use unix_socket::UnixStream;
 use virtiofs::{LxVolumeOptions, VirtioFs};
 
 // OpenVMM negotiates up to 256 pages; allow an extra page for FUSE headers.
 const MAX_DATA: u32 = 256 * 4096;
 const MAX_FRAME: u32 = MAX_DATA + 4096;
 
-pub(super) fn run(mut args: Vec<OsString>, boot: impl FnOnce(Vec<OsString>) -> anyhow::Result<i32>) -> anyhow::Result<i32> {
-	if !args.get(1).is_some_and(|arg| arg == "--contain-workspace") {
-		return boot(args);
+/// # Safety
+/// Go pins the connected socket and NUL-terminated host path until all workers return.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn contain_fuse_serve(raw: usize, path: *const c_char, readonly: bool) {
+	// Use the very same handle that Go cancels on Windows. Go owns its close.
+	#[cfg(unix)]
+	let socket = ManuallyDrop::new(unsafe { UnixStream::from_raw_fd(raw as _) });
+	#[cfg(windows)]
+	let socket = ManuallyDrop::new(UnixStream::from(unsafe { OwnedSocket::from_raw_socket(raw as _) }));
+
+	if let Err(error) = run(&socket, unsafe { CStr::from_ptr(path) }, readonly) {
+		let _ = writeln!(super::LogWriter, "FUSE: {error:#}");
 	}
+}
 
-	let options = match args.get(4).and_then(|mode| mode.to_str()) {
-		Some("ro") => LxVolumeOptions::from_option_string("ro"),
-		Some("rw") => LxVolumeOptions::from_option_string(""),
-		_ => anyhow::bail!("invalid workspace access mode"),
-	};
-	let session = Session::new(VirtioFs::new(&args[3], Some(&options))?);
-	let listener = UnixListener::bind(&args[2])?;
-	listener.set_nonblocking(true)?;
-	args.drain(1..5);
-
-	// Shutdown and accept compete to set the single connection. None means
-	// the VM stopped before accept completed.
-	let connection = OnceLock::new();
-	thread::scope(|scope| {
-		let server = scope.spawn(|| -> io::Result<()> {
-			while connection.get().is_none() {
-				match listener.accept() {
-					Ok((socket, _)) => {
-						drop(listener);
-						socket.set_nonblocking(false)?;
-
-						if let Some(socket) = connection.get_or_init(|| Some(socket)) {
-							serve(socket, &session);
-						}
-
-						break;
-					}
-					Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::park_timeout(Duration::from_millis(10)),
-					Err(error) => return Err(error),
-				}
-			}
-			Ok(())
-		});
-
-		let result = boot(args);
-		if let Some(socket) = connection.get_or_init(|| None) {
-			let _ = socket.shutdown(Shutdown::Both);
-		}
-
-		server.thread().unpark();
-		server.join().unwrap()?;
-		result
-	})
+fn run(socket: &UnixStream, path: &CStr, readonly: bool) -> anyhow::Result<()> {
+	socket.set_nonblocking(false)?;
+	let path = super::parse_argument(path)?;
+	let mut options = LxVolumeOptions::default();
+	options.readonly(readonly);
+	let session = Session::new(VirtioFs::new(path, Some(&options))?);
+	serve(socket, &session);
+	Ok(())
 }
 
 fn serve(socket: &UnixStream, session: &Session) {

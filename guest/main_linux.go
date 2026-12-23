@@ -17,8 +17,8 @@ import (
 
 func main() {
 	arguments := os.Args[1:]
-	if len(arguments) == 3 && (arguments[0] == "--fuse" || arguments[0] == "--serve-fuse") {
-		err := runFuseHelper(arguments[0] == "--serve-fuse", arguments[1], arguments[2])
+	if len(arguments) == 1 && arguments[0] == "--serve-fuse" {
+		err := runFuseHelper()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -119,11 +119,10 @@ func main() {
 }
 
 func startGuestService(arguments ...string) error {
-	executable, err := os.Executable()
-	if err != nil {
-		return err
-	}
+	return startGuestServiceWithInput(nil, arguments...)
+}
 
+func startGuestServiceWithInput(input io.Reader, arguments ...string) error {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return err
@@ -134,7 +133,8 @@ func startGuestService(arguments ...string) error {
 
 	// Re-exec in a new session without console input. The pipe reports startup
 	// failures before the parent returns control to the guest login shell.
-	command := exec.Command(executable, arguments...)
+	command := exec.Command("/proc/self/exe", arguments...)
+	command.Stdin = input
 
 	// Background helpers must not keep the workspace mount busy during shutdown.
 	command.Dir = "/"

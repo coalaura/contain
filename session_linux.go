@@ -13,6 +13,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func stopFuseSocket(socket uintptr) {
+	unix.Shutdown(int(socket), unix.SHUT_RDWR)
+}
+
 func newSessionPipe() (*os.File, *os.File, error) {
 	return os.Pipe()
 }

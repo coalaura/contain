@@ -30,8 +30,10 @@ func persistentVMConfig(guest machineBoot, consolePath, healthPath, resizePath, 
 		root = append(root, rpcPort("snapshots", 7, rpcShare("contain_snapshots", snapshotPath, true))...)
 	}
 
-	for index := range sessionPortCount {
-		root = append(root, vmrpc.Bytes(11, vmrpc.Message(vmrpc.String(1, "session"+strconv.Itoa(index)), vmrpc.Number(2, 1)))...)
+	if config.Machine.Filesystem == "virtiofs" {
+		for index := range sessionPortCount {
+			root = append(root, vmrpc.Bytes(11, vmrpc.Message(vmrpc.String(1, "session"+strconv.Itoa(index)), vmrpc.Number(2, 1)))...)
+		}
 	}
 
 	serial := vmrpc.Message(vmrpc.Bytes(3, vmrpc.String(2, healthPath)), vmrpc.Bytes(3, vmrpc.Message(vmrpc.Number(1, 1), vmrpc.String(2, resizePath))))

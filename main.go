@@ -99,6 +99,11 @@ func main() {
 						Usage:   "Run `command` instead of the configured command",
 					},
 					mountFlag,
+					&cli.StringFlag{
+						Name:    "filesystem",
+						Aliases: []string{"fs"},
+						Usage:   "Override machine.filesystem for live host mounts: virtiofs (default) or fuse over VSOCK; must match a running VM",
+					},
 					&cli.BoolFlag{
 						Name:  "readonly",
 						Usage: "Mount the workspace read-only",
@@ -277,6 +282,15 @@ func run(ctx context.Context, command *cli.Command) error {
 	}
 
 	timer.Step("Preparing session...")
+
+	if command.IsSet("filesystem") {
+		config.Machine.Filesystem = command.String("filesystem")
+
+		err = config.Machine.ValidateFilesystem()
+		if err != nil {
+			return fmt.Errorf("--filesystem: %w", err)
+		}
+	}
 
 	if plain && command.Bool("temporary") {
 		config.Machine.Clean = nil
@@ -510,7 +524,7 @@ func printDryRun(output io.Writer, diskPath string, mounts []mount.Mount, snapsh
 		directory = mounts[0].GuestPath
 	}
 
-	_, err = fmt.Fprintf(output, "\nDisk:\n  %s\n\nCommand (in %s):\n  %s\n", diskMode, directory, command)
+	_, err = fmt.Fprintf(output, "\nDisk:\n  %s\n\nFilesystem:\n  %s\n\nCommand (in %s):\n  %s\n", diskMode, config.Machine.Filesystem, directory, command)
 	if err != nil {
 		return err
 	}

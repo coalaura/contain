@@ -34,7 +34,7 @@ check_destination() {
 				;;
 		esac
 		case "$rest" in
-			*' - virtiofs '*)
+			*' - virtiofs '*|*' - fuse '*)
 				case "$target" in
 					"$mounted_path"/*)
 						printf 'snapshot destination is inside a host mount: %s\n' "$mounted_path" >&2

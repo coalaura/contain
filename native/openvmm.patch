@@ -222,7 +222,7 @@ diff --git a/vm/devices/virtio/virtio_vsock/src/connections.rs b/vm/devices/virt
 +++ b/vm/devices/virtio/virtio_vsock/src/connections.rs
 @@ -52,4 +52,14 @@
  impl ConnectionKey {
-+    // Contain's workspace relay accepts one stream on port 1025. Allow
++    // Contain's FUSE relay uses port 1025 for all live shares. Allow
 +    // several packets in flight without increasing the per-packet limit.
 +    fn receive_window(self) -> u32 {
 +        if self.local_port == 1025 {

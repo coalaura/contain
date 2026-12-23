@@ -22,6 +22,13 @@ import (
 
 var running sync.Mutex
 
+func ServeFuse(socket uintptr, path string, readonly bool) {
+	directory := C.CString(path)
+	defer C.free(unsafe.Pointer(directory))
+
+	C.contain_fuse_serve(C.uintptr_t(socket), directory, C.bool(readonly))
+}
+
 func Run(ctx context.Context, args []string, output io.Writer) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
