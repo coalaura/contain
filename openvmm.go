@@ -105,7 +105,7 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 
 	logger.Info("session_start", "processors", config.Machine.Processors, "memory_gib", config.Machine.Memory)
 
-	err = runOpenVMM(ctx, output, networkOutput, logger, mounts, snapshots, command, temporary, cacheMaintained)
+	err = runOpenVMM(ctx, sessionID, output, networkOutput, logger, mounts, snapshots, command, temporary, cacheMaintained)
 
 	_, unsafe := errors.AsType[*processCleanupError](err)
 	if unsafe {
@@ -130,7 +130,7 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 	return errors.Join(err, closeErr, networkCloseErr, healthCloseErr)
 }
 
-func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *slog.Logger, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary, cacheMaintained bool) (result error) {
+func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.Writer, logger *slog.Logger, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary, cacheMaintained bool) (result error) {
 	timer := log.NewTimer(time.Millisecond)
 	defer timer.Done()
 
@@ -209,7 +209,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		return startupCtx.Err()
 	}
 
-	logStartupStep(timer, "Starting network gateway...")
+	logStartupStep(timer, "Preparing VSOCK...")
 
 	service, err := network.NewService(config.Machine.Network, config.Machine.DNS, authority, credentials, networkOutput)
 	if err != nil {
@@ -221,19 +221,6 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 			result = errors.Join(result, service.Close())
 		}
 	}()
-
-	var gateway *network.Gateway
-
-	if imageOwner != nil {
-		imageOwner.network = service
-	} else {
-		gateway, err = service.StartTemporary(ctx)
-		if err != nil {
-			return err
-		}
-
-		defer gateway.Close()
-	}
 
 	exports := mounts
 
@@ -364,6 +351,17 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		}
 	}
 
+	var gateway *network.Gateway
+
+	if imageOwner != nil {
+		imageOwner.network = service
+	} else {
+		gateway, err = service.StartTemporary(ctx, sessionID)
+		if err != nil {
+			return err
+		}
+	}
+
 	processCtx, stopProcess := context.WithCancel(ctx)
 	defer stopProcess()
 
@@ -384,11 +382,18 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	exited := make(chan struct{})
 
-	var processErr error
+	var (
+		processErr error
+		networkErr error
+	)
 
 	go func() {
 		processErr = embedded.Run(processCtx, args, output)
 		close(processExited)
+
+		// VM exit can precede every session handler. Seal admission and drain
+		// the gateways before announcing completion or releasing shared resources.
+		networkErr = service.Shutdown()
 
 		exitCode := 0
 
@@ -416,6 +421,12 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 		stopProcess()
 		<-exited
+
+		if networkErr != nil {
+			cleanupSafe = false
+
+			result = errors.Join(result, &processCleanupError{err: networkErr})
+		}
 
 		_, unsafe := errors.AsType[*processCleanupError](processErr)
 		if unsafe {

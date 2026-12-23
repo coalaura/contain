@@ -1,6 +1,7 @@
 package network
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"strconv"
@@ -13,7 +14,12 @@ type Port struct {
 	Protocol string
 }
 
-func ResolvePorts(values []string) ([]Port, error) {
+func (config Config) ResolvePorts() ([]Port, error) {
+	values := config.Ports
+	if config.Mode == "closed" && len(values) != 0 {
+		return nil, errors.New("published ports require machine.network.mode open or isolated")
+	}
+
 	if len(values) > networkConnections {
 		return nil, fmt.Errorf("machine.network.ports: at most %d published ports are supported", networkConnections)
 	}

@@ -67,6 +67,11 @@ func (policy *networkPolicy) permits(address netip.Addr) bool {
 
 func (config Config) Validate() error {
 	_, err := compileNetworkPolicy(config)
+	if err != nil {
+		return err
+	}
+
+	_, err = config.ResolvePorts()
 	return err
 }
 
@@ -89,15 +94,6 @@ func compileNetworkPolicy(config Config) (*networkPolicy, error) {
 
 	if config.Credentials != "" && config.Credentials != "none" && config.Credentials != "opencode" {
 		return nil, errors.New("machine.network.credentials must be none, opencode or empty")
-	}
-
-	_, err := ResolvePorts(config.Ports)
-	if err != nil {
-		return nil, err
-	}
-
-	if config.Mode == "closed" && len(config.Ports) != 0 {
-		return nil, errors.New("published ports require machine.network.mode open or isolated")
 	}
 
 	allow, allowDomains, err := networkRules(config.Allow)

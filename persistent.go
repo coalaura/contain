@@ -237,14 +237,70 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 
 	defer terminalLog.Close()
 
-	gateway, err := owner.network.StartSession(session.ctx, request.Ports)
-	if err != nil {
-		client.output.Write(sessionwire.Frame{Kind: "error", Error: err.Error()})
+	event, deliveryErr := owner.runSession(client, &request, terminalLog)
+	if event.Kind != "cleaned" {
+		client.output.Write(sessionwire.Frame{Kind: "error", Error: deliveryErr.Error()})
 
 		return
 	}
 
-	defer gateway.Close()
+	// Bound the entire drain, rather than allowing every queued frame its
+	// own deadline when a frontend has stopped consuming output.
+	deliveryErr = errors.Join(deliveryErr, client.drain(terminalLog, time.Now().Add(shutdownGrace)))
+	client.output.Output = deadlineWriter{conn: conn}
+
+	last := owner.finished(client)
+	if last {
+		select {
+		case <-owner.stopped:
+			if owner.result != nil {
+				deliveryErr = errors.Join(deliveryErr, fmt.Errorf("VM shutdown: %w", owner.result))
+			}
+		case <-time.After(hostShutdownGrace + processShutdownGrace + 4*shutdownGrace):
+			deliveryErr = errors.Join(deliveryErr, errors.New("image VM shutdown exceeded deadline"))
+		}
+	}
+
+	event.Kind = "exit"
+
+	owner.mutex.Lock()
+	deliveryErr = errors.Join(deliveryErr, client.failure)
+	owner.mutex.Unlock()
+
+	if deliveryErr != nil {
+		if event.Error == "" {
+			event.Error = deliveryErr.Error()
+		} else {
+			event.Error = fmt.Sprintf("%s: %v", event.Error, deliveryErr)
+		}
+	}
+
+	client.output.Write(event)
+}
+
+func (owner *imageSupervisor) runSession(client *imageSession, request *joinRequest, terminalLog io.Writer) (event sessionwire.Frame, result error) {
+	gateway, err := owner.network.StartSession(session.ctx, client.id, request.Ports)
+	if err != nil {
+		return event, err
+	}
+
+	// Give PID 1 a chance to stop its relays before interrupting their sockets.
+	// An unconfirmed teardown still closes the gateway and revokes FUSE access.
+	defer func() {
+		networkErr := gateway.Close()
+
+		var releaseErr error
+
+		if owner.fuse != nil {
+			releaseErr = owner.fuse.release(client.mounts)
+		}
+
+		if event.Kind == "cleaned" && event.Error == "" && releaseErr == nil {
+			releaseErr = owner.release(client)
+		}
+
+		result = errors.Join(result, networkErr, releaseErr)
+	}()
 
 	directory := "/"
 
@@ -255,9 +311,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 	if config.Machine.Tmp.Backing == "host" {
 		client.temporary, err = owner.temporary.create()
 		if err != nil {
-			client.output.Write(sessionwire.Frame{Kind: "error", Error: err.Error()})
-
-			return
+			return event, err
 		}
 
 		request.Mounts = append(request.Mounts, temporaryMount(client.temporary))
@@ -267,10 +321,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 	if err != nil {
 		if owner.fuse != nil {
 			// FUSE reserves all shares atomically, before publishing any token.
-			err = errors.Join(err, owner.temporary.remove(client.temporary))
-			client.output.Write(sessionwire.Frame{Kind: "error", Error: err.Error()})
-
-			return
+			return event, errors.Join(err, owner.temporary.remove(client.temporary))
 		}
 
 		// A failed attach RPC may have committed. Keep its temporary directory
@@ -298,23 +349,16 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 		client.close()
 	}
 
-	var (
-		deadline <-chan time.Time
-		timer    *time.Timer
-	)
+	return owner.waitSession(client, terminalLog)
+}
 
-	defer func() {
-		if timer != nil {
-			timer.Stop()
-		}
-	}()
+func (owner *imageSupervisor) waitSession(client *imageSession, terminalLog io.Writer) (sessionwire.Frame, error) {
+	var (
+		deadline    <-chan time.Time
+		deliveryErr error
+	)
 
 	stop := client.stop
-
-	var (
-		deliveryErr error
-		releaseErr  error
-	)
 
 	for {
 		select {
@@ -329,69 +373,20 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 				client.close()
 			}
 		case event := <-client.cleaned:
-			gateway.Close()
-
-			if owner.fuse != nil && stop != nil {
-				releaseErr = owner.fuse.release(client.mounts)
-			}
-
-			if event.Error == "" && releaseErr == nil {
-				releaseErr = owner.release(client)
-			}
-
-			deliveryErr = errors.Join(deliveryErr, releaseErr)
-
-			// Bound the entire drain, rather than allowing every queued frame its
-			// own deadline when a frontend has stopped consuming output.
-			deliveryErr = errors.Join(deliveryErr, client.drain(terminalLog, time.Now().Add(shutdownGrace)))
-			client.output.Output = deadlineWriter{conn: conn}
-
-			last := owner.finished(client)
-			if last {
-				<-owner.stopped
-
-				if owner.result != nil {
-					event.Error = fmt.Sprintf("%s VM shutdown: %v", event.Error, owner.result)
-				}
-			}
-
-			event.Kind = "exit"
-
-			owner.mutex.Lock()
-			deliveryErr = errors.Join(deliveryErr, client.failure)
-
-			owner.mutex.Unlock()
-
-			if deliveryErr != nil {
-				if event.Error == "" {
-					event.Error = deliveryErr.Error()
-				} else {
-					event.Error = fmt.Sprintf("%s: %v", event.Error, deliveryErr)
-				}
-			}
-
-			client.output.Write(event)
-
-			return
+			return event, deliveryErr
 		case <-stop:
 			stop = nil
-			owner.guest.Write(sessionwire.Frame{Kind: "close", ID: client.id})
-			gateway.Close()
 
-			if owner.fuse != nil {
-				releaseErr = owner.fuse.release(client.mounts)
+			err := owner.guest.Write(sessionwire.Frame{Kind: "close", ID: client.id})
+			if err != nil {
+				return sessionwire.Frame{}, errors.Join(deliveryErr, fmt.Errorf("request session cleanup: %w", err))
 			}
 
-			timer = time.NewTimer(30 * time.Second)
-			deadline = timer.C
+			deadline = time.After(30 * time.Second)
 		case <-deadline:
-			client.output.Write(sessionwire.Frame{Kind: "error", Error: "session teardown unconfirmed; remaining resources quarantined until VM shutdown"})
-
-			return
+			return sessionwire.Frame{}, errors.Join(deliveryErr, errors.New("session teardown unconfirmed; remaining resources quarantined until VM shutdown"))
 		case <-session.ctx.Done():
-			client.output.Write(sessionwire.Frame{Kind: "error", Error: "image supervisor stopped before session cleanup completed"})
-
-			return
+			return sessionwire.Frame{}, errors.Join(deliveryErr, errors.New("image supervisor stopped before session cleanup completed"))
 		}
 	}
 }

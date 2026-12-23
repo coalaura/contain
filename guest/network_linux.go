@@ -115,6 +115,15 @@ func runNetworkHelper(serving bool) error {
 }
 
 func startGuestNetwork(endpoint sessionwire.Network, private bool) (int, error) {
+	if private && endpoint == (sessionwire.Network{}) {
+		err := unix.Unshare(unix.CLONE_NEWNET)
+		if err != nil {
+			return 0, fmt.Errorf("create network namespace: %w", err)
+		}
+
+		return 0, exec.Command("ip", "link", "set", "lo", "up").Run()
+	}
+
 	// Some kernels only permit virtio-vsock in the initial network namespace.
 	// Connect there and pass the socket to the relay that owns the private TUN.
 	transport, err := connectGuestVSOCK(endpoint.Port, false)
@@ -191,36 +200,21 @@ func serveGuestNetwork(ready *os.File) error {
 	ready.Close()
 
 	if err != nil {
-		transport.Close()
-		tun.Close()
-
-		<-results
-		<-results
-
 		return err
 	}
 
+	// This helper owns one relay. Exit on either pump's failure, even if
+	// the other is blocked in the kernel.
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case err = <-results:
-			transport.Close()
-			tun.Close()
-
-			<-results
-
 			return err
 		case <-ticker.C:
 			err = network.writeFrame(nil)
 			if err != nil {
-				transport.Close()
-				tun.Close()
-
-				<-results
-				<-results
-
 				return err
 			}
 		}

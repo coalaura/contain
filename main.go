@@ -298,12 +298,7 @@ func run(ctx context.Context, command *cli.Command) error {
 
 	config.Machine.Network.Ports = append(config.Machine.Network.Ports, command.StringSlice("publish")...)
 
-	ports, err := network.ResolvePorts(config.Machine.Network.Ports)
-	if err != nil {
-		return err
-	}
-
-	err = config.Machine.Network.Validate()
+	ports, err := config.Machine.Network.ResolvePorts()
 	if err != nil {
 		return err
 	}

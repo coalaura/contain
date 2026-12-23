@@ -58,6 +58,6 @@ func (gateway *Gateway) forwardEcho(packet []byte, parsed networkPacket) {
 	})
 
 	if !started {
-		gateway.logger.record(networkEvent{protocol: "ICMP", action: "DROP", destination: destination, reason: "flow limit or shutdown"})
+		gateway.record(networkEvent{protocol: "ICMP", action: "DROP", destination: destination, reason: "flow limit or shutdown"})
 	}
 }

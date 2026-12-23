@@ -150,6 +150,12 @@ func (server *fuseServer) release(shares []sessionwire.Mount) error {
 
 	server.mutex.Lock()
 
+	if server.closed {
+		server.mutex.Unlock()
+
+		return net.ErrClosed
+	}
+
 	for index := range shares {
 		token := shares[index].FuseToken
 
@@ -165,14 +171,18 @@ func (server *fuseServer) release(shares []sessionwire.Mount) error {
 
 	server.mutex.Unlock()
 
-	for _, export := range active {
-		export.stop()
-	}
-
 	// Keep slots and host temporary storage quarantined if a native filesystem
 	// operation outlives cancellation. Other sessions can continue independently.
 	timer := time.NewTimer(shutdownGrace)
 	defer timer.Stop()
+
+	for _, export := range active {
+		select {
+		case <-export.done:
+		default:
+			go export.stop()
+		}
+	}
 
 	for _, export := range active {
 		select {
@@ -194,28 +204,36 @@ func (server *fuseServer) release(shares []sessionwire.Mount) error {
 }
 
 func (server *fuseServer) close() error {
-	server.listener.Close()
-
+	// Take ownership before interrupting native I/O. A late session release
+	// must leave temporary storage to the VM until all workers have stopped.
 	server.mutex.Lock()
 	server.closed = true
 
-	for conn := range server.pending {
-		conn.Close()
-	}
+	pending := server.pending
+	exports := server.exports
 
-	for _, export := range server.exports {
-		if export.socket != nil {
-			export.stop()
-		}
-	}
-
+	server.pending = nil
+	server.exports = nil
 	server.mutex.Unlock()
 
 	done := make(chan struct{})
 
 	go func() {
+		defer close(done)
+
+		server.listener.Close()
+
+		for conn := range pending {
+			conn.Close()
+		}
+
+		for _, export := range exports {
+			if export.socket != nil {
+				export.stop()
+			}
+		}
+
 		server.workers.Wait()
-		close(done)
 	}()
 
 	select {

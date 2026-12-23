@@ -21,7 +21,7 @@ type dnsQueryFlight struct {
 func (gateway *Gateway) queryDNS(ctx context.Context, key string, wire []byte, query *dnsmessage.Message) ([]byte, string) {
 	gateway.mutex.Lock()
 
-	if gateway.closed || gateway.ctx.Err() != nil || ctx.Err() != nil {
+	if gateway.ctx.Err() != nil || ctx.Err() != nil {
 		gateway.mutex.Unlock()
 
 		return dnsReply(query, dnsmessage.RCodeServerFailure, false), "query canceled"
@@ -86,7 +86,7 @@ func (gateway *Gateway) runDNSQuery(key string, wire []byte, flight *dnsQueryFli
 }
 
 func (gateway *Gateway) lookupDNS(key string, wire []byte, query *dnsmessage.Message) (*dnsCacheEntry, string) {
-	upstreams := [2]string{gateway.dns.Primary, gateway.dns.Secondary}
+	upstreams := [2]string{gateway.service.dns.Primary, gateway.service.dns.Secondary}
 
 	for _, upstream := range upstreams {
 		if upstream == "" || gateway.ctx.Err() != nil {

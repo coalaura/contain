@@ -60,7 +60,9 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 		return err
 	}
 
-	relays[pid] = "network relay"
+	if pid != 0 {
+		relays[pid] = "network relay"
+	}
 
 	// Hide the broker's backing directories from every session, including those
 	// using memory or host storage. The current session retains its /tmp bind.

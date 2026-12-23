@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/coalaura/contain/internal/sessionwire"
@@ -37,6 +36,7 @@ const (
 	networkIdle             = 2 * time.Minute
 	networkDialTimeout      = 10 * time.Second
 	networkHeartbeatTimeout = 20 * time.Second
+	networkShutdownTimeout  = 5 * time.Second
 )
 
 type Service struct {
@@ -46,21 +46,22 @@ type Service struct {
 	ca          *Authority
 	credentials *Credentials
 	logger      *networkLogger
-	nextPort    atomic.Uint32
+	mutex       sync.Mutex
+	nextPort    uint32
+	closed      bool
+	gateways    map[*Gateway]struct{}
 }
 
 type Gateway struct {
+	service      *Service
+	sessionID    string
 	ctx          context.Context
 	cancel       context.CancelFunc
 	policy       *networkPolicy
-	dns          DNSConfig
 	dnsQueries   map[string]*dnsQueryFlight
 	dnsRequests  chan struct{}
 	dnsBuffers   chan []byte
 	dnsTransport *http.Transport
-	ca           *Authority
-	credentials  *Credentials
-	logger       *networkLogger
 	endpoint     sessionwire.Network
 	listener     net.Listener
 	published    []io.Closer
@@ -68,6 +69,7 @@ type Gateway struct {
 	link         *channel.Endpoint
 	ready        chan struct{}
 	done         chan struct{}
+	stopped      chan struct{}
 	flows        chan struct{}
 	sockets      chan struct{}
 	requests     chan struct{}
@@ -75,7 +77,6 @@ type Gateway struct {
 	mutex        sync.Mutex
 	writeMutex   sync.Mutex
 	writeBuffer  [networkMTU + 2]byte
-	closed       bool
 	connections  map[net.Conn]struct{}
 	transport    net.Conn
 }
@@ -192,68 +193,152 @@ func (service *Service) Path() string {
 }
 
 func (service *Service) Close() error {
+	// The FUSE listener shares this directory until VM cleanup.
+	err := service.Shutdown()
+	if err != nil {
+		return err
+	}
+
 	return os.RemoveAll(service.directory)
 }
 
-func (service *Service) StartSession(ctx context.Context, ports []string) (*Gateway, error) {
-	// Never recycle a VSOCK port within a VM, even after an interrupted attach.
-	endpoint := sessionwire.Network{Port: service.nextPort.Add(1), Token: rand.Text()}
-	return service.start(ctx, ports, endpoint)
+func (service *Service) Shutdown() error {
+	service.mutex.Lock()
+	service.closed = true
+
+	if len(service.gateways) == 0 {
+		service.mutex.Unlock()
+
+		return nil
+	}
+
+	pending := make([]*Gateway, 0, len(service.gateways))
+
+	for gateway := range service.gateways {
+		gateway.cancel()
+
+		pending = append(pending, gateway)
+	}
+
+	service.mutex.Unlock()
+
+	// All gateways drain concurrently against a single VM-wide deadline.
+	deadline := time.After(networkShutdownTimeout)
+
+	for _, gateway := range pending {
+		err := gateway.wait(deadline)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
-func (service *Service) StartTemporary(ctx context.Context) (*Gateway, error) {
-	return service.start(ctx, service.config.Ports, sessionwire.Network{Port: sessionwire.NetworkPort, Token: sessionwire.NetworkHandshake})
+func (service *Service) StartSession(ctx context.Context, sessionID string, ports []string) (*Gateway, error) {
+	return service.start(ctx, sessionID, ports, sessionwire.Network{})
+}
+
+func (service *Service) StartTemporary(ctx context.Context, sessionID string) (*Gateway, error) {
+	return service.start(ctx, sessionID, service.config.Ports, sessionwire.Network{Port: sessionwire.NetworkPort, Token: sessionwire.NetworkHandshake})
 }
 
 func (gateway *Gateway) Endpoint() sessionwire.Network {
+	if gateway == nil {
+		return sessionwire.Network{}
+	}
+
 	return gateway.endpoint
 }
 
 func (gateway *Gateway) Done() <-chan struct{} {
+	if gateway == nil {
+		return nil
+	}
+
 	return gateway.done
 }
 
-func (gateway *Gateway) Close() {
-	gateway.mutex.Lock()
-
-	if gateway.closed {
-		gateway.mutex.Unlock()
-
-		return
+func (gateway *Gateway) Close() error {
+	if gateway == nil {
+		return nil
 	}
 
-	gateway.closed = true
+	gateway.cancel()
+
+	return gateway.wait(time.After(networkShutdownTimeout))
+}
+
+func (gateway *Gateway) wait(deadline <-chan time.Time) error {
+	select {
+	case <-gateway.stopped:
+		return nil
+	case <-deadline:
+		return fmt.Errorf("network gateway shutdown timed out for session %s", gateway.sessionID)
+	}
+}
+
+func (gateway *Gateway) shutdown() {
+	// Cancellation prevents new admissions. Detach the sockets before closing
+	// them so workers can finish without contending with a blocking Close.
+	gateway.mutex.Lock()
+	connections := gateway.connections
+	gateway.connections = nil
 	gateway.mutex.Unlock()
 
 	gateway.listener.Close()
-	gateway.disconnect()
+
+	for _, listener := range gateway.published {
+		listener.Close()
+	}
+
+	for connection := range connections {
+		connection.Close()
+	}
+
 	gateway.dnsTransport.CloseIdleConnections()
 
 	gateway.stack.Close()
-	gateway.stack.Wait()
 	gateway.workers.Wait()
+	gateway.stack.Wait()
 	gateway.link.Close()
 
-	gateway.logger.record(networkEvent{protocol: "GATEWAY", action: "STOP"})
-	gateway.logger.flush()
+	gateway.record(networkEvent{protocol: "GATEWAY", action: "STOP"})
+	gateway.service.logger.flush()
+	gateway.unregister()
+}
+
+func (gateway *Gateway) unregister() {
+	gateway.service.mutex.Lock()
+	delete(gateway.service.gateways, gateway)
+	close(gateway.stopped)
+	gateway.service.mutex.Unlock()
 }
 
 func (gateway *Gateway) track(connection net.Conn) bool {
 	gateway.mutex.Lock()
-	defer gateway.mutex.Unlock()
 
-	if gateway.closed || gateway.ctx.Err() != nil {
+	if gateway.ctx.Err() != nil {
+		gateway.mutex.Unlock()
+
 		connection.Close()
 
 		return false
 	}
 
 	gateway.connections[connection] = struct{}{}
+	gateway.mutex.Unlock()
 
 	return true
 }
 
 func (gateway *Gateway) release(connection net.Conn) {
+	// gonet.Close leaves its deadline timers running until the idle timeout.
+	switch connection.(type) {
+	case *gonet.TCPConn, *gonet.UDPConn:
+		connection.SetDeadline(time.Time{})
+	}
+
 	connection.Close()
 
 	gateway.mutex.Lock()
@@ -265,7 +350,7 @@ func (gateway *Gateway) launch(work func()) bool {
 	gateway.mutex.Lock()
 	defer gateway.mutex.Unlock()
 
-	if gateway.closed || gateway.ctx.Err() != nil {
+	if gateway.ctx.Err() != nil {
 		return false
 	}
 
@@ -405,7 +490,7 @@ func (gateway *Gateway) forwardTCP(request *tcp.ForwarderRequest) {
 	})
 
 	if !started {
-		gateway.logger.record(networkEvent{protocol: "TCP", action: "DROP", destination: destination, reason: "flow limit or shutdown"})
+		gateway.record(networkEvent{protocol: "TCP", action: "DROP", destination: destination, reason: "flow limit or shutdown"})
 
 		request.Complete(true)
 	}
@@ -480,7 +565,7 @@ func (gateway *Gateway) forwardUDP(request *udp.ForwarderRequest) bool {
 	})
 
 	if !started {
-		gateway.logger.record(networkEvent{protocol: "UDP", action: "DROP", destination: destination, reason: "flow limit or shutdown"})
+		gateway.record(networkEvent{protocol: "UDP", action: "DROP", destination: destination, reason: "flow limit or shutdown"})
 
 		guest.Close()
 	}
@@ -517,7 +602,7 @@ func (gateway *Gateway) accept() (net.Conn, error) {
 func (gateway *Gateway) serve() {
 	defer gateway.workers.Done()
 	defer close(gateway.done)
-	defer gateway.disconnect()
+	defer gateway.cancel()
 
 	connection, err := gateway.accept()
 	if err != nil {
@@ -541,7 +626,7 @@ func (gateway *Gateway) serve() {
 
 	close(gateway.ready)
 
-	gateway.logger.record(networkEvent{protocol: "GATEWAY", action: "READY"})
+	gateway.record(networkEvent{protocol: "GATEWAY", action: "READY"})
 
 	gateway.workers.Add(1)
 	go gateway.writePackets()
@@ -616,21 +701,6 @@ func (gateway *Gateway) serve() {
 		packet := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(frame[:length])})
 		gateway.link.InjectInbound(protocol, packet)
 		packet.DecRef()
-	}
-}
-
-func (gateway *Gateway) disconnect() {
-	gateway.mutex.Lock()
-	defer gateway.mutex.Unlock()
-
-	gateway.cancel()
-
-	for _, listener := range gateway.published {
-		listener.Close()
-	}
-
-	for connection := range gateway.connections {
-		connection.Close()
 	}
 }
 
@@ -756,86 +826,129 @@ func NewService(config Config, dns DNSConfig, ca *Authority, credentials *Creden
 		ca:          ca,
 		credentials: credentials,
 		logger:      newNetworkLogger(output),
+		nextPort:    sessionwire.FusePort,
+		gateways:    make(map[*Gateway]struct{}),
 	}
-
-	service.nextPort.Store(sessionwire.FusePort)
 
 	return service, nil
 }
 
-func (service *Service) start(ctx context.Context, ports []string, endpoint sessionwire.Network) (*Gateway, error) {
+func (service *Service) start(ctx context.Context, sessionID string, values []string, endpoint sessionwire.Network) (*Gateway, error) {
 	config := service.config
-	config.Ports = ports
+	config.Ports = values
 
 	policy, err := compileNetworkPolicy(config)
 	if err != nil {
 		return nil, err
 	}
 
-	policy.dns = newDNSCache()
-
-	err = policy.refreshLocal()
+	ports, err := config.ResolvePorts()
 	if err != nil {
-		return nil, fmt.Errorf("inspect host networks: %w", err)
+		return nil, err
 	}
 
-	address := service.Path() + "_" + strconv.FormatUint(uint64(endpoint.Port), 10)
+	if config.Mode != "closed" {
+		policy.dns = newDNSCache()
 
-	listener, err := net.Listen("unix", address)
-	if err != nil {
-		return nil, fmt.Errorf("listen for vsock gateway (Unix socket path %q): %w", address, err)
+		err = policy.refreshLocal()
+		if err != nil {
+			return nil, fmt.Errorf("inspect host networks: %w", err)
+		}
+	}
+
+	service.mutex.Lock()
+
+	if service.closed || ctx.Err() != nil {
+		service.mutex.Unlock()
+
+		return nil, context.Canceled
+	}
+
+	if config.Mode == "closed" {
+		service.mutex.Unlock()
+
+		return nil, nil
+	}
+
+	if endpoint.Port == 0 {
+		// Never recycle a VSOCK port within a VM, even after an interrupted attach.
+		service.nextPort++
+
+		endpoint = sessionwire.Network{Port: service.nextPort, Token: rand.Text()}
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
-
 	gateway := &Gateway{
+		service:     service,
+		sessionID:   sessionID,
 		ctx:         ctx,
 		cancel:      cancel,
 		policy:      policy,
-		dns:         service.dns,
 		dnsQueries:  make(map[string]*dnsQueryFlight, dnsQueryConcurrency),
 		dnsRequests: make(chan struct{}, dnsRequestConcurrency),
 		dnsBuffers:  make(chan []byte, dnsQueryConcurrency),
-		ca:          service.ca,
-		credentials: service.credentials,
-		logger:      service.logger,
 		endpoint:    endpoint,
-		listener:    listener,
 		ready:       make(chan struct{}),
 		done:        make(chan struct{}),
+		stopped:     make(chan struct{}),
 		flows:       make(chan struct{}, networkConnections),
 		sockets:     make(chan struct{}, networkConnections),
 		requests:    make(chan struct{}, 64),
 		connections: make(map[net.Conn]struct{}, networkConnections*2),
 		link:        channel.New(128, networkMTU, ""),
-		stack: stack.New(stack.Options{
-			NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocolWithOptions(ipv4.Options{AllowExternalLoopbackTraffic: config.AllowLoopback}), ipv6.NewProtocolWithOptions(ipv6.Options{AllowExternalLoopbackTraffic: config.AllowLoopback})},
-			TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
-		}),
 	}
+
+	service.gateways[gateway] = struct{}{}
+	service.mutex.Unlock()
+
+	address := service.Path() + "_" + strconv.FormatUint(uint64(endpoint.Port), 10)
+
+	gateway.listener, err = net.Listen("unix", address)
+	if err != nil {
+		cancel()
+
+		gateway.unregister()
+
+		return nil, fmt.Errorf("listen for vsock gateway (Unix socket path %q): %w", address, err)
+	}
+
+	// Startup must finish adding listeners before cancellation can close them.
+	err = gateway.open(ports)
+	context.AfterFunc(ctx, gateway.shutdown)
+
+	if err != nil {
+		return nil, errors.Join(err, gateway.Close())
+	}
+
+	return gateway, nil
+}
+
+func (gateway *Gateway) open(ports []Port) error {
+	config := gateway.service.config
+
+	gateway.stack = stack.New(stack.Options{
+		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocolWithOptions(ipv4.Options{AllowExternalLoopbackTraffic: config.AllowLoopback}), ipv6.NewProtocolWithOptions(ipv6.Options{AllowExternalLoopbackTraffic: config.AllowLoopback})},
+		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
+	})
 
 	gateway.dnsTransport = gateway.newDNSTransport()
 
 	stackErr := configureNetworkStack(gateway)
 	if stackErr != nil {
-		gateway.Close()
-
-		return nil, fmt.Errorf("configure network stack: %s", stackErr)
+		return fmt.Errorf("configure network stack: %s", stackErr)
 	}
 
-	gateway.logger.record(networkEvent{protocol: "GATEWAY", action: "START", reason: config.Mode})
+	gateway.record(networkEvent{protocol: "GATEWAY", action: "START", reason: config.Mode})
 
-	err = gateway.publishPorts(config.Ports)
+	err := gateway.publishPorts(ports)
 	if err != nil {
-		gateway.Close()
-
-		return nil, err
+		return err
 	}
 
 	gateway.workers.Add(1)
 	go gateway.serve()
 
-	return gateway, nil
+	return gateway.ctx.Err()
 }
 
 func configureNetworkStack(gateway *Gateway) tcpip.Error {

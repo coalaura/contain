@@ -20,12 +20,7 @@ var (
 	publishListen  net.ListenConfig
 )
 
-func (gateway *Gateway) publishPorts(values []string) error {
-	ports, err := ResolvePorts(values)
-	if err != nil {
-		return err
-	}
-
+func (gateway *Gateway) publishPorts(ports []Port) error {
 	gateway.published = make([]io.Closer, 0, len(ports))
 
 	for _, port := range ports {
@@ -59,7 +54,7 @@ func (gateway *Gateway) publishPorts(values []string) error {
 			})
 		}
 
-		gateway.logger.record(networkEvent{protocol: strings.ToUpper(port.Protocol), action: "PUBLISH", destination: port.Host, reason: fmt.Sprintf("guest port %d", port.Guest)})
+		gateway.record(networkEvent{protocol: strings.ToUpper(port.Protocol), action: "PUBLISH", destination: port.Host, reason: fmt.Sprintf("guest port %d", port.Guest)})
 	}
 
 	return nil
@@ -109,7 +104,7 @@ func (gateway *Gateway) connectPublishedTCP(host net.Conn, port Port) {
 
 	guest, err := gonet.DialTCPWithBind(ctx, gateway.stack, local, remote, ipv4.ProtocolNumber)
 	if err != nil {
-		gateway.logger.record(networkEvent{protocol: "TCP", action: "PUBLISH_FAIL", destination: port.Host, reason: err.Error()})
+		gateway.record(networkEvent{protocol: "TCP", action: "PUBLISH_FAIL", destination: port.Host, reason: err.Error()})
 
 		return
 	}

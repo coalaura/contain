@@ -15,11 +15,12 @@ const oauthRefreshMargin = time.Minute
 type oauthFailure string
 
 type oauthCredential struct {
-	auth       networkAuth
-	gate       chan struct{}
-	loaded     bool
-	retryAfter time.Time
-	failure    error
+	auth          networkAuth
+	gate          chan struct{}
+	loaded        bool
+	failedSession string
+	retryAfter    time.Time
+	failure       error
 }
 
 type oauthClaims struct {
@@ -50,7 +51,15 @@ func (credential *oauthCredential) authorization(ctx context.Context, store *oau
 		return networkAuth{}, ctx.Err()
 	}
 
-	if time.Now().Before(credential.retryAfter) {
+	if ctx.Err() != nil {
+		return networkAuth{}, ctx.Err()
+	}
+
+	if gateway.ctx.Err() != nil {
+		return networkAuth{}, gateway.ctx.Err()
+	}
+
+	if credential.failedSession == gateway.sessionID && time.Now().Before(credential.retryAfter) {
 		return networkAuth{}, credential.failure
 	}
 
@@ -60,14 +69,21 @@ func (credential *oauthCredential) authorization(ctx context.Context, store *oau
 
 	auth, err := store.authorization(ctx, name, gateway)
 	if err != nil {
-		credential.failure = err
-		credential.retryAfter = time.Now().Add(30 * time.Second)
+		// Refresh uses this session's DNS grants and sockets. Keep backoff
+		// local even when a transport error hides the cancellation cause.
+		if ctx.Err() == nil && gateway.ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			credential.failedSession = gateway.sessionID
+			credential.failure = err
+			credential.retryAfter = time.Now().Add(30 * time.Second)
+		}
 
 		return networkAuth{}, err
 	}
 
 	credential.auth = auth
 	credential.loaded = true
+	credential.failure = nil
+	credential.retryAfter = time.Time{}
 
 	return auth, nil
 }

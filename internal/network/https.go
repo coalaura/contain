@@ -106,7 +106,7 @@ func (proxy *networkHTTPS) ServeHTTP(writer http.ResponseWriter, request *http.R
 			}
 		}
 
-		proxy.gateway.logger.record(event)
+		proxy.gateway.record(event)
 	}()
 
 	select {
@@ -153,7 +153,7 @@ func (proxy *networkHTTPS) ServeHTTP(writer http.ResponseWriter, request *http.R
 
 	removeNetworkHopHeaders(outgoing.Header)
 
-	err := proxy.gateway.credentials.inject(outgoing, proxy.identity, proxy.gateway)
+	err := proxy.gateway.service.credentials.inject(outgoing, proxy.identity, proxy.gateway)
 	if err != nil {
 		if errors.Is(err, errCredentialEndpoint) {
 			event.action = "DENY"
@@ -306,7 +306,7 @@ func (gateway *Gateway) interceptHTTPS(guest, upstream net.Conn, destination net
 				return nil, errors.New("unsupported TLS identity")
 			}
 
-			return gateway.ca.issue(identity)
+			return gateway.service.ca.issue(identity)
 		},
 	}
 
@@ -317,14 +317,14 @@ func (gateway *Gateway) interceptHTTPS(guest, upstream net.Conn, destination net
 
 	err := connection.HandshakeContext(gateway.ctx)
 	if err != nil {
-		gateway.logger.record(networkEvent{protocol: "TLS", action: "ERROR", destination: destination, reason: "guest handshake failed"})
+		gateway.record(networkEvent{protocol: "TLS", action: "ERROR", destination: destination, reason: "guest handshake failed"})
 
 		return
 	}
 
 	defer connection.Close()
 
-	gateway.logger.record(networkEvent{protocol: "TLS", action: "ACCEPT", target: identity, destination: destination})
+	gateway.record(networkEvent{protocol: "TLS", action: "ACCEPT", target: identity, destination: destination})
 
 	connection.SetDeadline(time.Time{})
 

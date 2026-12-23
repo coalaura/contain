@@ -66,14 +66,14 @@ func (gateway *Gateway) routeHTTPS(guest, upstream net.Conn, destination netip.A
 
 	buffered, hostname, err := readNetworkClientHello(guest)
 	if err != nil {
-		gateway.logger.record(networkEvent{protocol: "TLS", action: "ERROR", destination: destination, reason: "ClientHello inspection failed"})
+		gateway.record(networkEvent{protocol: "TLS", action: "ERROR", destination: destination, reason: "ClientHello inspection failed"})
 
 		return
 	}
 
 	guest.SetReadDeadline(time.Time{})
 
-	if gateway.credentials.intercepts(hostname) {
+	if gateway.service.credentials.intercepts(hostname) {
 		connection := &networkTLSReplay{Conn: guest, pending: buffered}
 		gateway.interceptHTTPS(connection, upstream, destination)
 

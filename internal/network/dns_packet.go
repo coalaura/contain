@@ -16,7 +16,7 @@ const dnsRequestConcurrency = 128
 func (gateway *Gateway) forwardDNSPacket(packet []byte, parsed networkPacket) {
 	gateway.mutex.Lock()
 
-	if gateway.closed || gateway.ctx.Err() != nil {
+	if gateway.ctx.Err() != nil {
 		gateway.mutex.Unlock()
 
 		return
@@ -27,7 +27,7 @@ func (gateway *Gateway) forwardDNSPacket(packet []byte, parsed networkPacket) {
 	default:
 		gateway.mutex.Unlock()
 
-		gateway.logger.record(networkEvent{
+		gateway.record(networkEvent{
 			protocol:    "DNS",
 			action:      "DROP",
 			destination: netip.AddrPortFrom(parsed.destination, parsed.port),

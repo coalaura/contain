@@ -43,7 +43,8 @@ type networkLogger struct {
 	suppressed uint64
 }
 
-func (logger *networkLogger) record(event networkEvent) {
+func (gateway *Gateway) record(event networkEvent) {
+	logger := gateway.service.logger
 	if logger == nil {
 		return
 	}
@@ -73,6 +74,7 @@ func (logger *networkLogger) record(event networkEvent) {
 	logger.buffer = append(logger.buffer, ' ')
 	logger.buffer = append(logger.buffer, event.action...)
 
+	logger.field("session", gateway.sessionID)
 	logger.field("target", event.target)
 
 	if event.source.IsValid() {
@@ -161,7 +163,7 @@ func (logger *networkLogger) flushSuppressed(now time.Time) {
 
 func (gateway *Gateway) logConnection(protocol string, destination netip.AddrPort, err error) {
 	action, reason := networkLogResult(err)
-	gateway.logger.record(networkEvent{protocol: protocol, action: action, destination: destination, reason: reason})
+	gateway.record(networkEvent{protocol: protocol, action: action, destination: destination, reason: reason})
 }
 
 func (gateway *Gateway) logTransportEnd(stage string, err error) {
@@ -179,11 +181,11 @@ func (gateway *Gateway) logTransportEnd(stage string, err error) {
 		action = "CLOSED"
 	}
 
-	gateway.logger.record(networkEvent{protocol: "GATEWAY", action: action, target: stage, reason: reason})
+	gateway.record(networkEvent{protocol: "GATEWAY", action: action, target: stage, reason: reason})
 }
 
 func (gateway *Gateway) logDNS(query *dnsmessage.Message, response []byte, started time.Time, source string) {
-	if gateway.logger == nil || len(response) < 4 {
+	if gateway.service.logger == nil || len(response) < 4 {
 		return
 	}
 
@@ -197,7 +199,7 @@ func (gateway *Gateway) logDNS(query *dnsmessage.Message, response []byte, start
 		action = "ERROR"
 	}
 
-	gateway.logger.record(networkEvent{
+	gateway.record(networkEvent{
 		protocol:  "DNS",
 		action:    action,
 		target:    strings.TrimSuffix(query.Questions[0].Name.String(), "."),
@@ -217,7 +219,7 @@ func (gateway *Gateway) logPacketDrop(parsed networkPacket, err error) {
 			reason = string(packetError)
 		}
 
-		gateway.logger.record(networkEvent{
+		gateway.record(networkEvent{
 			protocol:    "PACKET",
 			action:      "DROP",
 			source:      parsed.source,

@@ -37,7 +37,12 @@ func initializeGuestNetwork(ctx context.Context, con *console) error {
 	command := guestNetworkCommand
 
 	if imageOwner == nil {
-		command += " && " + guestResizeCommand + " --network"
+		if config.Machine.Network.Mode == "closed" {
+			// A single-session VM already has its own network namespace.
+			command += " && ip link set lo up"
+		} else {
+			command += " && " + guestResizeCommand + " --network"
+		}
 	}
 
 	err := con.runShell(ctx, command)
