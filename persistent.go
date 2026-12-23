@@ -73,18 +73,19 @@ type imageSupervisor struct {
 }
 
 type imageSession struct {
-	id        string
-	conn      net.Conn
-	output    sessionwire.Writer
-	events    chan sessionwire.Frame
-	cleaned   chan sessionwire.Frame
-	stop      chan struct{}
-	once      sync.Once
-	ports     []int
-	mounts    []sessionwire.Mount
-	finished  bool
-	failure   error
-	temporary string
+	id           string
+	conn         net.Conn
+	output       sessionwire.Writer
+	events       chan sessionwire.Frame
+	cleaned      chan sessionwire.Frame
+	stop         chan struct{}
+	stopDeadline time.Time
+	once         sync.Once
+	ports        []int
+	mounts       []sessionwire.Mount
+	finished     bool
+	failure      error
+	temporary    string
 }
 
 type deadlineWriter struct {
@@ -95,9 +96,10 @@ type deadlineWriter struct {
 var imageOwner *imageSupervisor
 
 func (writer deadlineWriter) Write(data []byte) (int, error) {
-	deadline := writer.deadline
-	if deadline.IsZero() {
-		deadline = time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(sessionWriteTimeout)
+
+	if !writer.deadline.IsZero() && writer.deadline.Before(deadline) {
+		deadline = writer.deadline
 	}
 
 	err := writer.conn.SetWriteDeadline(deadline)
@@ -110,6 +112,7 @@ func (writer deadlineWriter) Write(data []byte) (int, error) {
 
 func (client *imageSession) close() {
 	client.once.Do(func() {
+		client.stopDeadline = time.Now().Add(sessionCleanupGrace)
 		close(client.stop)
 	})
 }
@@ -239,6 +242,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 
 	event, deliveryErr := owner.runSession(client, &request, terminalLog)
 	if event.Kind != "cleaned" {
+		client.output.Output = deadlineWriter{conn: conn, deadline: time.Now().Add(sessionWriteTimeout)}
 		client.output.Write(sessionwire.Frame{Kind: "error", Error: deliveryErr.Error()})
 
 		return
@@ -247,7 +251,6 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 	// Bound the entire drain, rather than allowing every queued frame its
 	// own deadline when a frontend has stopped consuming output.
 	deliveryErr = errors.Join(deliveryErr, client.drain(terminalLog, time.Now().Add(shutdownGrace)))
-	client.output.Output = deadlineWriter{conn: conn}
 
 	last := owner.finished(client)
 	if last {
@@ -256,7 +259,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 			if owner.result != nil {
 				deliveryErr = errors.Join(deliveryErr, fmt.Errorf("VM shutdown: %w", owner.result))
 			}
-		case <-time.After(hostShutdownGrace + processShutdownGrace + 4*shutdownGrace):
+		case <-time.After(time.Until(session.requestedAt.Add(supervisorShutdownGrace))):
 			deliveryErr = errors.Join(deliveryErr, errors.New("image VM shutdown exceeded deadline"))
 		}
 	}
@@ -275,6 +278,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 		}
 	}
 
+	client.output.Output = deadlineWriter{conn: conn, deadline: time.Now().Add(sessionWriteTimeout)}
 	client.output.Write(event)
 }
 
@@ -284,12 +288,20 @@ func (owner *imageSupervisor) runSession(client *imageSession, request *joinRequ
 		return event, err
 	}
 
-	// Give PID 1 a chance to stop its relays before interrupting their sockets.
-	// An unconfirmed teardown still closes the gateway and revokes FUSE access.
+	// After PID 1 stops its relays (or times out), revoke shares and close
+	// the gateway independently so a stuck socket cannot delay filesystem cleanup.
 	defer func() {
-		networkErr := gateway.Close()
+		var (
+			closing    sync.WaitGroup
+			networkErr error
+			releaseErr error
+		)
 
-		var releaseErr error
+		if gateway != nil {
+			closing.Go(func() {
+				networkErr = gateway.Close()
+			})
+		}
 
 		if owner.fuse != nil {
 			releaseErr = owner.fuse.release(client.mounts)
@@ -299,6 +311,7 @@ func (owner *imageSupervisor) runSession(client *imageSession, request *joinRequ
 			releaseErr = owner.release(client)
 		}
 
+		closing.Wait()
 		result = errors.Join(result, networkErr, releaseErr)
 	}()
 
@@ -376,13 +389,14 @@ func (owner *imageSupervisor) waitSession(client *imageSession, terminalLog io.W
 			return event, deliveryErr
 		case <-stop:
 			stop = nil
+			client.output.Output = deadlineWriter{conn: client.conn, deadline: client.stopDeadline}
 
 			err := owner.guest.Write(sessionwire.Frame{Kind: "close", ID: client.id})
 			if err != nil {
 				return sessionwire.Frame{}, errors.Join(deliveryErr, fmt.Errorf("request session cleanup: %w", err))
 			}
 
-			deadline = time.After(30 * time.Second)
+			deadline = time.After(time.Until(client.stopDeadline))
 		case <-deadline:
 			return sessionwire.Frame{}, errors.Join(deliveryErr, errors.New("session teardown unconfirmed; remaining resources quarantined until VM shutdown"))
 		case <-session.ctx.Done():
@@ -504,7 +518,14 @@ func (owner *imageSupervisor) attach(client *imageSession, mounts []mount.Mount)
 }
 
 func (owner *imageSupervisor) release(client *imageSession) error {
-	ctx, cancel := context.WithTimeout(session.ctx, 30*time.Second)
+	// Guest teardown and device removal share one deadline on disconnect.
+	deadline := time.Now().Add(sessionCleanupGrace)
+
+	if channelClosed(client.stop) {
+		deadline = client.stopDeadline
+	}
+
+	ctx, cancel := context.WithDeadline(session.ctx, deadline)
 	defer cancel()
 
 	for _, port := range client.ports {
@@ -760,7 +781,7 @@ func runImageOwner(ctx context.Context, snapshots []snapshot.Snapshot) error {
 
 	select {
 	case <-completed:
-	case <-time.After(15 * time.Second):
+	case <-time.After(sessionShutdownGrace):
 		result = errors.Join(result, errors.New("session transports did not close after VM shutdown"))
 	}
 

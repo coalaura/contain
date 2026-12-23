@@ -215,7 +215,7 @@ func runFrontend(ctx context.Context) (result error) {
 			stopInput()
 
 			// Allow the supervisor's grace period and bounded cleanup to complete.
-			timer = time.NewTimer(hostShutdownGrace + 2*processShutdownGrace + 4*shutdownGrace)
+			timer = time.NewTimer(supervisorShutdownGrace)
 			deadline = timer.C
 		case <-deadline:
 			killErr := cmd.Process.Kill()
@@ -362,10 +362,7 @@ func supervisorResult(err error, failures <-chan error) error {
 
 func reportSessionError(err error) {
 	report := func() {
-		_, cleanupFailed := errors.AsType[*processCleanupError](err)
-		if cleanupFailed {
-			log.Errorln(err)
-		} else if errors.Is(err, context.Canceled) {
+		if errors.Is(err, context.Canceled) && !errors.Is(err, errFuseShutdown) {
 			log.Infoln("Session canceled.")
 		} else {
 			log.Errorln(err)

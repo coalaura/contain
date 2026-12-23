@@ -7,10 +7,26 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/coalaura/contain/internal/network"
+	"github.com/coalaura/contain/internal/openvmm"
 	"github.com/coalaura/contain/internal/terminal"
 )
 
-const hostShutdownGrace = 30 * time.Second
+const (
+	shutdownGrace        = 2 * time.Second
+	networkShutdownGrace = 10 * time.Second
+	hostShutdownGrace    = 30 * time.Second
+	sessionCleanupGrace  = 30 * time.Second
+	sessionWriteTimeout  = 5 * time.Second
+
+	// Allow one graceful poweroff, native stop and gateway drain, then
+	// FUSE shutdown, stdout/stderr flushes and supervisor exit.
+	supervisorShutdownGrace = hostShutdownGrace + openvmm.StopTimeout + network.ShutdownTimeout + 4*shutdownGrace
+
+	// The last session also waits for the VM before receiving its exit frame.
+	sessionShutdownGrace  = sessionCleanupGrace + network.ShutdownTimeout + shutdownGrace + sessionWriteTimeout
+	frontendShutdownGrace = sessionShutdownGrace + supervisorShutdownGrace
+)
 
 func waitHostShutdown(ctx context.Context, requested, exited <-chan struct{}, ready <-chan *terminal.Resize, output io.Writer, grace time.Duration, requestedAt *time.Time, logger *slog.Logger) error {
 	select {

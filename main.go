@@ -215,9 +215,8 @@ func main() {
 
 	exitCode := 0
 	guestExit, guestExited := errors.AsType[guestExitError](err)
-	_, cleanupFailed := errors.AsType[*processCleanupError](err)
 
-	if cleanupFailed {
+	if errors.Is(err, errFuseShutdown) {
 		reportSessionError(err)
 		exitCode = 1
 	} else if session != nil && session.failure != nil {

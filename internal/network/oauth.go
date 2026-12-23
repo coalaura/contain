@@ -15,12 +15,14 @@ const oauthRefreshMargin = time.Minute
 type oauthFailure string
 
 type oauthCredential struct {
-	auth          networkAuth
-	gate          chan struct{}
-	loaded        bool
-	failedSession string
-	retryAfter    time.Time
-	failure       error
+	auth   networkAuth
+	gate   chan struct{}
+	loaded bool
+}
+
+type oauthBackoff struct {
+	retryAfter time.Time
+	failure    error
 }
 
 type oauthClaims struct {
@@ -59,8 +61,14 @@ func (credential *oauthCredential) authorization(ctx context.Context, store *oau
 		return networkAuth{}, gateway.ctx.Err()
 	}
 
-	if credential.failedSession == gateway.sessionID && time.Now().Before(credential.retryAfter) {
-		return networkAuth{}, credential.failure
+	// Provider gates serialize refreshes across sessions. Different providers
+	// can still access the same gateway's backoff map concurrently.
+	gateway.mutex.Lock()
+	backoff := gateway.oauthBackoff[name]
+	gateway.mutex.Unlock()
+
+	if time.Now().Before(backoff.retryAfter) {
+		return networkAuth{}, backoff.failure
 	}
 
 	if credential.loaded && oauthFresh(credential.auth) {
@@ -72,9 +80,14 @@ func (credential *oauthCredential) authorization(ctx context.Context, store *oau
 		// Refresh uses this session's DNS grants and sockets. Keep backoff
 		// local even when a transport error hides the cancellation cause.
 		if ctx.Err() == nil && gateway.ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			credential.failedSession = gateway.sessionID
-			credential.failure = err
-			credential.retryAfter = time.Now().Add(30 * time.Second)
+			gateway.mutex.Lock()
+
+			if gateway.oauthBackoff == nil {
+				gateway.oauthBackoff = make(map[string]oauthBackoff, 2)
+			}
+
+			gateway.oauthBackoff[name] = oauthBackoff{retryAfter: time.Now().Add(30 * time.Second), failure: err}
+			gateway.mutex.Unlock()
 		}
 
 		return networkAuth{}, err
@@ -82,8 +95,6 @@ func (credential *oauthCredential) authorization(ctx context.Context, store *oau
 
 	credential.auth = auth
 	credential.loaded = true
-	credential.failure = nil
-	credential.retryAfter = time.Time{}
 
 	return auth, nil
 }

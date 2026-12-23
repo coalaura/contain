@@ -23,11 +23,6 @@ import (
 	"github.com/coalaura/contain/internal/vmrpc"
 )
 
-const (
-	shutdownGrace        = 2 * time.Second
-	networkShutdownGrace = 10 * time.Second
-)
-
 type machineBoot struct {
 	cmdline     string
 	legacyBlock bool
@@ -107,8 +102,7 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 
 	err = runOpenVMM(ctx, sessionID, output, networkOutput, logger, mounts, snapshots, command, temporary, cacheMaintained)
 
-	_, unsafe := errors.AsType[*processCleanupError](err)
-	if unsafe {
+	if errors.Is(err, errFuseShutdown) {
 		// The OS releases locks when the supervisor exits, even if a worker is
 		// stuck in the kernel. Leave a fail-closed marker in the existing lock.
 		_, markErr := lock.WriteString("OpenVMM cleanup could not be confirmed. Verify workers have exited before clearing this file.\n")
@@ -143,21 +137,13 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		return startupCtx.Err()
 	}
 
-	cleanupSafe := true
-
-	cleanupIfSafe := func(cleanup func()) {
-		if cleanupSafe {
-			cleanup()
-		}
-	}
-
 	temporaryStorage, err := prepareHostTemporary()
 	if err != nil {
 		return err
 	}
 
 	defer func() {
-		if cleanupSafe {
+		if !errors.Is(result, errFuseShutdown) {
 			result = errors.Join(result, temporaryStorage.close())
 		}
 	}()
@@ -183,9 +169,18 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		return err
 	}
 
-	authority, err := network.LoadAuthority(config.Machine.Directory)
-	if err != nil {
-		return fmt.Errorf("load network CA: %w", err)
+	var (
+		authority *network.Authority
+		publicCA  []byte
+	)
+
+	if config.Machine.Network.Mode != "closed" {
+		authority, err = network.LoadAuthority(config.Machine.Directory)
+		if err != nil {
+			return fmt.Errorf("load network CA: %w", err)
+		}
+
+		publicCA = authority.PublicCertificate()
 	}
 
 	adapter := ""
@@ -217,7 +212,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	}
 
 	defer func() {
-		if cleanupSafe {
+		if !errors.Is(result, errFuseShutdown) {
 			result = errors.Join(result, service.Close())
 		}
 	}()
@@ -248,11 +243,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		}
 
 		defer func() {
-			closeErr := server.close()
-			if closeErr != nil {
-				cleanupSafe = false
-				result = errors.Join(result, closeErr)
-			}
+			result = errors.Join(result, server.close())
 		}()
 
 		if imageOwner != nil {
@@ -272,30 +263,30 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		return err
 	}
 
-	defer cleanupIfSafe(cleanup)
+	defer cleanup()
 
 	healthAddress, cleanupHealth, err := consoleAddress()
 	if err != nil {
 		return err
 	}
 
-	defer cleanupIfSafe(cleanupHealth)
+	defer cleanupHealth()
 
 	logStartupStep(timer, "Preparing guest environment...")
 
-	helperDirectory, cleanupHelper, err := prepareGuestHelper(config.Machine.Directory, authority.PublicCertificate(), cacheMaintained, guestMounts)
+	helperDirectory, cleanupHelper, err := prepareGuestHelper(config.Machine.Directory, publicCA, cacheMaintained, guestMounts)
 	if err != nil {
 		return err
 	}
 
-	defer cleanupIfSafe(cleanupHelper)
+	defer cleanupHelper()
 
 	resizeAddress, cleanupResize, err := consoleAddress()
 	if err != nil {
 		return err
 	}
 
-	defer cleanupIfSafe(cleanupResize)
+	defer cleanupResize()
 
 	if startupCtx.Err() != nil {
 		return startupCtx.Err()
@@ -310,7 +301,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		return err
 	}
 
-	defer cleanupIfSafe(cleanupSnapshots)
+	defer cleanupSnapshots()
 
 	boot, err := guestBoot(config.Machine.Initrd)
 	if err != nil {
@@ -334,14 +325,14 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 			return err
 		}
 
-		defer cleanupIfSafe(cleanupRPC)
+		defer cleanupRPC()
 
 		sessionsAddress, cleanupSessions, err = privateConsoleAddress()
 		if err != nil {
 			return err
 		}
 
-		defer cleanupIfSafe(cleanupSessions)
+		defer cleanupSessions()
 
 		args = []string{"--rpc", "path=" + rpcAddress + ",transport=ttrpc"}
 	} else {
@@ -422,19 +413,9 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		stopProcess()
 		<-exited
 
-		if networkErr != nil {
-			cleanupSafe = false
-
-			result = errors.Join(result, &processCleanupError{err: networkErr})
-		}
-
-		_, unsafe := errors.AsType[*processCleanupError](processErr)
-		if unsafe {
-			cleanupSafe = false
-			result = errors.Join(result, processErr)
-
-			return
-		}
+		// Run only returns once native VM execution has stopped. A gateway
+		// timeout is reportable but does not retain the image or its shares.
+		result = errors.Join(result, networkErr)
 
 		warnDiskUsage(output)
 	}()

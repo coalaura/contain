@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"time"
 
 	"github.com/coalaura/contain/internal/sessionwire"
 )
@@ -51,11 +50,10 @@ func runSharedGuest(ctx context.Context, con *console, address string, exited <-
 		session.requestShutdown()
 	}
 
+	// The host shutdown controller owns escalation from the original request.
 	select {
 	case <-exited:
 		return errors.Join(err, *processErr)
-	case <-time.After(hostShutdownGrace + processShutdownGrace):
-		return errors.Join(err, errors.New("image VM shutdown exceeded deadline"))
 	case <-session.ctx.Done():
 		return errors.Join(err, session.ctx.Err())
 	}

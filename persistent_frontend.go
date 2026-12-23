@@ -190,7 +190,7 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 				return fmt.Errorf("request session cleanup: %w", err)
 			}
 
-			timer = time.NewTimer(45 * time.Second)
+			timer = time.NewTimer(frontendShutdownGrace)
 			deadline = timer.C
 		case <-deadline:
 			return errors.New("session cleanup timed out; image supervisor retains any unconfirmed devices")

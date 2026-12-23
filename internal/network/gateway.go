@@ -36,7 +36,7 @@ const (
 	networkIdle             = 2 * time.Minute
 	networkDialTimeout      = 10 * time.Second
 	networkHeartbeatTimeout = 20 * time.Second
-	networkShutdownTimeout  = 5 * time.Second
+	ShutdownTimeout         = 5 * time.Second
 )
 
 type Service struct {
@@ -48,7 +48,6 @@ type Service struct {
 	logger      *networkLogger
 	mutex       sync.Mutex
 	nextPort    uint32
-	closed      bool
 	gateways    map[*Gateway]struct{}
 }
 
@@ -58,6 +57,7 @@ type Gateway struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	policy       *networkPolicy
+	oauthBackoff map[string]oauthBackoff
 	dnsQueries   map[string]*dnsQueryFlight
 	dnsRequests  chan struct{}
 	dnsBuffers   chan []byte
@@ -194,38 +194,29 @@ func (service *Service) Path() string {
 
 func (service *Service) Close() error {
 	// The FUSE listener shares this directory until VM cleanup.
-	err := service.Shutdown()
-	if err != nil {
-		return err
-	}
-
-	return os.RemoveAll(service.directory)
+	return errors.Join(service.Shutdown(), os.RemoveAll(service.directory))
 }
 
 func (service *Service) Shutdown() error {
+	// Take ownership once. Close also handles startup failures, but must
+	// never restart a drain that already timed out at VM exit.
 	service.mutex.Lock()
-	service.closed = true
+	pending := service.gateways
+	service.gateways = nil
+	service.mutex.Unlock()
 
-	if len(service.gateways) == 0 {
-		service.mutex.Unlock()
-
+	if len(pending) == 0 {
 		return nil
 	}
 
-	pending := make([]*Gateway, 0, len(service.gateways))
+	// All gateways drain concurrently against a single VM-wide deadline.
+	deadline := time.After(ShutdownTimeout)
 
-	for gateway := range service.gateways {
+	for gateway := range pending {
 		gateway.cancel()
-
-		pending = append(pending, gateway)
 	}
 
-	service.mutex.Unlock()
-
-	// All gateways drain concurrently against a single VM-wide deadline.
-	deadline := time.After(networkShutdownTimeout)
-
-	for _, gateway := range pending {
+	for gateway := range pending {
 		err := gateway.wait(deadline)
 		if err != nil {
 			return err
@@ -266,7 +257,7 @@ func (gateway *Gateway) Close() error {
 
 	gateway.cancel()
 
-	return gateway.wait(time.After(networkShutdownTimeout))
+	return gateway.wait(time.After(ShutdownTimeout))
 }
 
 func (gateway *Gateway) wait(deadline <-chan time.Time) error {
@@ -274,6 +265,9 @@ func (gateway *Gateway) wait(deadline <-chan time.Time) error {
 	case <-gateway.stopped:
 		return nil
 	case <-deadline:
+		// A later VM shutdown cannot make this session's workers stop faster.
+		gateway.unregister()
+
 		return fmt.Errorf("network gateway shutdown timed out for session %s", gateway.sessionID)
 	}
 }
@@ -306,12 +300,12 @@ func (gateway *Gateway) shutdown() {
 	gateway.record(networkEvent{protocol: "GATEWAY", action: "STOP"})
 	gateway.service.logger.flush()
 	gateway.unregister()
+	close(gateway.stopped)
 }
 
 func (gateway *Gateway) unregister() {
 	gateway.service.mutex.Lock()
 	delete(gateway.service.gateways, gateway)
-	close(gateway.stopped)
 	gateway.service.mutex.Unlock()
 }
 
@@ -858,7 +852,7 @@ func (service *Service) start(ctx context.Context, sessionID string, values []st
 
 	service.mutex.Lock()
 
-	if service.closed || ctx.Err() != nil {
+	if service.gateways == nil || ctx.Err() != nil {
 		service.mutex.Unlock()
 
 		return nil, context.Canceled
@@ -908,6 +902,7 @@ func (service *Service) start(ctx context.Context, sessionID string, values []st
 		cancel()
 
 		gateway.unregister()
+		close(gateway.stopped)
 
 		return nil, fmt.Errorf("listen for vsock gateway (Unix socket path %q): %w", address, err)
 	}

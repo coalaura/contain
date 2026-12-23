@@ -630,20 +630,20 @@ func sessionPTY() (*os.File, *os.File, error) {
 }
 
 func detachSessionDevices(mounts []sessionwire.Mount) error {
+	// All devices must detach within the host's single session cleanup window.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
 	for index := range mounts {
 		if mounts[index].FuseToken != "" {
 			continue
 		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 
 		command := exec.CommandContext(ctx, "/proc/self/exe", "--session-detach", mounts[index].Tag)
 		command.Stderr = os.Stderr
 
 		err := command.Start()
 		if err != nil {
-			cancel()
-
 			return err
 		}
 
@@ -658,8 +658,6 @@ func detachSessionDevices(mounts []sessionwire.Mount) error {
 		case <-ctx.Done():
 			err = ctx.Err()
 		}
-
-		cancel()
 
 		if err != nil {
 			return fmt.Errorf("detach %s: %w", mounts[index].Tag, err)

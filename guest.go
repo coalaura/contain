@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	guestResizeCommand  = "/run/contain-resize"
-	guestHelperCommand  = "mkdir -p /run/contain-guest && mount -t virtiofs -o ro contain_guest /run/contain-guest && cp /run/contain-guest/cache.json /run/contain-cache.json && cp /run/contain-guest/tmp.json /run/contain-tmp.json && cp /run/contain-guest/resize /run/contain-resize && chmod 700 /run/contain-resize"
-	guestNetworkCommand = "bash /run/contain-guest/network.sh && umount /run/contain-guest && rmdir /run/contain-guest && export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/contain.crt"
+	guestResizeCommand = "/run/contain-resize"
+	guestHelperCommand = "mkdir -p /run/contain-guest && mount -t virtiofs -o ro contain_guest /run/contain-guest && cp /run/contain-guest/cache.json /run/contain-cache.json && cp /run/contain-guest/tmp.json /run/contain-tmp.json && cp /run/contain-guest/resize /run/contain-resize && chmod 700 /run/contain-resize"
+	guestHelperCleanup = "umount /run/contain-guest && rmdir /run/contain-guest"
 )
 
 type guestFile struct {
@@ -34,11 +34,15 @@ var guestNetworkScript []byte
 var guestResizeBinary []byte
 
 func initializeGuestNetwork(ctx context.Context, con *console) error {
-	command := guestNetworkCommand
+	mode := config.Machine.Network.Mode
+	command := "bash /run/contain-guest/network.sh " + shellQuote(mode) + " && " + guestHelperCleanup
+
+	if mode != "closed" {
+		command += " && export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/contain.crt"
+	}
 
 	if imageOwner == nil {
-		if config.Machine.Network.Mode == "closed" {
-			// A single-session VM already has its own network namespace.
+		if mode == "closed" {
 			command += " && ip link set lo up"
 		} else {
 			command += " && " + guestResizeCommand + " --network"
@@ -83,6 +87,10 @@ func prepareGuestHelper(imageDirectory string, publicCA []byte, cacheMaintained 
 	}
 
 	for _, file := range files {
+		if file.content == nil {
+			continue
+		}
+
 		err = os.WriteFile(filepath.Join(directory, file.name), file.content, file.mode)
 		if err != nil {
 			cleanup()

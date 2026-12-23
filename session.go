@@ -14,16 +14,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/coalaura/contain/internal/openvmm"
 	"github.com/coalaura/contain/internal/sessionwire"
 	"github.com/coalaura/contain/internal/terminal"
 	"github.com/coalaura/plain/minimal"
 )
 
-const (
-	supervisorArgument   = "--contain-session-supervisor"
-	processShutdownGrace = openvmm.StopTimeout
-)
+const supervisorArgument = "--contain-session-supervisor"
 
 type supervisedSession struct {
 	ctx           context.Context
@@ -51,10 +47,6 @@ type sessionEvents struct {
 	output io.Writer
 }
 
-type processCleanupError struct {
-	err error
-}
-
 // The bounded queue keeps a blocked or vanished terminal out of the VM's log
 // path. Overflow disconnects the frontend rather than blocking guest shutdown.
 type outputChunk struct {
@@ -71,14 +63,6 @@ type sessionOutput struct {
 }
 
 var session *supervisedSession
-
-func (failure *processCleanupError) Error() string {
-	return "OpenVMM termination could not be confirmed; session resources retained: " + failure.err.Error()
-}
-
-func (failure *processCleanupError) Unwrap() error {
-	return failure.err
-}
 
 func (events *sessionEvents) Write(data []byte) (int, error) {
 	events.mutex.Lock()

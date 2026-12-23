@@ -36,6 +36,8 @@ type fuseExport struct {
 	done      chan struct{}
 }
 
+var errFuseShutdown = errors.New("FUSE workers did not stop; session resources retained")
+
 func (server *fuseServer) attach(mounts []mount.Mount) ([]sessionwire.Mount, error) {
 	server.mutex.Lock()
 	defer server.mutex.Unlock()
@@ -240,7 +242,7 @@ func (server *fuseServer) close() error {
 	case <-done:
 		return nil
 	case <-time.After(shutdownGrace):
-		return &processCleanupError{err: errors.New("FUSE workers did not stop")}
+		return errFuseShutdown
 	}
 }
 
