@@ -45,7 +45,7 @@ func mountFuse(share *sessionwire.Mount, target string, flags uintptr, relays ma
 	}
 
 	if relays != nil {
-		relays[pid] = share.Path
+		relays[pid] = "FUSE relay for " + share.Path
 	}
 
 	return nil

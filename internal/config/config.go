@@ -202,14 +202,14 @@ func (c *Config) Store(paths *Paths) error {
 			"$.machine.login.password": {yaml.HeadComment(" guest console login password")},
 
 			"$.machine.network":                {yaml.HeadComment("")},
-			"$.machine.network.mode":           {yaml.HeadComment(" open (no IP/domain rules), isolated (IP/domain rules) or closed (no networking)")},
+			"$.machine.network.mode":           {yaml.HeadComment(" open (no IP/domain rules), isolated (IP/domain rules) or closed (guest loopback only)")},
 			"$.machine.network.default":        {yaml.HeadComment(" action for unmatched IPs and DNS names in isolated mode: allow or deny")},
 			"$.machine.network.allow":          {yaml.HeadComment(" IP addresses, CIDRs or exact domain names allowed in isolated mode")},
 			"$.machine.network.deny":           {yaml.HeadComment(" IP addresses, CIDRs or exact domain names blocked in isolated mode; overrides allow")},
 			"$.machine.network.credentials":    {yaml.HeadComment(" none (or empty), or opencode to inject host credentials in isolated mode")},
 			"$.machine.network.allow_loopback": {yaml.HeadComment(" allow host addresses, including loopback; still subject to network rules")},
 			"$.machine.network.allow_lan":      {yaml.HeadComment(" allow private and directly connected networks; still subject to network rules")},
-			"$.machine.network.ports":          {yaml.HeadComment(" published guest ports: '[HOST_IP:]HOST:GUEST[/tcp|udp]'; default host 127.0.0.1, protocol tcp")},
+			"$.machine.network.ports":          {yaml.HeadComment(" requested by each session: '[HOST_IP:]HOST:GUEST[/tcp|udp]'; default host 127.0.0.1, protocol tcp", " use --publish for different host bindings in concurrent sessions")},
 
 			"$.machine.dns":           {yaml.HeadComment("")},
 			"$.machine.dns.primary":   {yaml.HeadComment(" host resolver upstream: IP:port, domain:port or https://... DoH URL")},

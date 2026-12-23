@@ -2,6 +2,7 @@ package network
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -13,8 +14,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/coalaura/contain/internal/sessionwire"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -36,6 +39,16 @@ const (
 	networkHeartbeatTimeout = 20 * time.Second
 )
 
+type Service struct {
+	directory   string
+	config      Config
+	dns         DNSConfig
+	ca          *Authority
+	credentials *Credentials
+	logger      *networkLogger
+	nextPort    atomic.Uint32
+}
+
 type Gateway struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
@@ -48,8 +61,7 @@ type Gateway struct {
 	ca           *Authority
 	credentials  *Credentials
 	logger       *networkLogger
-	base         string
-	directory    string
+	endpoint     sessionwire.Network
 	listener     net.Listener
 	published    []io.Closer
 	stack        *stack.Stack
@@ -175,37 +187,46 @@ func (connection *networkIdleConn) Write(data []byte) (int, error) {
 	return connection.Conn.Write(data)
 }
 
-func (gateway *Gateway) Path() string {
-	return gateway.base
+func (service *Service) Path() string {
+	return filepath.Join(service.directory, "vsock")
+}
+
+func (service *Service) Close() error {
+	return os.RemoveAll(service.directory)
+}
+
+func (service *Service) StartSession(ctx context.Context, ports []string) (*Gateway, error) {
+	// Never recycle a VSOCK port within a VM, even after an interrupted attach.
+	endpoint := sessionwire.Network{Port: service.nextPort.Add(1), Token: rand.Text()}
+	return service.start(ctx, ports, endpoint)
+}
+
+func (service *Service) StartTemporary(ctx context.Context) (*Gateway, error) {
+	return service.start(ctx, service.config.Ports, sessionwire.Network{Port: sessionwire.NetworkPort, Token: sessionwire.NetworkHandshake})
+}
+
+func (gateway *Gateway) Endpoint() sessionwire.Network {
+	return gateway.endpoint
 }
 
 func (gateway *Gateway) Done() <-chan struct{} {
 	return gateway.done
 }
 
-func (gateway *Gateway) Close() error {
+func (gateway *Gateway) Close() {
 	gateway.mutex.Lock()
 
 	if gateway.closed {
 		gateway.mutex.Unlock()
 
-		return nil
+		return
 	}
 
 	gateway.closed = true
-	gateway.cancel()
-	gateway.listener.Close()
-
-	for _, listener := range gateway.published {
-		listener.Close()
-	}
-
-	for connection := range gateway.connections {
-		connection.Close()
-	}
-
 	gateway.mutex.Unlock()
 
+	gateway.listener.Close()
+	gateway.disconnect()
 	gateway.dnsTransport.CloseIdleConnections()
 
 	gateway.stack.Close()
@@ -215,8 +236,6 @@ func (gateway *Gateway) Close() error {
 
 	gateway.logger.record(networkEvent{protocol: "GATEWAY", action: "STOP"})
 	gateway.logger.flush()
-
-	return os.RemoveAll(gateway.directory)
 }
 
 func (gateway *Gateway) track(connection net.Conn) bool {
@@ -469,21 +488,41 @@ func (gateway *Gateway) forwardUDP(request *udp.ForwarderRequest) bool {
 	return true
 }
 
+func (gateway *Gateway) accept() (net.Conn, error) {
+	defer gateway.listener.Close()
+
+	token := make([]byte, len(gateway.endpoint.Token))
+
+	for {
+		connection, err := gateway.listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+
+		if !gateway.track(connection) {
+			return nil, net.ErrClosed
+		}
+
+		connection.SetDeadline(time.Now().Add(networkDialTimeout))
+
+		_, err = io.ReadFull(connection, token)
+		if err == nil && string(token) == gateway.endpoint.Token {
+			return connection, nil
+		}
+
+		gateway.release(connection)
+	}
+}
+
 func (gateway *Gateway) serve() {
 	defer gateway.workers.Done()
 	defer close(gateway.done)
 	defer gateway.disconnect()
 
-	connection, err := gateway.listener.Accept()
-	gateway.listener.Close()
-
+	connection, err := gateway.accept()
 	if err != nil {
 		gateway.logTransportEnd("accept", err)
 
-		return
-	}
-
-	if !gateway.track(connection) {
 		return
 	}
 
@@ -491,22 +530,7 @@ func (gateway *Gateway) serve() {
 
 	gateway.transport = connection
 
-	var handshake [8]byte
-
-	connection.SetDeadline(time.Now().Add(networkDialTimeout))
-
-	_, err = io.ReadFull(connection, handshake[:])
-	if err != nil || string(handshake[:]) != "CONTAIN1" {
-		if err == nil {
-			err = errors.New("invalid handshake")
-		}
-
-		gateway.logTransportEnd("handshake_read", err)
-
-		return
-	}
-
-	_, err = connection.Write(handshake[:])
+	_, err = io.WriteString(connection, sessionwire.NetworkHandshake)
 	if err != nil {
 		gateway.logTransportEnd("handshake_write", err)
 
@@ -702,26 +726,14 @@ func (gateway *Gateway) WaitReady(ctx context.Context) error {
 	}
 }
 
-func Start(ctx context.Context, config Config, dns DNSConfig, ca *Authority, credentials *Credentials, output io.Writer) (*Gateway, error) {
-	policy, err := compileNetworkPolicy(config)
+func NewService(config Config, dns DNSConfig, ca *Authority, credentials *Credentials, output io.Writer) (*Service, error) {
+	err := dns.Validate()
 	if err != nil {
 		return nil, err
 	}
 
-	err = dns.Validate()
-	if err != nil {
-		return nil, err
-	}
-
-	policy.dns = newDNSCache()
-
-	if policy.inspectHTTPS && (ca == nil || credentials == nil) {
+	if config.InspectHTTPS() && (ca == nil || credentials == nil) {
 		return nil, errors.New("HTTPS credential interception requires an authority and credentials")
-	}
-
-	err = policy.refreshLocal()
-	if err != nil {
-		return nil, fmt.Errorf("inspect host networks: %w", err)
 	}
 
 	// Keep Unix socket paths short even when the image directory is deeply nested.
@@ -737,13 +749,40 @@ func Start(ctx context.Context, config Config, dns DNSConfig, ca *Authority, cre
 		return nil, err
 	}
 
-	base := filepath.Join(directory, "vsock")
-	address := base + "_" + strconv.Itoa(networkPort)
+	service := &Service{
+		directory:   directory,
+		config:      config,
+		dns:         dns,
+		ca:          ca,
+		credentials: credentials,
+		logger:      newNetworkLogger(output),
+	}
+
+	service.nextPort.Store(sessionwire.FusePort)
+
+	return service, nil
+}
+
+func (service *Service) start(ctx context.Context, ports []string, endpoint sessionwire.Network) (*Gateway, error) {
+	config := service.config
+	config.Ports = ports
+
+	policy, err := compileNetworkPolicy(config)
+	if err != nil {
+		return nil, err
+	}
+
+	policy.dns = newDNSCache()
+
+	err = policy.refreshLocal()
+	if err != nil {
+		return nil, fmt.Errorf("inspect host networks: %w", err)
+	}
+
+	address := service.Path() + "_" + strconv.FormatUint(uint64(endpoint.Port), 10)
 
 	listener, err := net.Listen("unix", address)
 	if err != nil {
-		os.RemoveAll(directory)
-
 		return nil, fmt.Errorf("listen for vsock gateway (Unix socket path %q): %w", address, err)
 	}
 
@@ -753,15 +792,14 @@ func Start(ctx context.Context, config Config, dns DNSConfig, ca *Authority, cre
 		ctx:         ctx,
 		cancel:      cancel,
 		policy:      policy,
-		dns:         dns,
+		dns:         service.dns,
 		dnsQueries:  make(map[string]*dnsQueryFlight, dnsQueryConcurrency),
 		dnsRequests: make(chan struct{}, dnsRequestConcurrency),
 		dnsBuffers:  make(chan []byte, dnsQueryConcurrency),
-		ca:          ca,
-		credentials: credentials,
-		logger:      newNetworkLogger(output),
-		base:        base,
-		directory:   directory,
+		ca:          service.ca,
+		credentials: service.credentials,
+		logger:      service.logger,
+		endpoint:    endpoint,
 		listener:    listener,
 		ready:       make(chan struct{}),
 		done:        make(chan struct{}),

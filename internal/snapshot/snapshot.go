@@ -34,8 +34,8 @@ func Resolve(configured []Config, mounts []mount.Mount) ([]Snapshot, error) {
 			return nil, fmt.Errorf("snapshots[%d].guest: %w", index, err)
 		}
 
-		if target == "/workspace" {
-			return nil, fmt.Errorf("snapshots[%d].guest cannot replace /workspace; choose a subdirectory or file", index)
+		if target == "/workspace" || target == "/projects" {
+			return nil, fmt.Errorf("snapshots[%d].guest cannot replace %s; choose a subdirectory or file", index, target)
 		}
 
 		for previous := range snapshots {

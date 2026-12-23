@@ -211,16 +211,29 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	logStartupStep(timer, "Starting network gateway...")
 
-	gateway, err := network.Start(ctx, config.Machine.Network, config.Machine.DNS, authority, credentials, networkOutput)
+	service, err := network.NewService(config.Machine.Network, config.Machine.DNS, authority, credentials, networkOutput)
 	if err != nil {
 		return err
 	}
 
 	defer func() {
 		if cleanupSafe {
-			gateway.Close()
+			result = errors.Join(result, service.Close())
 		}
 	}()
+
+	var gateway *network.Gateway
+
+	if imageOwner != nil {
+		imageOwner.network = service
+	} else {
+		gateway, err = service.StartTemporary(ctx)
+		if err != nil {
+			return err
+		}
+
+		defer gateway.Close()
+	}
 
 	exports := mounts
 
@@ -242,7 +255,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 			fuseDisconnected = make(chan string, 1)
 		}
 
-		server, listenErr := startFuseServer(gateway.Path(), fuseDisconnected)
+		server, listenErr := startFuseServer(service.Path(), fuseDisconnected)
 		if listenErr != nil {
 			return fmt.Errorf("start FUSE relay: %w", listenErr)
 		}
@@ -345,7 +358,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 		args = []string{"--rpc", "path=" + rpcAddress + ",transport=ttrpc"}
 	} else {
-		args, err = openVMMArgs(boot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, gateway.Path(), exports, temporary)
+		args, err = openVMMArgs(boot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, service.Path(), exports, temporary)
 		if err != nil {
 			return err
 		}
@@ -426,7 +439,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		imageOwner.rpc = vmrpc.New(connection)
 		defer imageOwner.rpc.Close()
 
-		configuration := persistentVMConfig(boot, address, healthAddress, resizeAddress, sessionsAddress, helperDirectory, snapshotDirectory, gateway.Path())
+		configuration := persistentVMConfig(boot, address, healthAddress, resizeAddress, sessionsAddress, helperDirectory, snapshotDirectory, service.Path())
 
 		err = imageOwner.rpc.Call("CreateVM", vmrpc.Bytes(1, configuration))
 		if err != nil {
@@ -530,9 +543,11 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		}
 	}
 
-	err = gateway.WaitReady(startupCtx)
-	if err != nil {
-		return err
+	if gateway != nil {
+		err = gateway.WaitReady(startupCtx)
+		if err != nil {
+			return err
+		}
 	}
 
 	if adapter == "opencode" {
@@ -563,7 +578,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		startupComplete = true
 		timer.Done()
 
-		return runSharedGuest(consoleCtx, con, sessionsAddress, gateway.Done(), exited, &processErr)
+		return runSharedGuest(consoleCtx, con, sessionsAddress, exited, &processErr)
 	}
 
 	err = con.runShell(startupCtx, sessionTerminalScript(session.terminal))

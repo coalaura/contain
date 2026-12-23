@@ -15,7 +15,10 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 )
 
-var publishAddress = netip.MustParseAddr("192.0.2.3")
+var (
+	publishAddress = netip.MustParseAddr("192.0.2.3")
+	publishListen  net.ListenConfig
+)
 
 func (gateway *Gateway) publishPorts(values []string) error {
 	ports, err := ResolvePorts(values)
@@ -33,7 +36,7 @@ func (gateway *Gateway) publishPorts(values []string) error {
 		}
 
 		if port.Protocol == "udp" {
-			listener, err := net.ListenUDP(protocol, net.UDPAddrFromAddrPort(port.Host))
+			listener, err := publishListen.ListenPacket(gateway.ctx, protocol, port.Host.String())
 			if err != nil {
 				return fmt.Errorf("publish %s/udp: %w", port.Host, err)
 			}
@@ -41,10 +44,10 @@ func (gateway *Gateway) publishPorts(values []string) error {
 			gateway.published = append(gateway.published, listener)
 
 			gateway.workers.Go(func() {
-				gateway.servePublishedUDP(listener, port)
+				gateway.servePublishedUDP(listener.(*net.UDPConn), port)
 			})
 		} else {
-			listener, err := net.Listen(protocol, port.Host.String())
+			listener, err := publishListen.Listen(gateway.ctx, protocol, port.Host.String())
 			if err != nil {
 				return fmt.Errorf("publish %s/tcp: %w", port.Host, err)
 			}

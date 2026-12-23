@@ -429,7 +429,11 @@ func sessionInit() (result error) {
 		}
 	}()
 
-	relays := make(map[int]string, len(request.Mounts))
+	// unshare(CLONE_NEWNET) is thread-local. Keep the network relay and shell
+	// launches on this thread and retire it when session init exits.
+	runtime.LockOSThread()
+
+	relays := make(map[int]string, len(request.Mounts)+1)
 
 	err = setupSessionMounts(&request, relays)
 	if err != nil {
@@ -446,7 +450,7 @@ func sessionInit() (result error) {
 	defer streams.close()
 
 	command.Dir = request.Directory
-	command.Env = request.Terminal.Environment(os.Environ())
+	command.Env = append(request.Terminal.Environment(os.Environ()), "XDG_RUNTIME_DIR=/run/user/0")
 
 	err = command.Start()
 	if err != nil {
@@ -495,11 +499,11 @@ func sessionInit() (result error) {
 			return waitErr
 		}
 
-		if target, relay := relays[child]; relay {
+		if name, relay := relays[child]; relay {
 			if waited.Signaled() {
-				relayErr = fmt.Errorf("FUSE relay for %s terminated unexpectedly: %s", target, waited.Signal())
+				relayErr = fmt.Errorf("%s terminated unexpectedly: %s", name, waited.Signal())
 			} else {
-				relayErr = fmt.Errorf("FUSE relay for %s exited unexpectedly with status %d", target, waited.ExitStatus())
+				relayErr = fmt.Errorf("%s exited unexpectedly with status %d", name, waited.ExitStatus())
 			}
 		} else if child == pid {
 			status = waited.ExitStatus()

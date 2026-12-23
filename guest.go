@@ -34,7 +34,13 @@ var guestNetworkScript []byte
 var guestResizeBinary []byte
 
 func initializeGuestNetwork(ctx context.Context, con *console) error {
-	err := con.runShell(ctx, guestNetworkCommand)
+	command := guestNetworkCommand
+
+	if imageOwner == nil {
+		command += " && " + guestResizeCommand + " --network"
+	}
+
+	err := con.runShell(ctx, command)
 	if err != nil {
 		return fmt.Errorf("initialize guest networking: %w", err)
 	}

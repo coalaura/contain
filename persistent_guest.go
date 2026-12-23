@@ -9,8 +9,8 @@ import (
 	"github.com/coalaura/contain/internal/sessionwire"
 )
 
-func runSharedGuest(ctx context.Context, con *console, address string, networkDone, exited <-chan struct{}, processErr *error) error {
-	err := con.runShell(ctx, "mkdir -p /projects /root/.config /root/.local && modprobe virtiofs && /run/contain-resize --sessions")
+func runSharedGuest(ctx context.Context, con *console, address string, exited <-chan struct{}, processErr *error) error {
+	err := con.runShell(ctx, "mkdir -p /root/.config /root/.local && modprobe virtiofs && /run/contain-resize --sessions")
 	if err != nil {
 		return err
 	}
@@ -45,9 +45,6 @@ func runSharedGuest(ctx context.Context, con *console, address string, networkDo
 	case <-session.requested:
 	case <-exited:
 	case <-ctx.Done():
-	case <-networkDone:
-		err = errors.New("VM-wide network gateway disconnected")
-		session.requestShutdown()
 	case err = <-guestDone:
 		session.requestShutdown()
 	case err = <-transportFailed:

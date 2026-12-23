@@ -34,7 +34,16 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 
 	progress.Step("Connecting to image supervisor...")
 
-	conn, err := connectImage(ctx, joinRequest{Signature: signature, Mounts: mounts, Command: command, Interactive: interactive, Terminal: terminal.DetectCapabilities()})
+	join := joinRequest{
+		Signature:   signature,
+		Ports:       config.Machine.Network.Ports,
+		Mounts:      mounts,
+		Command:     command,
+		Interactive: interactive,
+		Terminal:    terminal.DetectCapabilities(),
+	}
+
+	conn, err := connectImage(ctx, join)
 	if err != nil {
 		return fmt.Errorf("start image session: %w", err)
 	}

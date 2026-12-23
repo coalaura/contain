@@ -34,20 +34,33 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 		return err
 	}
 
-	operation = "private /workspace"
+	roots := [...]string{"/workspace", "/projects"}
 
-	err = mountWorkspace(request.Snapshots)
-	if err != nil {
-		return err
+	for _, root := range roots {
+		operation = "private " + root
+
+		err = mountWorkspace(root, request.Snapshots)
+		if err != nil {
+			return err
+		}
 	}
 
-	// FUSE relays need /dev/fuse before the private device tree hides it.
+	// FUSE relays need the initial network namespace for VSOCK and /dev/fuse.
 	operation = "session shares"
 
 	err = mountSessionShares(request.Mounts, relays)
 	if err != nil {
 		return err
 	}
+
+	operation = "private network"
+
+	pid, err := startGuestNetwork(request.Network, true)
+	if err != nil {
+		return err
+	}
+
+	relays[pid] = "network relay"
 
 	// Hide the broker's backing directories from every session, including those
 	// using memory or host storage. The current session retains its /tmp bind.
@@ -61,6 +74,11 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 	operation = "private /run"
 
 	err = unix.Mount("tmpfs", "/run", "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=0755,size=256m")
+	if err != nil {
+		return err
+	}
+
+	err = os.MkdirAll("/run/user/0", 0700)
 	if err != nil {
 		return err
 	}
@@ -150,7 +168,15 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 		return err
 	}
 
-	readonly := []string{"/sys", "/proc/sys", "/proc/sysrq-trigger"}
+	// sysfs selects the visible network interfaces at mount time.
+	operation = "readonly /sys"
+
+	err = unix.Mount("sysfs", "/sys", "sysfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "")
+	if err != nil {
+		return err
+	}
+
+	readonly := []string{"/proc/sys", "/proc/sysrq-trigger"}
 
 	for _, target := range readonly {
 		operation = "readonly " + target
@@ -178,8 +204,8 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 	return nil
 }
 
-func mountWorkspace(snapshots []string) error {
-	root, err := prepareMountpoint("/workspace")
+func mountWorkspace(directory string, snapshots []string) error {
+	root, err := prepareMountpoint(directory)
 	if err != nil {
 		return err
 	}
@@ -193,7 +219,12 @@ func mountWorkspace(snapshots []string) error {
 
 	// Only explicit snapshot destinations may reach through to the guest disk.
 	for _, target := range snapshots {
-		err = bindWorkspaceSnapshot(root, target)
+		relative, within := strings.CutPrefix(target, directory+"/")
+		if !within {
+			continue
+		}
+
+		err = bindWorkspaceSnapshot(root, target, relative)
 		if err != nil {
 			return fmt.Errorf("snapshot %s: %w", target, err)
 		}
@@ -202,9 +233,8 @@ func mountWorkspace(snapshots []string) error {
 	return nil
 }
 
-func bindWorkspaceSnapshot(root *os.File, target string) error {
-	relative, valid := strings.CutPrefix(target, "/workspace/")
-	if !valid || path.Clean(target) != target {
+func bindWorkspaceSnapshot(root *os.File, target, relative string) error {
+	if path.Clean(target) != target {
 		return errors.New("invalid workspace snapshot path")
 	}
 

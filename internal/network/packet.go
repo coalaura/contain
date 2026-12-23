@@ -8,7 +8,6 @@ import (
 
 const (
 	networkMTU    = 1280
-	networkPort   = 1024
 	networkGuest4 = "192.0.2.2"
 	networkGuest6 = "fd00:636f:6e74::2"
 )

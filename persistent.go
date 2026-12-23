@@ -31,6 +31,7 @@ const imageSupervisorArgument = "--contain-image-supervisor"
 
 type joinRequest struct {
 	Signature   string
+	Ports       []string
 	Mounts      []mount.Mount
 	Command     string
 	Interactive bool
@@ -52,6 +53,7 @@ type imageSupervisor struct {
 	listener    net.Listener
 	imageLock   *os.File
 	credentials *network.Credentials
+	network     *network.Service
 	closing     bool
 	count       int
 	handlers    sync.WaitGroup
@@ -235,6 +237,15 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 
 	defer terminalLog.Close()
 
+	gateway, err := owner.network.StartSession(session.ctx, request.Ports)
+	if err != nil {
+		client.output.Write(sessionwire.Frame{Kind: "error", Error: err.Error()})
+
+		return
+	}
+
+	defer gateway.Close()
+
 	directory := "/"
 
 	if len(request.Mounts) > 0 {
@@ -279,6 +290,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 			Interactive: request.Interactive,
 			Terminal:    request.Terminal,
 			Tmp:         guestTemporaryPolicy(),
+			Network:     gateway.Endpoint(),
 		})
 	}
 
@@ -317,6 +329,8 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 				client.close()
 			}
 		case event := <-client.cleaned:
+			gateway.Close()
+
 			if owner.fuse != nil && stop != nil {
 				releaseErr = owner.fuse.release(client.mounts)
 			}
@@ -362,6 +376,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 		case <-stop:
 			stop = nil
 			owner.guest.Write(sessionwire.Frame{Kind: "close", ID: client.id})
+			gateway.Close()
 
 			if owner.fuse != nil {
 				releaseErr = owner.fuse.release(client.mounts)
@@ -625,6 +640,7 @@ func persistentSignature(snapshots []snapshot.Snapshot) (string, error) {
 
 	machine := config.Machine
 	machine.Command = ""
+	machine.Network.Ports = nil
 
 	if len(snapshots) == 0 {
 		snapshots = nil
@@ -666,7 +682,7 @@ func runImageOwner(ctx context.Context, snapshots []snapshot.Snapshot) error {
 
 	for index := range snapshots {
 		target := snapshots[index].GuestPath
-		if strings.HasPrefix(target, "/workspace/") {
+		if strings.HasPrefix(target, "/workspace/") || strings.HasPrefix(target, "/projects/") {
 			imageOwner.snapshots = append(imageOwner.snapshots, target)
 		}
 	}

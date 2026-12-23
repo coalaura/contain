@@ -10,9 +10,16 @@ import (
 )
 
 const (
-	MaxFrame = 1 << 20
-	FusePort = 1025
+	MaxFrame         = 1 << 20
+	NetworkPort      = 1024
+	FusePort         = 1025
+	NetworkHandshake = "CONTAIN1"
 )
+
+type Network struct {
+	Port  uint32
+	Token string
+}
 
 type Mount struct {
 	Tag       string
@@ -38,6 +45,7 @@ type Frame struct {
 	Interactive bool      `json:",omitempty"`
 	Terminal    Terminal  `json:",omitzero"`
 	Tmp         Temporary `json:",omitzero"`
+	Network     Network   `json:",omitzero"`
 	Columns     uint16    `json:",omitempty"`
 	Rows        uint16    `json:",omitempty"`
 	Status      int       `json:",omitempty"`

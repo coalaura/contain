@@ -14,5 +14,5 @@ cp /run/contain-guest/contain.crt /usr/local/share/ca-certificates/contain.crt
 step='update guest trust store'
 update-ca-certificates
 
-step='start vsock/TUN helper'
-/run/contain-resize --network
+step='configure guest DNS'
+printf 'nameserver 192.0.2.1\noptions timeout:5 attempts:2\n' > /etc/resolv.conf

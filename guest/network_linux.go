@@ -11,13 +11,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/coalaura/contain/internal/sessionwire"
 	"golang.org/x/sys/unix"
 )
 
 const (
 	guestNetworkName = "tun0"
 	guestNetworkMTU  = 1280
-	guestNetworkPort = 1024
+	guestNetworkFD   = 4 // ExtraFiles after the readiness pipe.
 )
 
 type guestNetwork struct {
@@ -98,7 +99,8 @@ func (network *guestNetwork) writePackets() error {
 
 func runNetworkHelper(serving bool) error {
 	if !serving {
-		return startGuestService("--serve-network")
+		_, err := startGuestNetwork(sessionwire.Network{Port: sessionwire.NetworkPort, Token: sessionwire.NetworkHandshake}, false)
+		return err
 	}
 
 	ready := os.NewFile(3, "ready")
@@ -112,27 +114,55 @@ func runNetworkHelper(serving bool) error {
 	return err
 }
 
-func serveGuestNetwork(ready *os.File) error {
-	transport, err := connectGuestVSOCK(guestNetworkPort, false)
+func startGuestNetwork(endpoint sessionwire.Network, private bool) (int, error) {
+	// Some kernels only permit virtio-vsock in the initial network namespace.
+	// Connect there and pass the socket to the relay that owns the private TUN.
+	transport, err := connectGuestVSOCK(endpoint.Port, false)
 	if err != nil {
-		return fmt.Errorf("connect vsock gateway (requires virtio-vsock): %w", err)
+		return 0, fmt.Errorf("connect vsock gateway (requires virtio-vsock): %w", err)
 	}
 
 	defer transport.Close()
 
 	transport.SetDeadline(time.Now().Add(10 * time.Second))
 
-	_, err = io.WriteString(transport, "CONTAIN1")
+	_, err = io.WriteString(transport, endpoint.Token)
+	if err != nil {
+		return 0, err
+	}
+
+	var handshake [len(sessionwire.NetworkHandshake)]byte
+
+	_, err = io.ReadFull(transport, handshake[:])
+	if err != nil || string(handshake[:]) != sessionwire.NetworkHandshake {
+		return 0, errors.New("network gateway handshake failed")
+	}
+
+	if private {
+		err = unix.Unshare(unix.CLONE_NEWNET)
+		if err != nil {
+			return 0, fmt.Errorf("create network namespace: %w", err)
+		}
+	}
+
+	return launchGuestService(nil, transport, "--serve-network")
+}
+
+func serveGuestNetwork(ready *os.File) error {
+	err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)
 	if err != nil {
 		return err
 	}
 
-	var handshake [8]byte
+	unix.CloseOnExec(guestNetworkFD)
 
-	_, err = io.ReadFull(transport, handshake[:])
-	if err != nil || string(handshake[:]) != "CONTAIN1" {
-		return errors.New("network gateway handshake failed")
+	err = unix.SetNonblock(guestNetworkFD, true)
+	if err != nil {
+		return err
 	}
+
+	transport := os.NewFile(guestNetworkFD, "gateway-vsock")
+	defer transport.Close()
 
 	tun, err := openGuestTUN()
 	if err != nil {
@@ -280,6 +310,7 @@ func configureGuestNetwork() error {
 	}
 
 	commands := [][]string{
+		{"ip", "link", "set", "lo", "up"},
 		{"ip", "link", "set", guestNetworkName, "mtu", "1280", "up"},
 		{"ip", "addr", "add", "192.0.2.2/32", "dev", guestNetworkName},
 		{"ip", "-6", "addr", "add", "fd00:636f:6e74::2/128", "dev", guestNetworkName},
@@ -294,5 +325,5 @@ func configureGuestNetwork() error {
 		}
 	}
 
-	return os.WriteFile("/etc/resolv.conf", []byte("nameserver 192.0.2.1\noptions timeout:5 attempts:2\n"), 0644)
+	return nil
 }
