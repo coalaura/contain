@@ -32,12 +32,17 @@ type machineBoot struct {
 	legacyBlock bool
 }
 
-func guestBoot(initrd string) machineBoot {
-	if !image.HasNVMe(initrd) {
-		return machineBoot{cmdline: "root=/dev/vda rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,virtio_blk,ext4", legacyBlock: true}
+func guestBoot(initrd string) (machineBoot, error) {
+	nvme, err := image.HasNVMe(initrd)
+	if err != nil {
+		return machineBoot{}, fmt.Errorf("inspect initramfs %q for NVMe: %w", initrd, err)
 	}
 
-	return machineBoot{cmdline: "root=/dev/nvme0n1 rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,nvme,ext4"}
+	if !nvme {
+		return machineBoot{cmdline: "root=/dev/vda rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,virtio_blk,ext4", legacyBlock: true}, nil
+	}
+
+	return machineBoot{cmdline: "root=/dev/nvme0n1 rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,nvme,ext4"}, nil
 }
 
 func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) error {
@@ -256,12 +261,13 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	defer cleanupIfSafe(cleanupSnapshots)
 
-	args, err := openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, temporaryDirectory, gateway.Path(), mounts, temporary)
+	boot, err := guestBoot(config.Machine.Initrd)
 	if err != nil {
 		return err
 	}
 
 	var (
+		args            []string
 		rpcAddress      string
 		sessionsAddress string
 	)
@@ -287,6 +293,11 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		defer cleanupIfSafe(cleanupSessions)
 
 		args = []string{"--rpc", "path=" + rpcAddress + ",transport=ttrpc"}
+	} else {
+		args, err = openVMMArgs(boot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, temporaryDirectory, gateway.Path(), mounts, temporary)
+		if err != nil {
+			return err
+		}
 	}
 
 	processCtx, stopProcess := context.WithCancel(ctx)
@@ -364,7 +375,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		imageOwner.rpc = vmrpc.New(connection)
 		defer imageOwner.rpc.Close()
 
-		configuration := persistentVMConfig(address, healthAddress, resizeAddress, sessionsAddress, helperDirectory, snapshotDirectory, gateway.Path())
+		configuration := persistentVMConfig(boot, address, healthAddress, resizeAddress, sessionsAddress, helperDirectory, snapshotDirectory, gateway.Path())
 
 		err = imageOwner.rpc.Call("CreateVM", vmrpc.Bytes(1, configuration))
 		if err != nil {
@@ -653,7 +664,7 @@ func waitNetworkShutdown(ctx context.Context, disconnected, exited, shutdown <-c
 	}
 }
 
-func openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, temporaryDirectory, vsockPath string, mounts []mount.Mount, temporary bool) ([]string, error) {
+func openVMMArgs(boot machineBoot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, temporaryDirectory, vsockPath string, mounts []mount.Mount, temporary bool) ([]string, error) {
 	err := mount.Validate(mounts)
 	if err != nil {
 		return nil, err
@@ -683,7 +694,7 @@ func openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapsho
 		return nil, errors.New("normal sessions require a guest helper and vsock gateway")
 	}
 
-	args, err := machineArgs(&config.Machine, address, guestBoot(config.Machine.Initrd), temporary, 4*len(mounts)+10)
+	args, err := machineArgs(&config.Machine, address, boot, temporary, 4*len(mounts)+10)
 	if err != nil {
 		return nil, err
 	}

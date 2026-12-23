@@ -8,9 +8,8 @@ import (
 
 const sessionPortCount = 24
 
-func persistentVMConfig(consolePath, healthPath, resizePath, sessionsPath, helperPath, snapshotPath, networkPath string) []byte {
+func persistentVMConfig(guest machineBoot, consolePath, healthPath, resizePath, sessionsPath, helperPath, snapshotPath, networkPath string) []byte {
 	root := vmrpc.Message(vmrpc.String(1, "rc0"), vmrpc.Number(4, 255), vmrpc.Number(5, 64<<20), vmrpc.Number(6, 1<<30))
-	guest := guestBoot(config.Machine.Initrd)
 	disk := vmrpc.Bytes(1, vmrpc.String(1, config.Machine.Disk))
 
 	if guest.legacyBlock {

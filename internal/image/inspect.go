@@ -16,35 +16,48 @@ import (
 
 // Older Alpine images only included virtio_blk in their boot archive. Look
 // for a NUL-terminated cpio filename, not a reference in modules.order.
-func HasNVMe(initrd string) bool {
+func HasNVMe(initrd string) (bool, error) {
 	file, err := os.Open(initrd)
 	if err != nil {
-		return false
+		return false, err
 	}
 
 	defer file.Close()
 
 	archive, err := gzip.NewReader(file)
 	if err != nil {
-		return false
+		return false, err
 	}
 
 	defer archive.Close()
 
-	reader := bufio.NewReader(io.LimitReader(archive, 64<<20))
+	// Read one byte past the limit to distinguish it from a clean gzip EOF.
+	limited := &io.LimitedReader{R: archive, N: 64<<20 + 1}
+	reader := bufio.NewReader(limited)
+	found := false
 
 	for {
 		entry, err := reader.ReadSlice(0)
+
+		if limited.N == 0 {
+			return false, errors.New("uncompressed initramfs exceeds 64 MiB inspection limit")
+		}
+
 		if errors.Is(err, bufio.ErrBufferFull) {
 			continue
 		}
 
+		if errors.Is(err, io.EOF) {
+			return found, nil
+		}
+
 		if err != nil {
-			return false
+			return false, err
 		}
 
 		if bytes.HasSuffix(entry, []byte("/nvme.ko.gz\x00")) || bytes.HasSuffix(entry, []byte("/nvme.ko\x00")) || bytes.HasSuffix(entry, []byte("/nvme.ko.zst\x00")) {
-			return true
+			// Keep reading until gzip verifies the checksum at EOF.
+			found = true
 		}
 	}
 }
