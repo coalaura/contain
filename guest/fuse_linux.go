@@ -41,7 +41,9 @@ func serveFuse(ready *os.File, path, mode string) error {
 
 	defer unix.Close(device)
 
-	transport, err := connectGuestVSOCK(1025)
+	// Each pump has a dedicated goroutine. Blocking I/O avoids waiting on
+	// the Go poller each time a large request exhausts the VSOCK credits.
+	transport, err := connectGuestVSOCK(1025, true)
 	if err != nil {
 		return err
 	}

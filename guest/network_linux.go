@@ -113,7 +113,7 @@ func runNetworkHelper(serving bool) error {
 }
 
 func serveGuestNetwork(ready *os.File) error {
-	transport, err := connectGuestVSOCK(guestNetworkPort)
+	transport, err := connectGuestVSOCK(guestNetworkPort, false)
 	if err != nil {
 		return fmt.Errorf("connect vsock gateway (requires virtio-vsock): %w", err)
 	}
@@ -197,7 +197,7 @@ func serveGuestNetwork(ready *os.File) error {
 	}
 }
 
-func connectGuestVSOCK(port uint32) (*os.File, error) {
+func connectGuestVSOCK(port uint32, blocking bool) (*os.File, error) {
 	exec.Command("modprobe", "vmw_vsock_virtio_transport").Run()
 
 	descriptor, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
@@ -222,6 +222,12 @@ func connectGuestVSOCK(port uint32) (*os.File, error) {
 				err = errors.New("vsock connect timed out")
 			}
 		}
+	}
+
+	// Keep connect bounded in both modes. os.NewFile checks O_NONBLOCK
+	// to decide whether to register the socket with the runtime poller.
+	if err == nil && blocking {
+		err = unix.SetNonblock(descriptor, false)
 	}
 
 	if err != nil {
