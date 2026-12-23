@@ -287,7 +287,6 @@ func InitializeGuest(ctx context.Context, con *console, login appconfig.Login, m
 		}
 	}
 
-	// The mount watcher outlives setup, so run its script from /run rather than the export.
 	err = con.bootstrapGuest(ctx)
 	if err != nil {
 		return fmt.Errorf("prepare guest helpers and shutdown: %w", err)
@@ -299,18 +298,15 @@ func InitializeGuest(ctx context.Context, con *console, login appconfig.Login, m
 func initializeGuestMounts(ctx context.Context, con *console, mounts []mount.Mount) error {
 	directory := "/"
 
-	if len(mounts) > 0 {
-		err := mountGuestFilesystems(ctx, con, mounts)
+	if imageOwner == nil {
+		err := con.runShell(ctx, guestResizeCommand+" --mounts")
 		if err != nil {
-			return err
+			return fmt.Errorf("prepare guest mounts: %w", err)
 		}
+	}
 
+	if len(mounts) > 0 {
 		directory = mounts[0].GuestPath
-	} else if imageOwner == nil {
-		err := con.runShell(ctx, "/run/contain-resize --tmp")
-		if err != nil {
-			return fmt.Errorf("prepare guest temporary storage: %w", err)
-		}
 	}
 
 	err := con.runShell(ctx, "cd "+shellQuote(directory))

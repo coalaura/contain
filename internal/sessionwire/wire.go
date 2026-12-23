@@ -32,6 +32,7 @@ type Frame struct {
 	ID          string
 	Data        []byte    `json:",omitempty"`
 	Mounts      []Mount   `json:",omitempty"`
+	Snapshots   []string  `json:",omitempty"`
 	Command     string    `json:",omitempty"`
 	Directory   string    `json:",omitempty"`
 	Interactive bool      `json:",omitempty"`

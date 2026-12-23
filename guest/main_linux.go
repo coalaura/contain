@@ -27,7 +27,7 @@ func main() {
 		return
 	}
 
-	if len(arguments) == 1 && arguments[0] == "--tmp" {
+	if len(arguments) == 1 && arguments[0] == "--mounts" {
 		err := setupTemporaryGuest()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -119,13 +119,14 @@ func main() {
 }
 
 func startGuestService(arguments ...string) error {
-	return startGuestServiceWithInput(nil, arguments...)
+	_, err := launchGuestService(nil, nil, arguments...)
+	return err
 }
 
-func startGuestServiceWithInput(input io.Reader, arguments ...string) error {
+func launchGuestService(input io.Reader, device *os.File, arguments ...string) (int, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	defer reader.Close()
@@ -142,13 +143,17 @@ func startGuestServiceWithInput(input io.Reader, arguments ...string) error {
 
 	command.ExtraFiles = []*os.File{writer}
 
+	if device != nil {
+		command.ExtraFiles = append(command.ExtraFiles, device)
+	}
+
 	if len(arguments) > 0 && arguments[0] == "--session-broker" {
 		command.Stderr = os.Stderr
 	}
 
 	err = command.Start()
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	writer.Close()
@@ -163,17 +168,18 @@ func startGuestServiceWithInput(input io.Reader, arguments ...string) error {
 
 	message, err := bufio.NewReader(reader).ReadString('\n')
 	if err == nil && message == "ready\n" {
-		return command.Process.Release()
+		pid := command.Process.Pid
+		return pid, command.Process.Release()
 	}
 
 	command.Process.Kill()
 	command.Wait()
 
 	if message != "" {
-		return fmt.Errorf("start guest helper: %s", strings.TrimSpace(message))
+		return 0, fmt.Errorf("start guest helper: %s", strings.TrimSpace(message))
 	}
 
-	return fmt.Errorf("start guest helper: %w", err)
+	return 0, fmt.Errorf("start guest helper: %w", err)
 }
 
 func serveResize(controlPath, terminalPath string, ready *os.File) error {

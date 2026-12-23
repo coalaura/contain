@@ -15,7 +15,7 @@ import (
 
 const (
 	guestResizeCommand  = "/run/contain-resize"
-	guestHelperCommand  = "mkdir -p /run/contain-guest && mount -t virtiofs -o ro contain_guest /run/contain-guest && cp /run/contain-guest/mount.sh /run/contain-mount.sh && cp /run/contain-guest/cache.json /run/contain-cache.json && cp /run/contain-guest/tmp.json /run/contain-tmp.json && cp /run/contain-guest/resize /run/contain-resize && chmod 700 /run/contain-resize"
+	guestHelperCommand  = "mkdir -p /run/contain-guest && mount -t virtiofs -o ro contain_guest /run/contain-guest && cp /run/contain-guest/cache.json /run/contain-cache.json && cp /run/contain-guest/tmp.json /run/contain-tmp.json && cp /run/contain-guest/resize /run/contain-resize && chmod 700 /run/contain-resize"
 	guestNetworkCommand = "bash /run/contain-guest/network.sh && umount /run/contain-guest && rmdir /run/contain-guest && export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/contain.crt"
 )
 
@@ -42,13 +42,13 @@ func initializeGuestNetwork(ctx context.Context, con *console) error {
 	return nil
 }
 
-func prepareGuestHelper(imageDirectory string, publicCA []byte, cacheMaintained bool, fuseMounts []sessionwire.Mount) (string, func(), error) {
+func prepareGuestHelper(imageDirectory string, publicCA []byte, cacheMaintained bool, mounts []sessionwire.Mount) (string, func(), error) {
 	cacheConfig, err := json.Marshal(cache.StartupConfig{Config: config.Machine.Cache, Maintained: cacheMaintained})
 	if err != nil {
 		return "", nil, fmt.Errorf("encode cache policy: %w", err)
 	}
 
-	tmpConfig, err := json.Marshal(sessionwire.Frame{Tmp: guestTemporaryPolicy(), Mounts: fuseMounts})
+	tmpConfig, err := json.Marshal(sessionwire.Frame{Tmp: guestTemporaryPolicy(), Mounts: mounts})
 	if err != nil {
 		return "", nil, fmt.Errorf("encode temporary storage policy: %w", err)
 	}
@@ -66,7 +66,6 @@ func prepareGuestHelper(imageDirectory string, publicCA []byte, cacheMaintained 
 		{name: "resize", content: guestResizeBinary, mode: 0600},
 		{name: "contain.crt", content: publicCA, mode: 0644},
 		{name: "network.sh", content: guestNetworkScript, mode: 0600},
-		{name: "mount.sh", content: guestMountScript, mode: 0600},
 		{name: "shutdown.sh", content: guestShutdownSetupScript, mode: 0600},
 		{name: "cache.json", content: cacheConfig, mode: 0600},
 		{name: "tmp.json", content: tmpConfig, mode: 0600},

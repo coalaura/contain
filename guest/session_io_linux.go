@@ -48,12 +48,12 @@ func (streams *sessionIO) close() {
 	streams.stderr.Close()
 }
 
-func (streams *sessionIO) receive(interactive bool, failures chan<- error) {
+func (streams *sessionIO) receive(interactive bool, stopped chan<- error) {
 	input := make(chan sessionwire.Frame, 64)
 
-	fail := func(err error) {
+	stop := func(err error) {
 		select {
-		case failures <- err:
+		case stopped <- err:
 		default:
 		}
 
@@ -63,7 +63,7 @@ func (streams *sessionIO) receive(interactive bool, failures chan<- error) {
 	go func() {
 		err := streams.forwardInput(input, interactive)
 		if err != nil {
-			fail(err)
+			stop(err)
 		}
 	}()
 
@@ -72,13 +72,13 @@ func (streams *sessionIO) receive(interactive bool, failures chan<- error) {
 	for {
 		frame, err := sessionwire.Read(os.Stdin)
 		if err != nil {
-			fail(fmt.Errorf("read session input: %w", err))
+			stop(fmt.Errorf("read session input: %w", err))
 
 			return
 		}
 
 		if frame.Kind == "close" {
-			unix.Kill(-1, unix.SIGKILL)
+			stop(nil)
 
 			return
 		}
@@ -92,7 +92,7 @@ func (streams *sessionIO) receive(interactive bool, failures chan<- error) {
 			select {
 			case input <- frame:
 			default:
-				fail(errors.New("guest stdin queue exhausted"))
+				stop(errors.New("guest stdin queue exhausted"))
 
 				return
 			}

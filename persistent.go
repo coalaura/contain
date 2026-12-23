@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -66,6 +67,7 @@ type imageSupervisor struct {
 	ports       [sessionPortCount]bool
 	sessions    map[string]*imageSession
 	temporary   *hostTemporary
+	snapshots   []string
 }
 
 type imageSession struct {
@@ -267,7 +269,17 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 		client.output.Write(sessionwire.Frame{Kind: "error", Error: err.Error()})
 		owner.guest.Write(sessionwire.Frame{Kind: "discard", ID: client.id, Mounts: client.mounts})
 	} else {
-		err = owner.guest.Write(sessionwire.Frame{Kind: "open", ID: client.id, Mounts: client.mounts, Command: request.Command, Directory: directory, Interactive: request.Interactive, Terminal: request.Terminal, Tmp: guestTemporaryPolicy()})
+		err = owner.guest.Write(sessionwire.Frame{
+			Kind:        "open",
+			ID:          client.id,
+			Mounts:      client.mounts,
+			Snapshots:   owner.snapshots,
+			Command:     request.Command,
+			Directory:   directory,
+			Interactive: request.Interactive,
+			Terminal:    request.Terminal,
+			Tmp:         guestTemporaryPolicy(),
+		})
 	}
 
 	if err != nil {
@@ -651,6 +663,13 @@ func persistentDirectory() (string, error) {
 
 func runImageOwner(ctx context.Context, snapshots []snapshot.Snapshot) error {
 	var err error
+
+	for index := range snapshots {
+		target := snapshots[index].GuestPath
+		if strings.HasPrefix(target, "/workspace/") {
+			imageOwner.snapshots = append(imageOwner.snapshots, target)
+		}
+	}
 
 	imageOwner.signature, err = persistentSignature(snapshots)
 	if err != nil {

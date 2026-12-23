@@ -212,7 +212,7 @@ func (broker *guestBroker) launch(child *guestSession, frame sessionwire.Frame, 
 		if !finished {
 			deliveryErr = errors.Join(deliveryErr, inputErr)
 
-			if !closing {
+			if !closing && deliveryErr == nil {
 				deliveryErr = errors.Join(deliveryErr, errors.New("guest session ended without completion status"))
 			}
 		}
@@ -429,7 +429,9 @@ func sessionInit() (result error) {
 		}
 	}()
 
-	err = setupSessionMounts(request.Mounts, request.Tmp)
+	relays := make(map[int]string, len(request.Mounts))
+
+	err = setupSessionMounts(&request, relays)
 	if err != nil {
 		return err
 	}
@@ -461,7 +463,7 @@ func sessionInit() (result error) {
 	}
 
 	readDone := make(chan error, 2)
-	inputFailures := make(chan error, 1)
+	inputStopped := make(chan error, 1)
 	readers := 1
 
 	go forwardGuestOutput(streams.stdout, "output", request.Interactive, output, readDone)
@@ -471,7 +473,9 @@ func sessionInit() (result error) {
 		go forwardGuestOutput(streams.stderr, "stderr", false, output, readDone)
 	}
 
-	go streams.receive(request.Interactive, inputFailures)
+	go streams.receive(request.Interactive, inputStopped)
+
+	var relayErr error
 
 	status := 1
 
@@ -491,15 +495,25 @@ func sessionInit() (result error) {
 			return waitErr
 		}
 
-		if child == pid {
+		if target, relay := relays[child]; relay {
+			if waited.Signaled() {
+				relayErr = fmt.Errorf("FUSE relay for %s terminated unexpectedly: %s", target, waited.Signal())
+			} else {
+				relayErr = fmt.Errorf("FUSE relay for %s exited unexpectedly with status %d", target, waited.ExitStatus())
+			}
+		} else if child == pid {
 			status = waited.ExitStatus()
 
 			if waited.Signaled() {
 				status = 128 + int(waited.Signal())
 			}
-
-			unix.Kill(-1, unix.SIGKILL)
+		} else {
+			continue
 		}
+
+		// Once teardown starts, the remaining relay exits are expected.
+		relays = nil
+		unix.Kill(-1, unix.SIGKILL)
 	}
 
 	drain := time.NewTimer(5 * time.Second)
@@ -515,9 +529,13 @@ func sessionInit() (result error) {
 	}
 
 	select {
-	case inputErr := <-inputFailures:
+	case inputErr := <-inputStopped:
 		result = errors.Join(result, inputErr)
 	default:
+		// Input cancellation and output errors also kill the namespace's children.
+		if result == nil {
+			result = relayErr
+		}
 	}
 
 	if result != nil {

@@ -19,19 +19,21 @@ import (
 const fuseTokenSize = 16
 
 type fuseServer struct {
-	listener *net.UnixListener
-	mutex    sync.Mutex
-	exports  map[string]*fuseExport
-	pending  map[*net.UnixConn]struct{}
-	closed   bool
-	workers  sync.WaitGroup
+	listener     *net.UnixListener
+	disconnected chan<- string
+	mutex        sync.Mutex
+	exports      map[string]*fuseExport
+	pending      map[*net.UnixConn]struct{}
+	closed       bool
+	workers      sync.WaitGroup
 }
 
 type fuseExport struct {
-	path     string
-	readonly bool
-	socket   *os.File
-	done     chan struct{}
+	path      string
+	guestPath string
+	readonly  bool
+	socket    *os.File
+	done      chan struct{}
 }
 
 func (server *fuseServer) attach(mounts []mount.Mount) ([]sessionwire.Mount, error) {
@@ -46,7 +48,7 @@ func (server *fuseServer) attach(mounts []mount.Mount) ([]sessionwire.Mount, err
 		return nil, errors.New("too many FUSE shares (maximum 24 per VM)")
 	}
 
-	shares := make([]sessionwire.Mount, len(mounts))
+	shares := guestShares(mounts)
 
 	var secret [fuseTokenSize]byte
 
@@ -56,8 +58,8 @@ func (server *fuseServer) attach(mounts []mount.Mount) ([]sessionwire.Mount, err
 		rand.Read(secret[:])
 		token := hex.EncodeToString(secret[:])
 
-		server.exports[token] = &fuseExport{path: share.HostPath, readonly: share.Readonly}
-		shares[index] = sessionwire.Mount{Tag: share.Tag, Path: share.GuestPath, Readonly: share.Readonly, FuseToken: token}
+		server.exports[token] = &fuseExport{path: share.HostPath, guestPath: share.GuestPath, readonly: share.Readonly}
+		shares[index].FuseToken = token
 	}
 
 	return shares, nil
@@ -131,6 +133,12 @@ func (server *fuseServer) serve(conn *net.UnixConn) {
 	defer file.Close()
 
 	openvmm.ServeFuse(socket, export.path, export.readonly)
+
+	// Temporary VMs have no session PID 1 to reap and monitor the relay.
+	select {
+	case server.disconnected <- export.guestPath:
+	default:
+	}
 }
 
 func (server *fuseServer) release(shares []sessionwire.Mount) error {
@@ -225,7 +233,7 @@ func (export *fuseExport) stop() {
 	}
 }
 
-func startFuseServer(base string) (*fuseServer, error) {
+func startFuseServer(base string, disconnected chan<- string) (*fuseServer, error) {
 	address := &net.UnixAddr{Name: base + "_" + strconv.Itoa(sessionwire.FusePort), Net: "unix"}
 
 	listener, err := net.ListenUnix("unix", address)
@@ -234,9 +242,10 @@ func startFuseServer(base string) (*fuseServer, error) {
 	}
 
 	server := &fuseServer{
-		listener: listener,
-		exports:  make(map[string]*fuseExport, sessionPortCount),
-		pending:  make(map[*net.UnixConn]struct{}, sessionPortCount),
+		listener:     listener,
+		disconnected: disconnected,
+		exports:      make(map[string]*fuseExport, sessionPortCount),
+		pending:      make(map[*net.UnixConn]struct{}, sessionPortCount),
 	}
 
 	server.workers.Add(1)

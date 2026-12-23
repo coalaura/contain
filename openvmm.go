@@ -222,10 +222,27 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		}
 	}()
 
-	var fuseMounts []sessionwire.Mount
+	exports := mounts
+
+	if temporaryDirectory != "" {
+		if strings.ContainsAny(temporaryDirectory, ",\x00") {
+			return fmt.Errorf("OpenVMM cannot represent temporary directory %q: commas and NUL are unsupported", temporaryDirectory)
+		}
+
+		exports = append(exports, temporaryMount(temporaryDirectory))
+	}
+
+	var (
+		guestMounts      []sessionwire.Mount
+		fuseDisconnected chan string
+	)
 
 	if config.Machine.Filesystem == "fuse" {
-		server, listenErr := startFuseServer(gateway.Path())
+		if imageOwner == nil {
+			fuseDisconnected = make(chan string, 1)
+		}
+
+		server, listenErr := startFuseServer(gateway.Path(), fuseDisconnected)
 		if listenErr != nil {
 			return fmt.Errorf("start FUSE relay: %w", listenErr)
 		}
@@ -241,17 +258,13 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		if imageOwner != nil {
 			imageOwner.fuse = server
 		} else {
-			exports := mounts
-
-			if temporaryDirectory != "" {
-				exports = append(exports, temporaryMount(temporaryDirectory))
-			}
-
-			fuseMounts, err = server.attach(exports)
+			guestMounts, err = server.attach(exports)
 			if err != nil {
 				return err
 			}
 		}
+	} else if imageOwner == nil {
+		guestMounts = guestShares(exports)
 	}
 
 	address, cleanup, err := consoleAddress()
@@ -270,7 +283,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	logStartupStep(timer, "Preparing guest environment...")
 
-	helperDirectory, cleanupHelper, err := prepareGuestHelper(config.Machine.Directory, authority.PublicCertificate(), cacheMaintained, fuseMounts)
+	helperDirectory, cleanupHelper, err := prepareGuestHelper(config.Machine.Directory, authority.PublicCertificate(), cacheMaintained, guestMounts)
 	if err != nil {
 		return err
 	}
@@ -332,7 +345,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 		args = []string{"--rpc", "path=" + rpcAddress + ",transport=ttrpc"}
 	} else {
-		args, err = openVMMArgs(boot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, temporaryDirectory, gateway.Path(), mounts, temporary)
+		args, err = openVMMArgs(boot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, gateway.Path(), exports, temporary)
 		if err != nil {
 			return err
 		}
@@ -564,17 +577,18 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 	}
 
 	startupComplete = true
-	watchNetwork := make(chan struct{})
+	status := newGuestStatusWriter(session.stdout, con.exitMarker)
+	watchGuest := make(chan struct{})
 	shutdownRequested := session.requested
 
-	var networkErr error
+	var guestErr error
 
 	go func() {
-		defer close(watchNetwork)
+		defer close(watchGuest)
 
-		networkErr = waitNetworkShutdown(processCtx, gateway.Done(), processExited, shutdownRequested, logger)
-		if networkErr != nil {
-			logger.Warn("network_watch_ended", "error", networkErr)
+		guestErr = waitGuestShutdown(processCtx, gateway.Done(), fuseDisconnected, status.exited, processExited, shutdownRequested, logger)
+		if guestErr != nil {
+			logger.Warn("guest_watch_ended", "error", guestErr)
 
 			stopConsole()
 			stopProcess()
@@ -583,7 +597,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	defer func() {
 		stopProcess()
-		<-watchNetwork
+		<-watchGuest
 	}()
 
 	took := time.Since(start).Round(time.Millisecond)
@@ -594,8 +608,6 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 	session.ready.Write([]byte{1})
 	session.ready.Close()
-
-	status := newGuestStatusWriter(session.stdout, con.exitMarker)
 
 	relayErr := relayTerminal(ctx, con, processExited, status)
 	relayErr = errors.Join(relayErr, status.Flush())
@@ -609,19 +621,25 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		return errors.Join(relayErr, err)
 	}
 
-	<-watchNetwork
+	<-watchGuest
+
+	// The watcher cancels OpenVMM to end a disconnected session. Reporting
+	// that cancellation would hide the original failure in the frontend.
+	if guestErr != nil && ctx.Err() == nil && errors.Is(processErr, context.Canceled) {
+		processErr = nil
+	}
 
 	select {
 	case <-shutdownRequested:
 		// An explicit poweroff can terminate the command before its EXIT trap runs.
 		// Preserve the shutdown failure rather than reporting its forced cancellation.
-		if ctx.Err() == nil && errors.Is(networkErr, context.Canceled) {
-			networkErr = nil
+		if ctx.Err() == nil && errors.Is(guestErr, context.Canceled) {
+			guestErr = nil
 		}
 
-		return errors.Join(relayErr, networkErr, processErr)
+		return errors.Join(relayErr, guestErr, processErr)
 	default:
-		return guestSessionResult(status.status, relayErr, networkErr, processErr)
+		return guestSessionResult(status.status, relayErr, guestErr, processErr)
 	}
 }
 
@@ -669,19 +687,31 @@ func waitConsoleShutdown(ctx context.Context, processExited, cleaned, requested 
 	return nil
 }
 
-func waitNetworkShutdown(ctx context.Context, disconnected, exited, shutdown <-chan struct{}, logger *slog.Logger) error {
+func waitGuestShutdown(ctx context.Context, disconnected <-chan struct{}, fuseDisconnected <-chan string, commandExited, exited, shutdown <-chan struct{}, logger *slog.Logger) error {
 	select {
 	case <-exited:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-disconnected:
+		logger.Info("network_disconnected", "shutdown_requested", channelClosed(shutdown))
+	case target := <-fuseDisconnected:
+		// The shell reports its exit before poweroff stops the relays. Allow
+		// the console marker to catch up with the independent VSOCK stream.
+		select {
+		case <-commandExited:
+		case <-shutdown:
+		case <-exited:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+			return fmt.Errorf("FUSE relay for %s disconnected unexpectedly", target)
+		}
+
+		return nil
 	}
 
-	logger.Info("network_disconnected", "shutdown_requested", channelClosed(shutdown))
-
-	// Poweroff stops the guest network helper before the VM exits. The gateway
-	// has already closed host connections, so allow guest shutdown to finish.
+	// Poweroff stops guest helpers before the VM exits.
 	timer := time.NewTimer(networkShutdownGrace)
 	defer timer.Stop()
 
@@ -702,7 +732,7 @@ func waitNetworkShutdown(ctx context.Context, disconnected, exited, shutdown <-c
 	}
 }
 
-func openVMMArgs(boot machineBoot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, temporaryDirectory, vsockPath string, mounts []mount.Mount, temporary bool) ([]string, error) {
+func openVMMArgs(boot machineBoot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, vsockPath string, mounts []mount.Mount, temporary bool) ([]string, error) {
 	if strings.ContainsAny(resizeAddress, ",=\x00") {
 		return nil, fmt.Errorf("OpenVMM cannot represent resize channel path %q: commas, equals signs and NUL are unsupported", resizeAddress)
 	}
@@ -717,10 +747,6 @@ func openVMMArgs(boot machineBoot, address, resizeAddress, healthAddress, helper
 
 	if strings.ContainsAny(snapshotDirectory, ",\x00") {
 		return nil, fmt.Errorf("OpenVMM cannot represent snapshot directory %q: commas and NUL are unsupported", snapshotDirectory)
-	}
-
-	if strings.ContainsAny(temporaryDirectory, ",\x00") {
-		return nil, fmt.Errorf("OpenVMM cannot represent temporary directory %q: commas and NUL are unsupported", temporaryDirectory)
 	}
 
 	if helperDirectory == "" || vsockPath == "" || strings.ContainsRune(vsockPath, '\x00') {
@@ -753,10 +779,6 @@ func openVMMArgs(boot machineBoot, address, resizeAddress, healthAddress, helper
 
 	if config.Machine.Filesystem == "fuse" {
 		return args, nil
-	}
-
-	if temporaryDirectory != "" {
-		args = append(args, "--pcie-root-port", "rc0:tmp", "--virtio-fs", "pcie_port=tmp:contain_tmp,"+temporaryDirectory)
 	}
 
 	for index := range mounts {

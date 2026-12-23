@@ -10,7 +10,7 @@ import (
 )
 
 func runSharedGuest(ctx context.Context, con *console, address string, networkDone, exited <-chan struct{}, processErr *error) error {
-	err := con.runShell(ctx, "mkdir -p /workspace /projects /root/.config /root/.local && modprobe virtiofs && /run/contain-resize --sessions")
+	err := con.runShell(ctx, "mkdir -p /projects /root/.config /root/.local && modprobe virtiofs && /run/contain-resize --sessions")
 	if err != nil {
 		return err
 	}

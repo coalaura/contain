@@ -15,6 +15,7 @@ type guestStatusWriter struct {
 	marker  string
 	pending []byte
 	status  int
+	exited  chan struct{}
 }
 
 func (status guestExitError) Error() string {
@@ -67,6 +68,7 @@ func (writer *guestStatusWriter) Write(data []byte) (int, error) {
 				if err == nil && status <= 255 {
 					writer.status = status
 					writer.pending = writer.pending[:0]
+					close(writer.exited)
 
 					continue
 				}
@@ -117,6 +119,7 @@ func newGuestStatusWriter(output io.Writer, marker string) *guestStatusWriter {
 		marker:  marker,
 		pending: make([]byte, 0, len(marker)+4),
 		status:  -1,
+		exited:  make(chan struct{}),
 	}
 }
 

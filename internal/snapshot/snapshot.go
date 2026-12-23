@@ -34,6 +34,10 @@ func Resolve(configured []Config, mounts []mount.Mount) ([]Snapshot, error) {
 			return nil, fmt.Errorf("snapshots[%d].guest: %w", index, err)
 		}
 
+		if target == "/workspace" {
+			return nil, fmt.Errorf("snapshots[%d].guest cannot replace /workspace; choose a subdirectory or file", index)
+		}
+
 		for previous := range snapshots {
 			other := snapshots[previous].GuestPath
 			if guestPathsOverlap(target, other) {

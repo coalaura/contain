@@ -8,11 +8,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coalaura/contain/internal/pathutil"
 	"github.com/coalaura/contain/internal/sessionwire"
 	"golang.org/x/sys/unix"
 )
 
-func setupSessionMounts(mounts []sessionwire.Mount, temporary sessionwire.Temporary) (result error) {
+func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (result error) {
 	operation := "private mount propagation"
 
 	defer func() {
@@ -28,7 +29,14 @@ func setupSessionMounts(mounts []sessionwire.Mount, temporary sessionwire.Tempor
 
 	operation = "private /tmp"
 
-	err = mountGuestTemporary(temporary)
+	err = mountGuestTemporary(request.Tmp)
+	if err != nil {
+		return err
+	}
+
+	operation = "private /workspace"
+
+	err = mountWorkspace(request.Snapshots)
 	if err != nil {
 		return err
 	}
@@ -36,7 +44,7 @@ func setupSessionMounts(mounts []sessionwire.Mount, temporary sessionwire.Tempor
 	// FUSE relays need /dev/fuse before the private device tree hides it.
 	operation = "session shares"
 
-	err = mountSessionShares(mounts)
+	err = mountSessionShares(request.Mounts, relays)
 	if err != nil {
 		return err
 	}
@@ -170,14 +178,93 @@ func setupSessionMounts(mounts []sessionwire.Mount, temporary sessionwire.Tempor
 	return nil
 }
 
-func mountSessionShares(mounts []sessionwire.Mount) error {
+func mountWorkspace(snapshots []string) error {
+	root, err := prepareMountpoint("/workspace")
+	if err != nil {
+		return err
+	}
+
+	defer root.Close()
+
+	err = unix.Mount("tmpfs", root.Name(), "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=0755,size=256m")
+	if err != nil {
+		return err
+	}
+
+	// Only explicit snapshot destinations may reach through to the guest disk.
+	for _, target := range snapshots {
+		err = bindWorkspaceSnapshot(root, target)
+		if err != nil {
+			return fmt.Errorf("snapshot %s: %w", target, err)
+		}
+	}
+
+	return nil
+}
+
+func bindWorkspaceSnapshot(root *os.File, target string) error {
+	relative, valid := strings.CutPrefix(target, "/workspace/")
+	if !valid || path.Clean(target) != target {
+		return errors.New("invalid workspace snapshot path")
+	}
+
+	source, err := unix.Openat2(int(root.Fd()), relative, &unix.OpenHow{
+		Flags:   unix.O_PATH | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS,
+	})
+
+	if err != nil {
+		return err
+	}
+
+	defer unix.Close(source)
+
+	var info unix.Stat_t
+
+	err = unix.Fstat(source, &info)
+	if err != nil {
+		return err
+	}
+
+	switch info.Mode & unix.S_IFMT {
+	case unix.S_IFDIR:
+		err = os.MkdirAll(target, 0755)
+	case unix.S_IFREG:
+		err = os.MkdirAll(path.Dir(target), 0755)
+		if err == nil {
+			err = os.WriteFile(target, nil, 0600)
+		}
+	default:
+		return errors.New("expected a file or directory")
+	}
+
+	if err != nil {
+		return err
+	}
+
+	return unix.Mount(fmt.Sprintf("/proc/self/fd/%d", source), target, "", unix.MS_BIND, "")
+}
+
+func mountSessionShares(mounts []sessionwire.Mount, relays map[int]string) (result error) {
+	mounted := 0
+
+	defer func() {
+		// Only undo completed mounts, children first while their parents are live.
+		for result != nil && mounted > 0 {
+			mounted--
+			result = errors.Join(result, detachMount(mounts[mounted].Path))
+		}
+	}()
+
 	for index := range mounts {
 		share := &mounts[index]
 
-		err := mountSessionShare(share)
+		err := mountSessionShare(share, relays)
 		if err != nil {
 			return fmt.Errorf("mount %s: %w", share.Path, err)
 		}
+
+		mounted++
 
 		if share.Path == "/tmp" {
 			err = os.Chmod("/tmp", 0777|os.ModeSticky)
@@ -190,13 +277,10 @@ func mountSessionShares(mounts []sessionwire.Mount) error {
 	return nil
 }
 
-func mountSessionShare(share *sessionwire.Mount) error {
-	if !path.IsAbs(share.Path) || path.Clean(share.Path) != share.Path {
+func mountSessionShare(share *sessionwire.Mount, relays map[int]string) error {
+	resolved, err := pathutil.Guest(share.Path)
+	if err != nil || resolved != share.Path {
 		return errors.New("invalid session mount path")
-	}
-
-	if share.FuseToken != "" {
-		return mountFuse(share)
 	}
 
 	target, err := prepareMountpoint(share.Path)
@@ -212,6 +296,10 @@ func mountSessionShare(share *sessionwire.Mount) error {
 		flags |= unix.MS_RDONLY
 	}
 
+	if share.FuseToken != "" {
+		return mountFuse(share, target.Name(), flags, relays)
+	}
+
 	deadline := time.Now().Add(10 * time.Second)
 
 	for {
@@ -222,6 +310,10 @@ func mountSessionShare(share *sessionwire.Mount) error {
 
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+func detachMount(target string) error {
+	return unix.Unmount(target, unix.MNT_DETACH|unix.UMOUNT_NOFOLLOW)
 }
 
 func prepareMountpoint(target string) (*os.File, error) {

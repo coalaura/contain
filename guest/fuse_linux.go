@@ -2,29 +2,53 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/coalaura/contain/internal/sessionwire"
 	"golang.org/x/sys/unix"
 )
 
 // Match OpenVMM's 256 pages of data plus room for the FUSE headers.
-const fuseFrameSize = 257 * 4096
+const (
+	fuseFrameSize = 257 * 4096
+	fuseDeviceFD  = 4 // ExtraFiles after the readiness pipe.
+)
 
-func mountFuse(share *sessionwire.Mount) error {
-	data, err := json.Marshal(share)
+func mountFuse(share *sessionwire.Mount, target string, flags uintptr, relays map[int]string) error {
+	exec.Command("modprobe", "fuse").Run()
+
+	device, err := os.OpenFile("/dev/fuse", os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}
 
-	return startGuestServiceWithInput(bytes.NewReader(data), "--serve-fuse")
+	defer device.Close()
+
+	options := fmt.Sprintf("fd=%d,rootmode=40000,user_id=0,group_id=0,allow_other,default_permissions", device.Fd())
+
+	err = unix.Mount(share.Tag, target, "fuse", flags, options)
+	if err != nil {
+		return err
+	}
+
+	pid, err := launchGuestService(strings.NewReader(share.FuseToken), device, "--serve-fuse")
+	if err != nil {
+		device.Close()
+
+		return errors.Join(err, detachMount(share.Path))
+	}
+
+	if relays != nil {
+		relays[pid] = share.Path
+	}
+
+	return nil
 }
 
 func runFuseHelper() error {
@@ -45,22 +69,6 @@ func serveFuse(ready *os.File) error {
 		return err
 	}
 
-	var share sessionwire.Mount
-
-	err = json.NewDecoder(os.Stdin).Decode(&share)
-	if err != nil {
-		return err
-	}
-
-	exec.Command("modprobe", "fuse").Run()
-
-	device, err := unix.Open("/dev/fuse", unix.O_RDWR|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-
-	defer unix.Close(device)
-
 	// Each pump has a dedicated goroutine. Blocking I/O avoids waiting on
 	// the Go poller each time a large request exhausts the VSOCK credits.
 	transport, err := connectGuestVSOCK(sessionwire.FusePort, true)
@@ -70,27 +78,7 @@ func serveFuse(ready *os.File) error {
 
 	defer transport.Close()
 
-	_, err = io.WriteString(transport, share.FuseToken)
-	if err != nil {
-		return err
-	}
-
-	flags := uintptr(unix.MS_NODEV | unix.MS_NOSUID)
-
-	if share.Readonly {
-		flags |= unix.MS_RDONLY
-	}
-
-	options := fmt.Sprintf("fd=%d,rootmode=40000,user_id=0,group_id=0,allow_other,default_permissions", device)
-
-	target, err := prepareMountpoint(share.Path)
-	if err != nil {
-		return err
-	}
-
-	err = unix.Mount(share.Tag, target.Name(), "fuse", flags, options)
-	target.Close()
-
+	_, err = io.Copy(transport, os.Stdin)
 	if err != nil {
 		return err
 	}
@@ -100,11 +88,11 @@ func serveFuse(ready *os.File) error {
 	done := make(chan error, 2)
 
 	go func() {
-		done <- forwardFuseRequests(device, transport)
+		done <- forwardFuseRequests(fuseDeviceFD, transport)
 	}()
 
 	go func() {
-		done <- forwardFuseReplies(device, transport, ready)
+		done <- forwardFuseReplies(fuseDeviceFD, transport, ready)
 	}()
 
 	err = <-done
