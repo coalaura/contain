@@ -10,9 +10,16 @@ const sessionPortCount = 24
 
 func persistentVMConfig(consolePath, healthPath, resizePath, sessionsPath, helperPath, snapshotPath, networkPath string) []byte {
 	root := vmrpc.Message(vmrpc.String(1, "rc0"), vmrpc.Number(4, 255), vmrpc.Number(5, 64<<20), vmrpc.Number(6, 1<<30))
-	disk := vmrpc.Bytes(1, vmrpc.Bytes(1, vmrpc.String(1, config.Machine.Disk)))
+	guest := guestBoot(config.Machine.Initrd)
+	disk := vmrpc.Bytes(1, vmrpc.String(1, config.Machine.Disk))
 
-	root = append(root, rpcPort("disk", 1, vmrpc.Message(disk, vmrpc.String(3, "contain-root")))...)
+	if guest.legacyBlock {
+		root = append(root, rpcPort("disk", 1, vmrpc.Bytes(1, disk))...)
+	} else {
+		namespace := vmrpc.Message(vmrpc.Number(1, 1), vmrpc.Bytes(2, disk))
+		controller := vmrpc.Message(vmrpc.String(1, "disk"), vmrpc.Bytes(2, namespace))
+		root = append(root, rpcPCIePort("disk", vmrpc.Bytes(2, controller))...)
+	}
 
 	// Console order defines the guest's hvc0/hvc1 device assignment.
 	root = append(root, rpcPort("console", 5, vmrpc.Bytes(1, vmrpc.Bytes(1, vmrpc.String(1, consolePath))))...)
@@ -29,15 +36,22 @@ func persistentVMConfig(consolePath, healthPath, resizePath, sessionsPath, helpe
 	}
 
 	serial := vmrpc.Message(vmrpc.Bytes(3, vmrpc.String(2, healthPath)), vmrpc.Bytes(3, vmrpc.Message(vmrpc.Number(1, 1), vmrpc.String(2, resizePath))))
-	boot := vmrpc.Message(vmrpc.String(1, config.Machine.Kernel), vmrpc.String(2, config.Machine.Initrd), vmrpc.String(3, guestKernelCommandLine))
+	boot := vmrpc.Message(vmrpc.String(1, config.Machine.Kernel), vmrpc.String(2, config.Machine.Initrd), vmrpc.String(3, guest.cmdline))
 	bios := vmrpc.Message(vmrpc.String(1, "OEM"), vmrpc.String(2, "1.0"), vmrpc.String(3, "01/01/2024"), vmrpc.Bytes(4, vmrpc.Number(1, 1)))
 	system := vmrpc.Message(vmrpc.String(1, "System manufacturer"), vmrpc.String(2, "System Product Name"), vmrpc.String(3, "1.0"), vmrpc.String(4, "Default string"), vmrpc.String(5, "Default string"), vmrpc.String(6, "Desktop"))
 
-	return vmrpc.Message(vmrpc.Bytes(1, vmrpc.Number(1, uint64(config.Machine.Memory)*1024)), vmrpc.Bytes(2, vmrpc.Number(1, uint64(config.Machine.Processors))), vmrpc.Bytes(4, serial), vmrpc.Bytes(5, boot), vmrpc.Bytes(11, vmrpc.Bytes(1, root)), vmrpc.Bytes(12, vmrpc.Number(1, 3)), vmrpc.Bytes(13, vmrpc.Message(vmrpc.Bytes(1, bios), vmrpc.Bytes(2, system))))
+	// Match CLI Linux direct boot without --hv: disable_vmbus and disable_hv.
+	unenlightened := vmrpc.Message(vmrpc.Number(16, 1), vmrpc.Number(17, 1))
+
+	return vmrpc.Message(vmrpc.Bytes(1, vmrpc.Number(1, uint64(config.Machine.Memory)*1024)), vmrpc.Bytes(2, vmrpc.Number(1, uint64(config.Machine.Processors))), vmrpc.Bytes(4, serial), vmrpc.Bytes(5, boot), vmrpc.Bytes(11, vmrpc.Bytes(1, root)), vmrpc.Bytes(12, vmrpc.Number(1, 3)), vmrpc.Bytes(13, vmrpc.Message(vmrpc.Bytes(1, bios), vmrpc.Bytes(2, system))), unenlightened)
 }
 
 func rpcPort(name string, kind int, device []byte) []byte {
-	return vmrpc.Bytes(11, vmrpc.Message(vmrpc.String(1, name), vmrpc.Bytes(3, vmrpc.Bytes(1, vmrpc.Bytes(1, vmrpc.Bytes(kind, device))))))
+	return rpcPCIePort(name, vmrpc.Bytes(1, vmrpc.Bytes(kind, device)))
+}
+
+func rpcPCIePort(name string, device []byte) []byte {
+	return vmrpc.Bytes(11, vmrpc.Message(vmrpc.String(1, name), vmrpc.Bytes(3, vmrpc.Bytes(1, device))))
 }
 
 func rpcShare(tag, directory string, readonly bool) []byte {

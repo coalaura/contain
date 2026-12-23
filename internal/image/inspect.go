@@ -1,6 +1,9 @@
 package image
 
 import (
+	"bufio"
+	"bytes"
+	"compress/gzip"
 	"errors"
 	"io"
 	"os"
@@ -10,6 +13,41 @@ import (
 	"github.com/diskfs/go-diskfs/backend/file"
 	"github.com/diskfs/go-diskfs/filesystem/ext4"
 )
+
+// Older Alpine images only included virtio_blk in their boot archive. Look
+// for a NUL-terminated cpio filename, not a reference in modules.order.
+func HasNVMe(initrd string) bool {
+	file, err := os.Open(initrd)
+	if err != nil {
+		return false
+	}
+
+	defer file.Close()
+
+	archive, err := gzip.NewReader(file)
+	if err != nil {
+		return false
+	}
+
+	defer archive.Close()
+
+	reader := bufio.NewReader(io.LimitReader(archive, 64<<20))
+
+	for {
+		entry, err := reader.ReadSlice(0)
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+
+		if err != nil {
+			return false
+		}
+
+		if bytes.HasSuffix(entry, []byte("/nvme.ko.gz\x00")) || bytes.HasSuffix(entry, []byte("/nvme.ko\x00")) || bytes.HasSuffix(entry, []byte("/nvme.ko.zst\x00")) {
+			return true
+		}
+	}
+}
 
 func AlpineVersion(path string) string {
 	disk, err := os.Open(path)

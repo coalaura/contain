@@ -17,21 +17,6 @@ wait_for() {
 	done
 }
 
-find_disk() {
-	local block serial
-	for block in /sys/block/vd*; do
-		[ -r "$block/serial" ] || continue
-		# Virtio serial attributes can omit the trailing newline.
-		read -r serial < "$block/serial" || [ -n "$serial" ] || continue
-		if [ "$serial" = contain-root ]; then
-			target_disk="/dev/${block##*/}"
-			[ -b "$target_disk" ] && return 0
-		fi
-	done
-
-	return 1
-}
-
 # Keep PID 1 alive and distinguish bootstrap failures from e2fsck's exit code 1
 # (successful repairs). Publish a result only after syncing the offline disk.
 if [ "${1:-}" != maintenance ]; then
@@ -62,9 +47,9 @@ chmod 1777 /tmp
 
 # These early drivers are already in the netboot initramfs. No ext4 mount or
 # image-provided boot files, services or configuration are used during recovery.
-modprobe -a virtio_pci virtio_blk virtio_net
-target_disk=
-wait_for 'recovery disk' find_disk
+modprobe -a virtio_pci nvme virtio_net
+target_disk=/dev/nvme0n1
+wait_for 'recovery disk' test -b "$target_disk"
 
 wait_for 'recovery network' test -d /sys/class/net/eth0
 ip link set lo up

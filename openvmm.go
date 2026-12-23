@@ -23,10 +23,22 @@ import (
 )
 
 const (
-	shutdownGrace          = 2 * time.Second
-	networkShutdownGrace   = 10 * time.Second
-	guestKernelCommandLine = "root=/dev/vda rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,virtio_blk,ext4"
+	shutdownGrace        = 2 * time.Second
+	networkShutdownGrace = 10 * time.Second
 )
+
+type machineBoot struct {
+	cmdline     string
+	legacyBlock bool
+}
+
+func guestBoot(initrd string) machineBoot {
+	if !image.HasNVMe(initrd) {
+		return machineBoot{cmdline: "root=/dev/vda rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,virtio_blk,ext4", legacyBlock: true}
+	}
+
+	return machineBoot{cmdline: "root=/dev/nvme0n1 rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,nvme,ext4"}
+}
 
 func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) error {
 	if channelClosed(session.requested) {
@@ -647,12 +659,6 @@ func openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapsho
 		return nil, err
 	}
 
-	cmdline := guestKernelCommandLine
-
-	if len(mounts) > 0 {
-		cmdline += " contain.mounts=1"
-	}
-
 	if strings.ContainsAny(resizeAddress, ",=\x00") {
 		return nil, fmt.Errorf("OpenVMM cannot represent resize channel path %q: commas, equals signs and NUL are unsupported", resizeAddress)
 	}
@@ -677,7 +683,7 @@ func openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapsho
 		return nil, errors.New("normal sessions require a guest helper and vsock gateway")
 	}
 
-	args, err := machineArgs(&config.Machine, address, cmdline, temporary, 4*len(mounts)+10)
+	args, err := machineArgs(&config.Machine, address, guestBoot(config.Machine.Initrd), temporary, 4*len(mounts)+10)
 	if err != nil {
 		return nil, err
 	}
@@ -721,7 +727,7 @@ func openVMMArgs(address, resizeAddress, healthAddress, helperDirectory, snapsho
 	return args, nil
 }
 
-func machineArgs(machine *appconfig.Machine, address, cmdline string, temporary bool, extra int) ([]string, error) {
+func machineArgs(machine *appconfig.Machine, address string, boot machineBoot, temporary bool, extra int) ([]string, error) {
 	// exec.Command quotes OS arguments. OpenVMM's compound values have no
 	// escaping syntax, so reject delimiters that would change their meaning.
 	if strings.ContainsAny(machine.Disk, ",;\x00") || !balancedBrackets(machine.Disk) {
@@ -739,15 +745,13 @@ func machineArgs(machine *appconfig.Machine, address, cmdline string, temporary 
 	}
 
 	baseArgs := []string{
-		"--hv",
 		"--smbios", "type=0,vendor=OEM,version=1.0,date=01/01/2024,release=1.0",
 		"--smbios", "type=1,manufacturer=System manufacturer,product=System Product Name,version=1.0,serial=Default string,sku=Default string,family=Desktop",
 		"--processors", strconv.Itoa(machine.Processors),
 		"--memory", fmt.Sprintf("%dG", machine.Memory),
 		"--kernel", machine.Kernel,
 		"--initrd", machine.Initrd,
-		"--virtio-blk", disk + ",pcie_port=disk,serial=contain-root",
-		"--cmdline", cmdline,
+		"--cmdline", boot.cmdline,
 		"--pcie-root-complex", "rc0",
 		"--pcie-root-port", "rc0:disk",
 		"--pcie-root-port", "rc0:console",
@@ -757,8 +761,14 @@ func machineArgs(machine *appconfig.Machine, address, cmdline string, temporary 
 		"--guest-shutdown-action", "exit",
 	}
 
-	args := make([]string, 0, len(baseArgs)+extra)
+	args := make([]string, 0, len(baseArgs)+4+extra)
 	args = append(args, baseArgs...)
+
+	if boot.legacyBlock {
+		args = append(args, "--virtio-blk", disk+",pcie_port=disk")
+	} else {
+		args = append(args, "--nvme-pci", "id=disk,pcie_port=disk", "--disk", disk+",on=disk,nsid=1")
+	}
 
 	return args, nil
 }

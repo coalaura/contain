@@ -134,7 +134,7 @@ func resizeDisk(ctx context.Context, directory, disk string, previousSize, size 
 
 	defer cleanup()
 
-	args, err := machineArgs(&machine, address, "console=hvc0 rdinit=/contain-resize.sh", false, 4)
+	args, err := machineArgs(&machine, address, machineBoot{cmdline: "console=hvc0 rdinit=/contain-resize.sh"}, false, 4)
 	if err != nil {
 		return err
 	}

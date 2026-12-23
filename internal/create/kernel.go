@@ -6,9 +6,9 @@ import (
 	"strings"
 )
 
-const DefaultKernel = "virt"
+const DefaultKernel = "lts"
 
-var kernelVariants = [...]string{DefaultKernel, "lts", "stable"}
+var kernelVariants = [...]string{DefaultKernel, "virt", "stable"}
 
 func ValidateKernel(kernel string) error {
 	if !slices.Contains(kernelVariants[:], kernel) {

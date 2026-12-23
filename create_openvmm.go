@@ -21,9 +21,7 @@ func installAlpine(ctx context.Context, machine *appconfig.Machine, modloop, mar
 
 	defer cleanup()
 
-	cmdline := "console=hvc0 rdinit=/contain-install.sh"
-
-	args, err := machineArgs(machine, address, cmdline, false, 12)
+	args, err := machineArgs(machine, address, machineBoot{cmdline: "console=hvc0 rdinit=/contain-install.sh"}, false, 10)
 	if err != nil {
 		return err
 	}
@@ -37,7 +35,7 @@ func installAlpine(ctx context.Context, machine *appconfig.Machine, modloop, mar
 
 	args = append(args, "--pcie-root-port", "rc0:export", "--virtio-fs", "pcie_port=export:contain_export,"+exportDirectory)
 	args = append(args, "--pcie-root-port", "rc0:net", "--virtio-net", "pcie_port=net:consomme")
-	args = append(args, "--pcie-root-port", "rc0:modloop", "--virtio-blk", "file:"+modloop+",ro,pcie_port=modloop,serial=contain-modloop")
+	args = append(args, "--disk", "file:"+modloop+",ro,on=disk,nsid=2")
 
 	status, err := runMaintenanceVM(ctx, address, args, marker, installTimeout, output)
 	if err != nil {

@@ -14,7 +14,7 @@ set -euo pipefail
 # Optional environment variables:
 #   DISK_SIZE=8G            Sparse ext4 disk size.
 #   ROOT_PASSWORD=alpine    Console root password.
-#   GUEST_HOSTNAME=contained Guest hostname.
+#   GUEST_HOSTNAME=alpine Guest hostname.
 #   ALPINE_MIRROR=https://dl-cdn.alpinelinux.org/alpine
 #
 # This builder intentionally supports x86_64 only. The target rootfs is
@@ -23,7 +23,7 @@ set -euo pipefail
 OUTDIR="${1:-./build}"
 DISK_SIZE="${DISK_SIZE:-8G}"
 ROOT_PASSWORD="${ROOT_PASSWORD:-alpine}"
-GUEST_HOSTNAME="${GUEST_HOSTNAME:-contained}"
+GUEST_HOSTNAME="${GUEST_HOSTNAME:-alpine}"
 ALPINE_MIRROR="${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"
 
 case "$(uname -m)" in
@@ -145,7 +145,9 @@ SYS_BOUND=1
 # Turn minirootfs into a bootable Alpine installation and install the VM kernel.
 "${SUDO[@]}" chroot "$MNT" /bin/sh -eux <<'EOF_CHROOT'
 apk update
-apk add --no-cache alpine-base linux-virt bash ca-certificates iproute2
+mkdir -p /etc/mkinitfs
+printf 'features="base ext4 nvme virtio"\n' > /etc/mkinitfs/mkinitfs.conf
+apk add --no-cache alpine-base linux-lts bash ca-certificates iproute2
 sed -i 's|^\(root:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:\).*|\1/bin/bash|' /etc/passwd
 
 cat > /root/.bashrc <<'BASHRC'
@@ -199,9 +201,9 @@ iface lo inet loopback
 
 EOF_NETWORK
 
-# The raw file is the filesystem itself, so OpenVMM exposes the root as /dev/vda.
+# The raw file is the filesystem itself, without a partition table.
 "${SUDO[@]}" tee "$MNT/etc/fstab" >/dev/null <<'EOF_FSTAB'
-/dev/vda / ext4 rw,relatime 0 0
+/dev/nvme0n1 / ext4 rw,relatime 0 0
 EOF_FSTAB
 
 # OpenVMM's virtio console appears as /dev/hvc0. Alpine does not create this
@@ -215,16 +217,16 @@ fi
 # Set the console root password without putting it in the chroot command line.
 printf 'root:%s\n' "$ROOT_PASSWORD" | "${SUDO[@]}" chroot "$MNT" chpasswd
 
-# The linux-virt package generates these as part of installation.
-for f in boot/vmlinuz-virt boot/initramfs-virt; do
+# Keep the exported filenames independent of the installed kernel.
+for f in boot/vmlinuz-lts boot/initramfs-lts; do
     if [[ ! -s "$MNT/$f" ]]; then
         echo "error: expected /$f was not generated" >&2
         exit 1
     fi
 done
 
-"${SUDO[@]}" cp "$MNT/boot/vmlinuz-virt" "$WORK/vmlinuz-virt"
-"${SUDO[@]}" cp "$MNT/boot/initramfs-virt" "$WORK/initramfs-virt"
+"${SUDO[@]}" cp "$MNT/boot/vmlinuz-lts" "$WORK/vmlinuz-virt"
+"${SUDO[@]}" cp "$MNT/boot/initramfs-lts" "$WORK/initramfs-virt"
 "${SUDO[@]}" chown "$(id -u):$(id -g)" "$WORK/vmlinuz-virt" "$WORK/initramfs-virt"
 chmod 0644 "$WORK/vmlinuz-virt" "$WORK/initramfs-virt"
 
@@ -253,4 +255,4 @@ echo "  vmlinuz-virt"
 echo "  initramfs-virt"
 echo
 echo "Default console login: root / $ROOT_PASSWORD"
-echo "OpenVMM kernel args: root=/dev/vda rootfstype=ext4 rw modules=virtio_pci,virtio_blk,ext4 console=hvc0"
+echo "OpenVMM kernel args: root=/dev/nvme0n1 rootfstype=ext4 rootflags=rw modules=virtio_pci,nvme,ext4 console=hvc0"

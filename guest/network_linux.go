@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	guestNetworkName = "tun0"
 	guestNetworkMTU  = 1280
 	guestNetworkPort = 1024
 )
@@ -135,7 +136,7 @@ func serveGuestNetwork(ready *os.File) error {
 
 	tun, err := openGuestTUN()
 	if err != nil {
-		return fmt.Errorf("create contain0 (requires the tun module and /dev/net/tun): %w", err)
+		return fmt.Errorf("create %s (requires the tun module and /dev/net/tun): %w", guestNetworkName, err)
 	}
 
 	defer tun.Close()
@@ -240,7 +241,7 @@ func openGuestTUN() (*os.File, error) {
 		return nil, err
 	}
 
-	request, err := unix.NewIfreq("contain0")
+	request, err := unix.NewIfreq(guestNetworkName)
 	if err != nil {
 		unix.Close(descriptor)
 
@@ -257,7 +258,7 @@ func openGuestTUN() (*os.File, error) {
 	}
 
 	// Attach before registering with Go's poller: an unattached TUN reports POLLERR.
-	return os.NewFile(uintptr(descriptor), "contain-tun"), nil
+	return os.NewFile(uintptr(descriptor), guestNetworkName), nil
 }
 
 func configureGuestNetwork() error {
@@ -266,18 +267,18 @@ func configureGuestNetwork() error {
 	settings := [...]string{"accept_ra", "autoconf", "router_solicitations", "accept_dad"}
 
 	for _, setting := range settings {
-		err := os.WriteFile("/proc/sys/net/ipv6/conf/contain0/"+setting, []byte("0\n"), 0644)
+		err := os.WriteFile("/proc/sys/net/ipv6/conf/"+guestNetworkName+"/"+setting, []byte("0\n"), 0644)
 		if err != nil {
-			return fmt.Errorf("disable IPv6 %s on contain0: %w", setting, err)
+			return fmt.Errorf("disable IPv6 %s on %s: %w", setting, guestNetworkName, err)
 		}
 	}
 
 	commands := [][]string{
-		{"ip", "link", "set", "contain0", "mtu", "1280", "up"},
-		{"ip", "addr", "add", "192.0.2.2/32", "dev", "contain0"},
-		{"ip", "-6", "addr", "add", "fd00:636f:6e74::2/128", "dev", "contain0"},
-		{"ip", "route", "replace", "default", "dev", "contain0"},
-		{"ip", "-6", "route", "replace", "default", "dev", "contain0"},
+		{"ip", "link", "set", guestNetworkName, "mtu", "1280", "up"},
+		{"ip", "addr", "add", "192.0.2.2/32", "dev", guestNetworkName},
+		{"ip", "-6", "addr", "add", "fd00:636f:6e74::2/128", "dev", guestNetworkName},
+		{"ip", "route", "replace", "default", "dev", guestNetworkName},
+		{"ip", "-6", "route", "replace", "default", "dev", guestNetworkName},
 	}
 
 	for _, arguments := range commands {

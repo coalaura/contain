@@ -24,14 +24,14 @@ wait_for() {
 }
 
 find_disks() {
-	local block serial
-	for block in /sys/block/vd*; do
-		[ -r "$block/serial" ] || continue
-		# Virtio serial attributes can omit the trailing newline.
-		read -r serial < "$block/serial" || [ -n "$serial" ] || continue
-		case "$serial" in
-			contain-root) target_disk="/dev/${block##*/}" ;;
-			contain-modloop) modloop_disk="/dev/${block##*/}" ;;
+	local block nsid
+	# Linux device numbers can depend on namespace discovery order.
+	for block in /sys/block/nvme0n*; do
+		[ -r "$block/nsid" ] || continue
+		read -r nsid < "$block/nsid" || continue
+		case "$nsid" in
+			1) target_disk="/dev/${block##*/}" ;;
+			2) modloop_disk="/dev/${block##*/}" ;;
 		esac
 	done
 
@@ -63,7 +63,7 @@ mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
 chmod 1777 /tmp
 
-modprobe -a virtio_pci virtio_blk virtio_net squashfs
+modprobe -a virtio_pci nvme virtio_net squashfs
 
 target_disk=
 modloop_disk=
@@ -92,7 +92,7 @@ chmod 1777 /mnt/tmp
 cp /etc/apk/keys/* /mnt/etc/apk/keys/
 cp /etc/apk/repositories /mnt/etc/apk/repositories
 cp /etc/resolv.conf /mnt/etc/resolv.conf
-printf 'features="base ext4 virtio"\n' > /mnt/etc/mkinitfs/mkinitfs.conf
+printf 'features="base ext4 nvme virtio"\n' > /mnt/etc/mkinitfs/mkinitfs.conf
 
 mount --bind /dev /mnt/dev
 mount --bind /proc /mnt/proc
@@ -118,8 +118,8 @@ for service in mount-ro killprocs savecache; do
 	rc-update add "$service" shutdown
 done
 
-printf 'contained\n' > /etc/hostname
-printf '127.0.0.1 localhost contained\n::1 localhost contained\n' > /etc/hosts
+printf 'alpine\n' > /etc/hostname
+printf '127.0.0.1 localhost alpine\n::1 localhost alpine\n' > /etc/hosts
 
 mkdir -p /etc/network
 cat > /etc/network/interfaces <<'NETWORK'
@@ -128,7 +128,7 @@ iface lo inet loopback
 
 NETWORK
 
-printf '/dev/vda / ext4 rw,relatime 0 0\n' > /etc/fstab
+printf '/dev/nvme0n1 / ext4 rw,relatime 0 0\n' > /etc/fstab
 # Let login prompt for the username to avoid getty's 100ms input-flush delay.
 printf '\nhvc0::respawn:/sbin/getty -n 115200 hvc0\n' >> /etc/inittab
 printf 'root:alpine\n' | chpasswd
