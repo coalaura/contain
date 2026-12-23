@@ -14,8 +14,8 @@ const guestMountCommandPrefix = "bash /run/contain-mount.sh"
 //go:embed mount_guest.sh
 var guestMountScript []byte
 
-func mountGuestFilesystems(ctx context.Context, con *console, mounts []mount.Mount) error {
-	err := con.runShell(ctx, guestMountCommand(mounts))
+func mountGuestFilesystems(ctx context.Context, con *console, mounts []mount.Mount, fuseWorkspace bool) error {
+	err := con.runShell(ctx, guestMountCommand(mounts, fuseWorkspace))
 	if err != nil {
 		return fmt.Errorf("prepare guest mounts: %w", err)
 	}
@@ -23,7 +23,7 @@ func mountGuestFilesystems(ctx context.Context, con *console, mounts []mount.Mou
 	return nil
 }
 
-func guestMountCommand(mounts []mount.Mount) string {
+func guestMountCommand(mounts []mount.Mount, fuseWorkspace bool) string {
 	size := len(guestMountCommandPrefix)
 
 	for index := range mounts {
@@ -44,7 +44,12 @@ func guestMountCommand(mounts []mount.Mount) string {
 		command.WriteString(" \\\n")
 		command.WriteString(shellQuote(mount.GuestPath))
 		command.WriteByte(' ')
-		command.WriteString(shellQuote(mount.Tag))
+
+		if index == 0 && fuseWorkspace {
+			command.WriteString("contain_fuse")
+		} else {
+			command.WriteString(shellQuote(mount.Tag))
+		}
 
 		if mount.Readonly {
 			command.WriteString(" ro")

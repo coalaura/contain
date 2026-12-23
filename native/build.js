@@ -46,6 +46,7 @@ function prepareSource() {
 	command(["git", "apply", patch], source);
 
 	fs.copyFileSync(path.join(root, "native", "lib.rs"), path.join(source, "openvmm", "openvmm", "src", "lib.rs"));
+	fs.copyFileSync(path.join(root, "native", "workspace.rs"), path.join(source, "openvmm", "openvmm", "src", "workspace.rs"));
 	fs.copyFileSync(path.join(root, "native", "embedded.rs"), path.join(source, "openvmm", "openvmm_entry", "src", "embedded.rs"));
 
 	console.log(`Prepared OpenVMM ${revision[1]} for ${target}`);

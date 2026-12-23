@@ -26,6 +26,7 @@ mount_state() {
 		[ "$state" -eq 1 ] || return 2
 
 		case "$rest" in
+			*" - fuse contain_fuse "*) [ "$2" = contain_fuse ] || return 2; state=0 ;;
 			*" - virtiofs $2 "*) state=0 ;;
 			*) return 2 ;;
 		esac
@@ -93,7 +94,11 @@ mount_exports() {
 	while [ "$#" -gt 0 ]; do
 		if [ "$overrides" = no ] && [ -z "$4" ]; then
 			mkdir -p "$1" || fail 'cannot create guest mount destination' "$1"
-			mount -t virtiofs -o "$3" "$2" "$1" || fail 'cannot mount virtio-fs export' "$1"
+			if [ "$2" = contain_fuse ]; then
+				/run/contain-resize --fuse "$1" "$3" || fail 'cannot mount workspace' "$1"
+			else
+				mount -t virtiofs -o "$3" "$2" "$1" || fail 'cannot mount virtio-fs export' "$1"
+			fi
 		elif [ "$overrides" = yes ] && [ -n "$4" ]; then
 			mount -t virtiofs -o rw "$2" "$1" || fail 'cannot mount writable export' "$1"
 		fi

@@ -296,7 +296,7 @@ func InitializeGuest(ctx context.Context, con *console, login appconfig.Login, m
 	return nil
 }
 
-func initializeGuestMounts(ctx context.Context, con *console, mounts []mount.Mount) error {
+func initializeGuestMounts(ctx context.Context, con *console, mounts []mount.Mount, fuseWorkspace bool) error {
 	directory := "/"
 
 	if imageOwner == nil {
@@ -307,7 +307,7 @@ func initializeGuestMounts(ctx context.Context, con *console, mounts []mount.Mou
 	}
 
 	if len(mounts) > 0 {
-		err := mountGuestFilesystems(ctx, con, mounts)
+		err := mountGuestFilesystems(ctx, con, mounts, fuseWorkspace)
 		if err != nil {
 			return err
 		}

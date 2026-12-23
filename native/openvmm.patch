@@ -1,17 +1,24 @@
 diff --git a/Cargo.lock b/Cargo.lock
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -6103,8 +6103,10 @@ dependencies = [
+@@ -6103,11 +6103,17 @@ dependencies = [
  name = "openvmm"
  version = "0.7.0"
  dependencies = [
 + "anyhow",
   "crypto",
   "embed-resource",
++ "fuse",
 + "futures",
++ "lx",
   "ms-tcg-tpm-sys",
   "ms-tpm-20-ref",
   "openvmm_entry",
+  "openvmm_hypervisors",
+  "openvmm_resources",
++ "unix_socket",
++ "virtiofs",
+ ]
 diff --git a/openvmm/openvmm/Cargo.toml b/openvmm/openvmm/Cargo.toml
 --- a/openvmm/openvmm/Cargo.toml
 +++ b/openvmm/openvmm/Cargo.toml
@@ -25,12 +32,16 @@ diff --git a/openvmm/openvmm/Cargo.toml b/openvmm/openvmm/Cargo.toml
  [features]
  default = [
    "gdb",
-@@ -42,6 +45,8 @@ disk_crypt = ["openvmm_resources/disk_crypt"]
+@@ -42,6 +45,12 @@ disk_crypt = ["openvmm_resources/disk_crypt"]
  disklayer_sqlite = ["openvmm_resources/disklayer_sqlite"]
  
  [dependencies]
 +anyhow.workspace = true
++fuse.workspace = true
 +futures.workspace = true
++lx.workspace = true
++unix_socket.workspace = true
++virtiofs.workspace = true
  openvmm_entry.workspace = true
  openvmm_hypervisors.workspace = true
  openvmm_resources.workspace = true

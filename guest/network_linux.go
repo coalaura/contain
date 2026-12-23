@@ -113,7 +113,7 @@ func runNetworkHelper(serving bool) error {
 }
 
 func serveGuestNetwork(ready *os.File) error {
-	transport, err := connectGuestNetwork()
+	transport, err := connectGuestVSOCK(guestNetworkPort)
 	if err != nil {
 		return fmt.Errorf("connect vsock gateway (requires virtio-vsock): %w", err)
 	}
@@ -197,7 +197,7 @@ func serveGuestNetwork(ready *os.File) error {
 	}
 }
 
-func connectGuestNetwork() (*os.File, error) {
+func connectGuestVSOCK(port uint32) (*os.File, error) {
 	exec.Command("modprobe", "vmw_vsock_virtio_transport").Run()
 
 	descriptor, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
@@ -205,7 +205,7 @@ func connectGuestNetwork() (*os.File, error) {
 		return nil, err
 	}
 
-	err = unix.Connect(descriptor, &unix.SockaddrVM{CID: unix.VMADDR_CID_HOST, Port: guestNetworkPort})
+	err = unix.Connect(descriptor, &unix.SockaddrVM{CID: unix.VMADDR_CID_HOST, Port: port})
 	if errors.Is(err, unix.EINPROGRESS) {
 		poll := []unix.PollFd{{Fd: int32(descriptor), Events: unix.POLLOUT}}
 

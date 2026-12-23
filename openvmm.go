@@ -270,6 +270,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		args            []string
 		rpcAddress      string
 		sessionsAddress string
+		fuseWorkspace   bool
 	)
 
 	if imageOwner != nil {
@@ -294,7 +295,9 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 
 		args = []string{"--rpc", "path=" + rpcAddress + ",transport=ttrpc"}
 	} else {
-		args, err = openVMMArgs(boot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, temporaryDirectory, gateway.Path(), mounts, temporary)
+		fuseWorkspace = temporary && os.Getenv("CONTAIN_EXPERIMENT_FUSE") == "1"
+
+		args, err = openVMMArgs(boot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, temporaryDirectory, gateway.Path(), mounts, temporary, fuseWorkspace)
 		if err != nil {
 			return err
 		}
@@ -430,7 +433,7 @@ func runOpenVMM(ctx context.Context, output, networkOutput io.Writer, logger *sl
 		return nil
 	}
 
-	err = initializeGuestMounts(startupCtx, con, mounts)
+	err = initializeGuestMounts(startupCtx, con, mounts, fuseWorkspace)
 	if err != nil {
 		return err
 	}
@@ -664,7 +667,7 @@ func waitNetworkShutdown(ctx context.Context, disconnected, exited, shutdown <-c
 	}
 }
 
-func openVMMArgs(boot machineBoot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, temporaryDirectory, vsockPath string, mounts []mount.Mount, temporary bool) ([]string, error) {
+func openVMMArgs(boot machineBoot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, temporaryDirectory, vsockPath string, mounts []mount.Mount, temporary, fuseWorkspace bool) ([]string, error) {
 	err := mount.Validate(mounts)
 	if err != nil {
 		return nil, err
@@ -724,6 +727,19 @@ func openVMMArgs(boot machineBoot, address, resizeAddress, healthAddress, helper
 
 	for index := range mounts {
 		mount := &mounts[index]
+
+		if index == 0 && fuseWorkspace {
+			mode := "rw"
+
+			if mount.Readonly {
+				mode = "ro"
+			}
+
+			// Only the validated host export reaches the embedded server.
+			args = append([]string{"--contain-workspace", vsockPath + "_1025", mount.HostPath, mode}, args...)
+
+			continue
+		}
 
 		port := "fs" + strconv.Itoa(index)
 		options := ""

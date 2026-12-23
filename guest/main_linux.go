@@ -17,6 +17,16 @@ import (
 
 func main() {
 	arguments := os.Args[1:]
+	if len(arguments) == 3 && (arguments[0] == "--fuse" || arguments[0] == "--serve-fuse") {
+		err := runFuseHelper(arguments[0] == "--serve-fuse", arguments[1], arguments[2])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		return
+	}
+
 	if len(arguments) == 1 && arguments[0] == "--tmp" {
 		err := setupTemporaryGuest()
 		if err != nil {
