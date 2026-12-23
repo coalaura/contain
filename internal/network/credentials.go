@@ -49,8 +49,14 @@ type credentialGuestProvider struct {
 }
 
 type credentialGuestOptions struct {
-	APIKey  string `json:"apiKey"`
-	BaseURL string `json:"baseURL,omitempty"`
+	APIKey     string                     `json:"apiKey"`
+	BaseURL    string                     `json:"baseURL,omitempty"`
+	Transport  string                     `json:"transport,omitempty"`
+	Compaction *credentialGuestCompaction `json:"compaction,omitempty"`
+}
+
+type credentialGuestCompaction struct {
+	Type string `json:"type"`
 }
 
 var errCredentialEndpoint = errors.New("host API credentials only authorize approved provider endpoints")
@@ -86,7 +92,11 @@ func (credentials *Credentials) intercepts(hostname []byte) bool {
 		}
 	}
 
-	return credentials.oauth["openai"] != nil && bytes.EqualFold(hostname, []byte("chatgpt.com"))
+	return credentials.oauth["openai"] != nil && !credentials.tokenSharing() && bytes.EqualFold(hostname, []byte("chatgpt.com"))
+}
+
+func (credentials *Credentials) tokenSharing() bool {
+	return credentials.store != nil && credentials.store.accounts["openai"].clientID != ""
 }
 
 func (credentials *Credentials) inject(request *http.Request, identity string, gateway *Gateway) error {
@@ -95,8 +105,14 @@ func (credentials *Credentials) inject(request *http.Request, identity string, g
 	}
 
 	for name, credential := range credentials.oauth {
-		if !oauthDestination(name, identity, request) {
-			if name == "openai" && (identity == "api.openai.com" || identity == "chatgpt.com" && strings.HasPrefix(request.URL.Path, "/backend-api/codex/")) {
+		direct := name == "openai" && credentials.tokenSharing()
+
+		if !oauthDestination(name, identity, request, direct) {
+			if direct && identity == "api.openai.com" {
+				return errCredentialEndpoint
+			}
+
+			if name == "openai" && !direct && (identity == "api.openai.com" || identity == "chatgpt.com" && strings.HasPrefix(request.URL.Path, "/backend-api/codex/")) {
 				return oauthFailure("OpenAI OAuth requires a supported ChatGPT Codex Responses endpoint")
 			}
 
@@ -118,7 +134,7 @@ func (credentials *Credentials) inject(request *http.Request, identity string, g
 		if name == "openai" {
 			request.Header.Del("ChatGPT-Account-Id")
 
-			if auth.AccountID != "" {
+			if !direct && auth.AccountID != "" {
 				request.Header.Set("ChatGPT-Account-Id", auth.AccountID)
 			}
 		} else {
@@ -184,35 +200,11 @@ func LoadCredentials(adapter, dataDirectory string) (*Credentials, error) {
 		return credentials, nil
 	}
 
-	source, err := networkAuthPath()
+	store := new(oauthStore)
+
+	stored, err := store.loadCredentials()
 	if err != nil {
 		return nil, err
-	}
-
-	content, exists := os.LookupEnv("OPENCODE_AUTH_CONTENT")
-	data := []byte(content)
-
-	if !exists {
-		data, err = readNetworkFile(source, 1024*1024)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, errors.New("OpenCode credentials not found on host")
-		}
-
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	if len(data) > 1024*1024 {
-		return nil, errors.New("OpenCode credential store exceeds 1 MiB")
-	}
-
-	var stored map[string]networkAuth
-
-	err = json.Unmarshal(data, &stored)
-	if err != nil {
-		// JSON errors may contain credential text: do not include the underlying error.
-		return nil, errors.New("invalid host OpenCode credential JSON")
 	}
 
 	placeholders := make(map[string]networkAuth, len(stored))
@@ -224,6 +216,13 @@ func LoadCredentials(adapter, dataDirectory string) (*Credentials, error) {
 
 	for name, auth := range stored {
 		var provider networkProvider
+
+		// V2 ignores OPENCODE_AUTH_CONTENT. Both versions accept provider.options.
+		options := credentialGuestOptions{APIKey: "contain-host-managed"}
+
+		if name == "openai" {
+			options.Transport = "http"
+		}
 
 		for index := range networkProviders {
 			if networkProviders[index].name == name {
@@ -245,6 +244,18 @@ func LoadCredentials(adapter, dataDirectory string) (*Credentials, error) {
 			credentials.oauth[name] = &oauthCredential{auth: auth, gate: make(chan struct{}, 1)}
 			credentials.providers = append(credentials.providers, provider)
 			placeholders[name] = networkAuth{Type: "oauth", Access: "contain-host-managed", Refresh: "contain-host-managed", Expires: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli()}
+
+			if name == "openai" {
+				options.BaseURL = "https://chatgpt.com/backend-api/codex"
+
+				if store.accounts[name].clientID != "" {
+					options.BaseURL = openAIResource
+					options.Compaction = &credentialGuestCompaction{Type: "summary"}
+					placeholders[name] = networkAuth{Type: "api", Key: options.APIKey}
+				}
+			}
+
+			configuration.Provider[name] = credentialGuestProvider{Options: options}
 
 			continue
 		}
@@ -270,13 +281,13 @@ func LoadCredentials(adapter, dataDirectory string) (*Credentials, error) {
 				return nil, err
 			}
 
-			options := credentialGuestOptions{APIKey: "contain-host-managed", BaseURL: baseURLs[name]}
-			configuration.Provider[name] = credentialGuestProvider{Options: options}
+			options.BaseURL = baseURLs[name]
 		}
 
+		configuration.Provider[name] = credentialGuestProvider{Options: options}
 		credentials.providers = append(credentials.providers, provider)
 		credentials.keys[name] = auth.Key
-		placeholders[name] = networkAuth{Type: "api", Key: "contain-host-managed"}
+		placeholders[name] = networkAuth{Type: "api", Key: options.APIKey}
 	}
 
 	if len(placeholders) == 0 {
@@ -291,32 +302,20 @@ func LoadCredentials(adapter, dataDirectory string) (*Credentials, error) {
 	credentials.placeholder = string(encoded)
 
 	if len(credentials.oauth) > 0 {
-		credentials.store, err = newOAuthStore(dataDirectory, source, data, exists)
+		err = store.prepare(dataDirectory)
 		if err != nil {
 			return nil, err
 		}
 
-		// Keep the OAuth client path active, but never give its refresh code a real token.
-		// The base URL also covers clients without a built-in Codex endpoint override.
-		for name := range credentials.oauth {
-			options := credentialGuestOptions{APIKey: "contain-host-managed"}
-
-			if name == "openai" {
-				options.BaseURL = "https://chatgpt.com/backend-api/codex"
-			}
-
-			configuration.Provider[name] = credentialGuestProvider{Options: options}
-		}
+		credentials.store = store
 	}
 
-	if len(configuration.Provider) > 0 {
-		encoded, err = json.Marshal(configuration)
-		if err != nil {
-			return nil, err
-		}
-
-		credentials.configuration = string(encoded)
+	encoded, err = json.Marshal(configuration)
+	if err != nil {
+		return nil, err
 	}
+
+	credentials.configuration = string(encoded)
 
 	return credentials, nil
 }

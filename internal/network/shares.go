@@ -23,6 +23,14 @@ func ValidateShares(dataDirectory, imageDirectory string, directories, snapshots
 		auth,
 	}
 
+	defaultDatabase := filepath.Join(filepath.Dir(auth), "opencode.db")
+	protected = appendDatabasePaths(protected, defaultDatabase)
+
+	database := openCodeDatabasePath(auth)
+	if database != defaultDatabase && database != ":memory:" {
+		protected = appendDatabasePaths(protected, database)
+	}
+
 	for _, filename := range protected {
 		private, pathErr := canonicalNetworkPath(filename)
 		if pathErr != nil {
@@ -53,6 +61,16 @@ func ValidateShares(dataDirectory, imageDirectory string, directories, snapshots
 	}
 
 	return nil
+}
+
+func appendDatabasePaths(paths []string, database string) []string {
+	// SQLite places journals next to the resolved database, including for a file symlink.
+	resolved, err := canonicalNetworkPath(database)
+	if err == nil {
+		database = resolved
+	}
+
+	return append(paths, database, database+"-wal", database+"-shm", database+"-journal")
 }
 
 func canonicalNetworkPath(filename string) (string, error) {

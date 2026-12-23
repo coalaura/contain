@@ -9,11 +9,13 @@ import (
 )
 
 type openCodeProviderConfiguration struct {
-	Provider map[string]openCodeProvider `json:"provider"`
+	Provider  map[string]openCodeProvider `json:"provider"`
+	Providers map[string]openCodeProvider `json:"providers"`
 }
 
 type openCodeProvider struct {
-	Options openCodeProviderOptions `json:"options"`
+	Options  openCodeProviderOptions `json:"options"`
+	Settings openCodeProviderOptions `json:"settings"`
 }
 
 type openCodeProviderOptions struct {
@@ -89,6 +91,12 @@ func mergeOpenCodeBaseURLs(baseURLs map[string]string, filename string, required
 	for name, provider := range config.Provider {
 		if provider.Options.BaseURL != nil {
 			baseURLs[name] = *provider.Options.BaseURL
+		}
+	}
+
+	for name, provider := range config.Providers {
+		if provider.Settings.BaseURL != nil {
+			baseURLs[name] = *provider.Settings.BaseURL
 		}
 	}
 

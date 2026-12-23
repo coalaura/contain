@@ -24,12 +24,12 @@ func (provider *networkProvider) permits(request *http.Request) bool {
 
 func genericNetworkProvider(name, baseURL string) (networkProvider, error) {
 	if baseURL == "" {
-		return networkProvider{}, fmt.Errorf("OpenCode provider %q: configure options.baseURL in host opencode.json or opencode.jsonc", name)
+		return networkProvider{}, fmt.Errorf("OpenCode provider %q: configure settings.baseURL in host opencode.json or opencode.jsonc", name)
 	}
 
 	endpoint, err := url.Parse(baseURL)
 	if err != nil {
-		return networkProvider{}, fmt.Errorf("OpenCode provider %q: invalid options.baseURL", name)
+		return networkProvider{}, fmt.Errorf("OpenCode provider %q: invalid baseURL", name)
 	}
 
 	host, validHost := networkDomain(endpoint.Hostname())
@@ -38,7 +38,7 @@ func genericNetworkProvider(name, baseURL string) (networkProvider, error) {
 	validPath := endpoint.RawPath == "" && endpoint.EscapedPath() == endpoint.Path && canonicalCredentialPath(endpoint.Path)
 
 	if !validHost || !validPort || !validURL || !validPath || strings.HasSuffix(endpoint.Host, ":") || strings.HasSuffix(endpoint.Hostname(), ".") {
-		return networkProvider{}, fmt.Errorf("OpenCode provider %q: options.baseURL must be an HTTPS domain URL on port 443 with a canonical path and no user info, query or fragment", name)
+		return networkProvider{}, fmt.Errorf("OpenCode provider %q: baseURL must be an HTTPS domain URL on port 443 with a canonical path and no user info, query or fragment", name)
 	}
 
 	return networkProvider{

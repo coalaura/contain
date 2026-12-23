@@ -15,12 +15,91 @@ type oauthStore struct {
 	directory   string
 	source      string
 	environment map[string]json.RawMessage
+	accounts    map[string]openCodeAccount
 }
 
 type oauthRotation struct {
 	Source   string      `json:"source"`
+	ID       string      `json:"id,omitempty"`
 	Original string      `json:"original"`
 	Auth     networkAuth `json:"auth"`
+}
+
+func (store *oauthStore) loadCredentials() (map[string]networkAuth, error) {
+	filename, err := networkAuthPath()
+	if err != nil {
+		return nil, err
+	}
+
+	content, exists := os.LookupEnv("OPENCODE_AUTH_CONTENT")
+	if exists {
+		if len(content) > 1024*1024 {
+			return nil, errors.New("OpenCode credential store exceeds 1 MiB")
+		}
+
+		store.source = "OPENCODE_AUTH_CONTENT"
+		err = json.Unmarshal([]byte(content), &store.environment)
+
+		if err != nil || store.environment == nil {
+			return nil, errors.New("invalid host OpenCode credential JSON")
+		}
+	} else {
+		store.source = openCodeDatabasePath(filename)
+
+		stored, err := store.loadDatabase()
+		if err != nil || stored != nil {
+			return stored, err
+		}
+
+		store.source = filename
+	}
+
+	entries, err := store.read()
+	if err != nil {
+		return nil, err
+	}
+
+	stored := make(map[string]networkAuth, len(entries))
+
+	for name, entry := range entries {
+		var auth networkAuth
+
+		err = json.Unmarshal(entry, &auth)
+		if err != nil {
+			return nil, errors.New("invalid host OpenCode credential JSON")
+		}
+
+		stored[name] = auth
+	}
+
+	return stored, nil
+}
+
+func (store *oauthStore) prepare(dataDirectory string) error {
+	store.directory = filepath.Join(dataDirectory, "network", "auth")
+
+	err := os.MkdirAll(store.directory, 0700)
+	if err != nil {
+		return errors.New("create host OAuth rotation directory")
+	}
+
+	err = protectNetworkDirectory(store.directory)
+	if err != nil {
+		return errors.New("protect host OAuth rotation directory")
+	}
+
+	if store.environment == nil {
+		store.source, err = filepath.Abs(store.source)
+		if err == nil {
+			store.source, err = filepath.EvalSymlinks(store.source)
+		}
+
+		if err != nil {
+			return errors.New("resolve host OAuth credential source")
+		}
+	}
+
+	return nil
 }
 
 func (store *oauthStore) authorization(ctx context.Context, name string, gateway *Gateway) (networkAuth, error) {
@@ -34,15 +113,12 @@ func (store *oauthStore) authorization(ctx context.Context, name string, gateway
 
 	defer lock.Close()
 
-	stored, err := store.read()
+	original, raw, err := store.readOAuth(ctx, name)
 	if err != nil {
 		return networkAuth{}, err
 	}
 
-	var original networkAuth
-
-	err = json.Unmarshal(stored[name], &original)
-	if err != nil || !validOAuthAuth(original) {
+	if !validOAuthAuth(original) {
 		return networkAuth{}, errors.New("host OAuth credentials changed or are invalid; restart contain after signing in")
 	}
 
@@ -52,11 +128,12 @@ func (store *oauthStore) authorization(ctx context.Context, name string, gateway
 	}
 
 	auth := original
+	account := store.accounts[name]
 
 	fingerprint := oauthFingerprint(original)
 	rotation := rotations[name]
 
-	if rotation.Source == store.source && rotation.Original == fingerprint {
+	if rotation.Source == store.source && rotation.ID == account.id && rotation.Original == fingerprint {
 		if !validOAuthAuth(rotation.Auth) {
 			return networkAuth{}, errors.New("invalid saved host OAuth rotation")
 		}
@@ -64,17 +141,17 @@ func (store *oauthStore) authorization(ctx context.Context, name string, gateway
 		auth = rotation.Auth
 	}
 
-	if name == "openai" && auth.AccountID == "" {
+	if name == "openai" && account.clientID == "" && auth.AccountID == "" {
 		auth.AccountID = oauthAccountID(auth.Access)
 	}
 
 	if !oauthFresh(auth) {
-		auth, err = gateway.refreshOAuth(ctx, name, auth)
+		auth, err = gateway.refreshOAuth(ctx, name, account.clientID, auth)
 		if err != nil {
 			return networkAuth{}, err
 		}
 
-		rotations[name] = oauthRotation{Source: store.source, Original: fingerprint, Auth: auth}
+		rotations[name] = oauthRotation{Source: store.source, ID: account.id, Original: fingerprint, Auth: auth}
 
 		// Journal the rotated token before updating OpenCode, so a failed writeback
 		// cannot lose the provider's newly issued, single-use refresh token.
@@ -85,7 +162,12 @@ func (store *oauthStore) authorization(ctx context.Context, name string, gateway
 	}
 
 	if store.environment == nil && auth != original {
-		err = store.persist(name, original, auth)
+		if store.accounts != nil {
+			err = store.persistDatabaseOAuth(ctx, name, raw, auth)
+		} else {
+			err = store.persist(name, original, auth)
+		}
+
 		if err != nil {
 			return networkAuth{}, err
 		}
@@ -94,12 +176,36 @@ func (store *oauthStore) authorization(ctx context.Context, name string, gateway
 	return auth, nil
 }
 
+func (store *oauthStore) readOAuth(ctx context.Context, name string) (networkAuth, []byte, error) {
+	if store.accounts != nil {
+		return store.readDatabaseOAuth(ctx, name)
+	}
+
+	stored, err := store.read()
+	if err != nil {
+		return networkAuth{}, nil, err
+	}
+
+	var auth networkAuth
+
+	err = json.Unmarshal(stored[name], &auth)
+	if err != nil {
+		return networkAuth{}, nil, errors.New("host OAuth credentials changed or are invalid; restart contain after signing in")
+	}
+
+	return auth, nil, nil
+}
+
 func (store *oauthStore) read() (map[string]json.RawMessage, error) {
 	if store.environment != nil {
 		return store.environment, nil
 	}
 
 	data, err := readNetworkFile(store.source, 1024*1024)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("OpenCode credentials not found on host")
+	}
+
 	if err != nil {
 		return nil, errors.New("read host OpenCode credentials")
 	}
@@ -175,38 +281,6 @@ func (store *oauthStore) persist(name string, original, auth networkAuth) error 
 	}
 
 	return nil
-}
-
-func newOAuthStore(dataDirectory, source string, data []byte, environment bool) (*oauthStore, error) {
-	directory := filepath.Join(dataDirectory, "network", "auth")
-
-	err := os.MkdirAll(directory, 0700)
-	if err != nil {
-		return nil, errors.New("create host OAuth rotation directory")
-	}
-
-	err = protectNetworkDirectory(directory)
-	if err != nil {
-		return nil, errors.New("protect host OAuth rotation directory")
-	}
-
-	store := &oauthStore{directory: directory, source: source}
-
-	if environment {
-		store.source = "OPENCODE_AUTH_CONTENT"
-		err = json.Unmarshal(data, &store.environment)
-	} else {
-		store.source, err = filepath.Abs(source)
-		if err == nil {
-			store.source, err = filepath.EvalSymlinks(store.source)
-		}
-	}
-
-	if err != nil {
-		return nil, errors.New("resolve host OAuth credential source")
-	}
-
-	return store, nil
 }
 
 func oauthFingerprint(auth networkAuth) string {

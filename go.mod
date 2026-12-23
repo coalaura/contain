@@ -6,6 +6,7 @@ require (
 	github.com/coalaura/plain v1.6.9
 	github.com/diskfs/go-diskfs v1.9.6
 	github.com/goccy/go-yaml v1.19.2
+	github.com/mattn/go-sqlite3 v1.14.55
 	github.com/urfave/cli/v3 v3.16.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0

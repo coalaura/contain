@@ -15,7 +15,10 @@ import (
 	"time"
 )
 
-const oauthResponseLimit = 64 * 1024
+const (
+	oauthResponseLimit = 64 * 1024
+	openAIResource     = "https://api.openai.com/v1"
+)
 
 type oauthRefreshRequest struct {
 	GrantType    string `json:"grant_type"`
@@ -31,7 +34,7 @@ type oauthRefreshResponse struct {
 	TokenType    string `json:"token_type"`
 }
 
-func (gateway *Gateway) refreshOAuth(ctx context.Context, name string, auth networkAuth) (networkAuth, error) {
+func (gateway *Gateway) refreshOAuth(ctx context.Context, name, clientID string, auth networkAuth) (networkAuth, error) {
 	host := "auth.openai.com"
 	endpoint := "https://auth.openai.com/oauth/token"
 	contentType := "application/x-www-form-urlencoded"
@@ -40,6 +43,13 @@ func (gateway *Gateway) refreshOAuth(ctx context.Context, name string, auth netw
 		"grant_type":    {"refresh_token"},
 		"client_id":     {"app_EMoamEEZ73f0CkXaXp7hrann"},
 		"refresh_token": {auth.Refresh},
+	}
+
+	if clientID != "" {
+		endpoint = "https://auth.openai.com/api/accounts/oauth/token"
+
+		form.Set("client_id", clientID)
+		form.Set("resource", openAIResource)
 	}
 
 	var body io.Reader = strings.NewReader(form.Encode())
@@ -111,7 +121,7 @@ func (gateway *Gateway) refreshOAuth(ctx context.Context, name string, auth netw
 		return networkAuth{}, errors.New("host OAuth refresh rejected; sign in again on the host if credentials were revoked")
 	}
 
-	return decodeOAuthRefresh(response.Body, name, auth)
+	return decodeOAuthRefresh(response.Body, name == "openai" && clientID == "", auth)
 }
 
 func (gateway *Gateway) dialOAuth(ctx context.Context, host string) (net.Conn, error) {
@@ -142,7 +152,7 @@ func (gateway *Gateway) dialOAuth(ctx context.Context, host string) (net.Conn, e
 	return nil, lastErr
 }
 
-func decodeOAuthRefresh(reader io.Reader, name string, previous networkAuth) (networkAuth, error) {
+func decodeOAuthRefresh(reader io.Reader, codex bool, previous networkAuth) (networkAuth, error) {
 	limited := &io.LimitedReader{R: reader, N: oauthResponseLimit + 1}
 	decoder := json.NewDecoder(limited)
 
@@ -175,7 +185,7 @@ func decodeOAuthRefresh(reader io.Reader, name string, previous networkAuth) (ne
 	previous.Access = response.AccessToken
 	previous.Expires = time.Now().Add(time.Duration(response.ExpiresIn) * time.Second).UnixMilli()
 
-	if name == "openai" {
+	if codex {
 		account := oauthAccountID(response.IDToken)
 		if account == "" {
 			account = oauthAccountID(response.AccessToken)

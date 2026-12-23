@@ -15,17 +15,17 @@ const oauthRefreshMargin = time.Minute
 type oauthFailure string
 
 type oauthCredential struct {
-	auth networkAuth
-	gate chan struct{}
-	loaded bool
+	auth       networkAuth
+	gate       chan struct{}
+	loaded     bool
 	retryAfter time.Time
-	failure error
+	failure    error
 }
 
 type oauthClaims struct {
-	AccountID string `json:"chatgpt_account_id"`
-	Authentication oauthAccount `json:"https://api.openai.com/auth"`
-	Organizations []oauthOrganization `json:"organizations"`
+	AccountID      string              `json:"chatgpt_account_id"`
+	Authentication oauthAccount        `json:"https://api.openai.com/auth"`
+	Organizations  []oauthOrganization `json:"organizations"`
 }
 
 type oauthAccount struct {
@@ -94,9 +94,21 @@ func validOAuthToken(value string) bool {
 	return true
 }
 
-func oauthDestination(name, identity string, request *http.Request) bool {
+func oauthDestination(name, identity string, request *http.Request, direct bool) bool {
 	// Exact decoded paths only: credentials never authorize other provider APIs or redirects.
-	if request.Method != http.MethodPost || request.URL.RawPath != "" {
+	if request.URL.RawPath != "" {
+		return false
+	}
+
+	if direct {
+		if identity != "api.openai.com" {
+			return false
+		}
+
+		return request.Method == http.MethodPost && request.URL.Path == "/v1/responses" || request.Method == http.MethodGet && request.URL.Path == "/v1/models"
+	}
+
+	if request.Method != http.MethodPost {
 		return false
 	}
 
