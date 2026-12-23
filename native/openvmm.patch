@@ -217,3 +217,54 @@ diff --git a/openvmm/openvmm_entry/src/vm_controller.rs b/openvmm/openvmm_entry/
                          }
                          GuestPowerAction::Reset => {
                              // Reboot the VM in place.
+diff --git a/vm/devices/virtio/virtio_vsock/src/connections.rs b/vm/devices/virtio/virtio_vsock/src/connections.rs
+--- a/vm/devices/virtio/virtio_vsock/src/connections.rs
++++ b/vm/devices/virtio/virtio_vsock/src/connections.rs
+@@ -52,4 +52,14 @@
+ impl ConnectionKey {
++    // Contain's workspace relay accepts one stream on port 1025. Allow
++    // several packets in flight without increasing the per-packet limit.
++    fn receive_window(self) -> u32 {
++        if self.local_port == 1025 {
++            256 * 1024
++        } else {
++            TX_BUF_SIZE
++        }
++    }
++
+     /// Create a connection key from the header of a packet received from the guest.
+     pub fn from_tx_packet(hdr: &VsockHeader) -> Self {
+         Self {
+@@ -247,6 +257,6 @@
+         let buf = self
+             .recv_buf
+-            .get_or_insert_with(|| RingBuffer::new(TX_BUF_SIZE as usize));
++            .get_or_insert_with(|| RingBuffer::new(self.key.receive_window() as usize));
+
+         // The guest should not do this since it knows how much space we have.
+         if remaining > buf.available() {
+@@ -1179,6 +1189,6 @@ fn new_reply_packet(
+         socket_type: SocketType::STREAM.0,
+         op: op.0,
+         flags: ShutdownFlags::new().into(),
+-        buf_alloc: TX_BUF_SIZE,
++        buf_alloc: key.receive_window(),
+         fwd_cnt,
+     })
+@@ -1202,7 +1212,7 @@ fn new_rw_packet(
+             socket_type: SocketType::STREAM.0,
+             op: Operation::RW.0,
+             flags: ShutdownFlags::new().into(),
+-            buf_alloc: TX_BUF_SIZE,
++            buf_alloc: key.receive_window(),
+             fwd_cnt,
+         },
+         data,
+@@ -1225,6 +1235,6 @@ fn new_shutdown_packet(
+         socket_type: SocketType::STREAM.0,
+         op: Operation::SHUTDOWN.0,
+         flags: flags.into(),
+-        buf_alloc: TX_BUF_SIZE,
++        buf_alloc: key.receive_window(),
+         fwd_cnt,
+     })

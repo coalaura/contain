@@ -5,3 +5,4 @@
 /internal/openvmm/link_*.go
 contain
 contain.exe
+/bench/
