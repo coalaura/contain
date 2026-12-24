@@ -45,7 +45,7 @@ func Lock(directory string) (*os.File, error) {
 	if info.Size() != 0 {
 		file.Close()
 
-		return nil, fmt.Errorf("image %q has unconfirmed OpenVMM cleanup; verify its workers have exited, then clear the contents of %s before retrying", name, file.Name())
+		return nil, fmt.Errorf("FUSE worker shutdown could not be confirmed for image %q; verify all FUSE workers have exited, then clear the contents of %s before retrying", name, file.Name())
 	}
 
 	return file, nil

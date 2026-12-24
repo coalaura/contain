@@ -105,7 +105,7 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 	if errors.Is(err, errFuseShutdown) {
 		// The OS releases locks when the supervisor exits, even if a worker is
 		// stuck in the kernel. Leave a fail-closed marker in the existing lock.
-		_, markErr := lock.WriteString("OpenVMM cleanup could not be confirmed. Verify workers have exited before clearing this file.\n")
+		_, markErr := lock.WriteString("FUSE worker shutdown could not be confirmed. Verify all FUSE workers have exited before clearing this file.\n")
 		err = errors.Join(err, markErr, lock.Sync())
 	}
 

@@ -36,7 +36,7 @@ type fuseExport struct {
 	done      chan struct{}
 }
 
-var errFuseShutdown = errors.New("FUSE workers did not stop; session resources retained")
+var errFuseShutdown = errors.New("FUSE worker shutdown could not be confirmed; session resources retained")
 
 func (server *fuseServer) attach(mounts []mount.Mount) ([]sessionwire.Mount, error) {
 	server.mutex.Lock()

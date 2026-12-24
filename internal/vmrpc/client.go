@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"time"
 )
 
@@ -42,15 +43,20 @@ func (client *Client) CallContext(parent context.Context, method string, payload
 		<-client.gate
 	}()
 
+	// The gate and cancellation can become ready together.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
 	if client.failure != nil {
 		return client.failure
 	}
 
-	complete := false
+	reusable := false
 
 	defer func() {
 		// A partial exchange cannot be reused: a late reply could belong to the previous call.
-		if !complete && result != nil {
+		if !reusable && result != nil {
 			client.failure = result
 			client.conn.Close()
 		}
@@ -60,7 +66,7 @@ func (client *Client) CallContext(parent context.Context, method string, payload
 
 	request := Message(String(1, "vmservice.VM"), String(2, method), Bytes(3, payload), Number(4, uint64(20*time.Second)))
 	if len(request) > MaxMessage {
-		complete = true
+		reusable = true
 
 		return errors.New("OpenVMM RPC request too large")
 	}
@@ -71,6 +77,8 @@ func (client *Client) CallContext(parent context.Context, method string, payload
 	binary.BigEndian.PutUint32(header[4:8], client.stream)
 	header[8] = 1
 
+	frame := append(header[:], request...)
+
 	deadline, _ := ctx.Deadline()
 
 	err := client.conn.SetDeadline(deadline)
@@ -78,9 +86,22 @@ func (client *Client) CallContext(parent context.Context, method string, payload
 		return err
 	}
 
-	_, err = client.conn.Write(append(header[:], request...))
+	if ctx.Err() != nil {
+		reusable = true
+
+		return ctx.Err()
+	}
+
+	written, err := client.conn.Write(frame)
 	if err != nil {
+		// A deadline can expire between the context check and the first byte.
+		reusable = written == 0 && (errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled))
+
 		return err
+	}
+
+	if written != len(frame) {
+		return io.ErrShortWrite
 	}
 
 	_, err = io.ReadFull(client.conn, header[:])
@@ -105,7 +126,7 @@ func (client *Client) CallContext(parent context.Context, method string, payload
 		return err
 	}
 
-	complete = true
+	reusable = true
 
 	if len(status) != 0 {
 		message, parseErr := Field(status, 2)

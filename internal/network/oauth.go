@@ -61,6 +61,11 @@ func (credential *oauthCredential) authorization(ctx context.Context, store *oau
 		return networkAuth{}, gateway.ctx.Err()
 	}
 
+	// Another session may have refreshed the credential during this one's backoff.
+	if credential.loaded && oauthFresh(credential.auth) {
+		return credential.auth, nil
+	}
+
 	// Provider gates serialize refreshes across sessions. Different providers
 	// can still access the same gateway's backoff map concurrently.
 	gateway.mutex.Lock()
@@ -69,10 +74,6 @@ func (credential *oauthCredential) authorization(ctx context.Context, store *oau
 
 	if time.Now().Before(backoff.retryAfter) {
 		return networkAuth{}, backoff.failure
-	}
-
-	if credential.loaded && oauthFresh(credential.auth) {
-		return credential.auth, nil
 	}
 
 	auth, err := store.authorization(ctx, name, gateway)
