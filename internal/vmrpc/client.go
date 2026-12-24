@@ -29,14 +29,21 @@ func (client *Client) Call(method string, payload []byte) error {
 	return client.CallContext(context.Background(), method, payload)
 }
 
-func (client *Client) CallContext(parent context.Context, method string, payload []byte) (result error) {
+func (client *Client) CallContext(ctx context.Context, method string, payload []byte) error {
+	_, err := client.CallWithDelivery(ctx, method, payload)
+	return err
+}
+
+// CallWithDelivery reports whether any bytes of this request may have been sent.
+// A failed connection can still leave the current request entirely unsent.
+func (client *Client) CallWithDelivery(parent context.Context, method string, payload []byte) (sent bool, result error) {
 	ctx, cancel := context.WithTimeout(parent, 25*time.Second)
 	defer cancel()
 
 	select {
 	case client.gate <- struct{}{}:
 	case <-ctx.Done():
-		return ctx.Err()
+		return false, ctx.Err()
 	}
 
 	defer func() {
@@ -45,11 +52,11 @@ func (client *Client) CallContext(parent context.Context, method string, payload
 
 	// The gate and cancellation can become ready together.
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return false, ctx.Err()
 	}
 
 	if client.failure != nil {
-		return client.failure
+		return false, client.failure
 	}
 
 	reusable := false
@@ -68,7 +75,7 @@ func (client *Client) CallContext(parent context.Context, method string, payload
 	if len(request) > MaxMessage {
 		reusable = true
 
-		return errors.New("OpenVMM RPC request too large")
+		return false, errors.New("OpenVMM RPC request too large")
 	}
 
 	var header [10]byte
@@ -83,13 +90,13 @@ func (client *Client) CallContext(parent context.Context, method string, payload
 
 	err := client.conn.SetDeadline(deadline)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if ctx.Err() != nil {
 		reusable = true
 
-		return ctx.Err()
+		return false, ctx.Err()
 	}
 
 	written, err := client.conn.Write(frame)
@@ -97,33 +104,33 @@ func (client *Client) CallContext(parent context.Context, method string, payload
 		// A deadline can expire between the context check and the first byte.
 		reusable = written == 0 && (errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled))
 
-		return err
+		return written != 0, err
 	}
 
 	if written != len(frame) {
-		return io.ErrShortWrite
+		return true, io.ErrShortWrite
 	}
 
 	_, err = io.ReadFull(client.conn, header[:])
 	if err != nil {
-		return err
+		return true, err
 	}
 
 	length := binary.BigEndian.Uint32(header[:4])
 	if length > MaxMessage || binary.BigEndian.Uint32(header[4:8]) != client.stream || header[8] != 2 {
-		return errors.New("invalid OpenVMM RPC response")
+		return true, errors.New("invalid OpenVMM RPC response")
 	}
 
 	response := make([]byte, length)
 
 	_, err = io.ReadFull(client.conn, response)
 	if err != nil {
-		return err
+		return true, err
 	}
 
 	status, err := Field(response, 1)
 	if err != nil {
-		return err
+		return true, err
 	}
 
 	reusable = true
@@ -131,13 +138,13 @@ func (client *Client) CallContext(parent context.Context, method string, payload
 	if len(status) != 0 {
 		message, parseErr := Field(status, 2)
 		if parseErr == nil && len(message) > 0 {
-			return fmt.Errorf("OpenVMM %s failed: %s", method, message)
+			return true, fmt.Errorf("OpenVMM %s failed: %s", method, message)
 		}
 
-		return fmt.Errorf("OpenVMM %s failed: %x", method, status)
+		return true, fmt.Errorf("OpenVMM %s failed: %x", method, status)
 	}
 
-	return nil
+	return true, nil
 }
 
 func New(conn net.Conn) *Client {

@@ -504,8 +504,14 @@ func (owner *imageSupervisor) attach(client *imageSession, mounts []mount.Mount)
 		tag := fmt.Sprintf("s%s_%d", client.id, index)
 		device := vmrpc.Bytes(1, vmrpc.Bytes(7, rpcShare(tag, share.HostPath, share.Readonly)))
 
-		err := owner.rpc.CallContext(ctx, "AddPcieDevice", vmrpc.Message(vmrpc.String(1, fmt.Sprintf("session%d", port)), vmrpc.Bytes(2, device)))
+		sent, err := owner.rpc.CallWithDelivery(ctx, "AddPcieDevice", vmrpc.Message(vmrpc.String(1, fmt.Sprintf("session%d", port)), vmrpc.Bytes(2, device)))
 		if err != nil {
+			if !sent {
+				owner.releasePort(port)
+
+				return fmt.Errorf("attach session share: %w", err)
+			}
+
 			// An interrupted RPC can have committed. Never recycle an ambiguous port.
 			return fmt.Errorf("attach session share (port quarantined): %w", err)
 		}
@@ -534,12 +540,16 @@ func (owner *imageSupervisor) release(client *imageSession) error {
 			return fmt.Errorf("remove session device (remaining ports quarantined): %w", err)
 		}
 
-		owner.mutex.Lock()
-		owner.ports[port] = false
-		owner.mutex.Unlock()
+		owner.releasePort(port)
 	}
 
 	return owner.temporary.remove(client.temporary)
+}
+
+func (owner *imageSupervisor) releasePort(port int) {
+	owner.mutex.Lock()
+	owner.ports[port] = false
+	owner.mutex.Unlock()
 }
 
 func (owner *imageSupervisor) serveGuest(reader io.Reader) error {
