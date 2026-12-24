@@ -230,7 +230,7 @@ func (cleanup *cacheCleaner) maintain(config cache.Config, capacity uint64) ([]c
 			continue
 		}
 
-		result, err := cache.CleanRoot(root, store, capacity, true)
+		result, err := cache.CleanRoot(root, store, capacity, cache.Offline)
 		if err != nil {
 			return results, fmt.Errorf("%s cache: %w", store.Name, err)
 		}

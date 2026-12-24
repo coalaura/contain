@@ -117,7 +117,7 @@ snapshots: []
 | `machine.memory`               | 1-32 GiB; default 4.                                                                                                                                                                     |
 | `machine.filesystem`           | Transport for live host mounts: `virtiofs` (default) or `fuse` (FUSE over VSOCK).                                                                                                        |
 | `machine.command`              | Single-line Bash command in the workspace; empty starts a shell. Command/shell exit ends only that session.                                                                              |
-| `machine.disk_warning_percent` | 1-100 or 0 to disable; default 85. Warns after shutdown without changing exit status. Measures stored-image filesystem usage, including the unchanged base image for temporary sessions. |
+| `machine.disk_warning_percent` | 1-100 or 0 to disable; default 85. Warns at or above the threshold without changing exit status. Starting or joining a session checks the live guest root filesystem. VM shutdown checks the stored image, including the unchanged base image for temporary sessions. |
 | `machine.tmp`                  | Private temporary storage per session; defaults to guest-disk backing. See below. |
 | `logs.max_size_mib`            | 1-1024 MiB per log file; default 10. See [logs](#logs).                                                                                                                                  |
 
@@ -159,13 +159,13 @@ machine:
 ```
 
 - **Budgets:** use `MiB`, `GiB` or percentages of the guest root filesystem's total capacity. Capacity is rechecked each pass; `target_size` must be below `max_size`.
-- **Eviction:** exceeding the maximum removes oldest entries toward the target. Entries used within roughly 25 hours are retained, so limits are soft.
+- **Eviction:** when usage exceeds the maximum, offline startup cleanup removes the oldest entries until usage reaches the target or falls below it, even for recent entries. In-guest maintenance, including the startup fallback, retains entries used within the last 25 hours.
 - **Schedule:** once before the first workload, then every `interval` (minimum `1m`). Joining sessions share the service and must use matching policies.
 - **Disable:** set `machine.cache.enabled: false`, or `machine.cache.types.<type>.enabled: false` for one type. Unknown types and fields are rejected.
 
 | Type | Managed cache | Coordination |
 | ---- | ------------- | ------------ |
-| `go` | Build entries in `/root/.cache/go-build` | Uses Go's last-use mtimes and grace period. |
+| `go` | Build entries in `/root/.cache/go-build` | Uses Go's last-use mtimes. |
 | `zig` | Global outputs in `/root/.cache/zig` | Boot only; eviction also invalidates global manifests. |
 | `rust` | Registry archives, extracted sources and Git checkouts in `/root/.cargo` | Skips cleanup while Cargo holds build/download locks. |
 
@@ -319,7 +319,7 @@ This rotation state is shared across images. Keep it private and persistent. Hos
 Images live in `~/.local/contain/images/<name>/`. Select one with `--image NAME` (`-i`), also available on create, resize, repair and clean. Names use ASCII letters/digits, hyphens and underscores, starting with a letter/digit. The old `machine.source` setting is ignored; move existing images into this managed layout.
 
 ```sh
-contain create                       # default alpine image, 8 GiB
+contain create                       # default alpine image, 16 GiB
 contain create --image dev --size 16G --tools
 contain --image dev --shell
 contain list

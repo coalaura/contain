@@ -104,7 +104,7 @@ func serveCache(ready *os.File) error {
 	defer logger.Close()
 
 	if !startup.Maintained {
-		maintainCaches(config, logger, true)
+		maintainCaches(config, logger, cache.GuestStartup)
 	}
 
 	_, err = io.WriteString(ready, "ready\n")
@@ -123,13 +123,13 @@ func serveCache(ready *os.File) error {
 	defer ticker.Stop()
 
 	for range ticker.C {
-		maintainCaches(config, logger, false)
+		maintainCaches(config, logger, cache.Runtime)
 	}
 
 	return nil
 }
 
-func maintainCaches(config cache.Config, logger io.Writer, startup bool) {
+func maintainCaches(config cache.Config, logger io.Writer, mode cache.Mode) {
 	// Capacity is sampled each pass so percentage budgets follow disk growth.
 	capacity, err := cache.Capacity()
 	if err != nil {
@@ -145,7 +145,7 @@ func maintainCaches(config cache.Config, logger io.Writer, startup bool) {
 			continue
 		}
 
-		result, cleanErr := cache.Clean(store, capacity, startup)
+		result, cleanErr := cache.Clean(store, capacity, mode)
 		if cleanErr != nil {
 			fmt.Fprintf(logger, "%s %s: %v\n", time.Now().UTC().Format(time.RFC3339), store.Name, cleanErr)
 

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -83,11 +84,16 @@ func (c *console) startCommand(ctx context.Context, command string) error {
 }
 
 func (c *console) runShell(ctx context.Context, script string) error {
+	_, err := c.runShellOutput(ctx, script)
+	return err
+}
+
+func (c *console) runShellOutput(ctx context.Context, script string) ([]byte, error) {
 	var id [16]byte
 
 	_, err := rand.Read(id[:])
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	token := hex.EncodeToString(id[:])
@@ -102,7 +108,7 @@ func (c *console) runShell(ctx context.Context, script string) error {
 
 	err = c.send(ctx, payload)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	status, tail, err := c.waitForStatus(ctx, 30*time.Second, marker)
@@ -115,11 +121,32 @@ func (c *console) runShell(ctx context.Context, script string) error {
 	tail, _, _ = bytes.Cut(tail, []byte(marker))
 
 	if err != nil {
-		return fmt.Errorf("guest shell command timed out or failed to respond: %w (console: %s)", err, consoleExcerpt(tail))
+		return nil, fmt.Errorf("guest shell command timed out or failed to respond: %w (console: %s)", err, consoleExcerpt(tail))
 	}
 
 	if status != 0 {
-		return fmt.Errorf("guest shell returned exit status %d (console: %s)", status, consoleExcerpt(tail))
+		return nil, fmt.Errorf("guest shell returned exit status %d (console: %s)", status, consoleExcerpt(tail))
+	}
+
+	return bytes.TrimSpace(tail), nil
+}
+
+func (c *console) setupSessionTerminal(ctx context.Context, capabilities sessionwire.Terminal, output io.Writer) error {
+	script := sessionTerminalScript(capabilities)
+
+	if config.Machine.DiskWarningPercent == 0 {
+		return c.runShell(ctx, script)
+	}
+
+	// Temporary sessions have no broker. Use the existing terminal setup round trip.
+	data, err := c.runShellOutput(ctx, guestResizeCommand+" --disk-usage || :; "+script)
+	if err != nil {
+		return err
+	}
+
+	percent, err := strconv.Atoi(string(data))
+	if err == nil {
+		warnDiskPercent(output, percent)
 	}
 
 	return nil

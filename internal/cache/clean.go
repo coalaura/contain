@@ -9,6 +9,14 @@ import (
 	"time"
 )
 
+const (
+	Runtime Mode = iota
+	GuestStartup
+	Offline
+)
+
+type Mode uint8
+
 type Result struct {
 	Type     string
 	Before   uint64
@@ -40,11 +48,11 @@ type Root interface {
 }
 
 // CleanRoot applies the cache policy to a root protected by the caller's disk or Cargo locks.
-func CleanRoot(root Root, store Store, capacity uint64, startup bool) (Result, error) {
-	return clean(root, store, capacity, startup, time.Now())
+func CleanRoot(root Root, store Store, capacity uint64, mode Mode) (Result, error) {
+	return clean(root, store, capacity, mode, time.Now())
 }
 
-func clean(root Root, store Store, capacity uint64, startup bool, now time.Time) (Result, error) {
+func clean(root Root, store Store, capacity uint64, mode Mode, now time.Time) (Result, error) {
 	result := Result{Type: store.Name}
 
 	maximum, target, err := store.Policy.Limits(capacity)
@@ -54,7 +62,7 @@ func clean(root Root, store Store, capacity uint64, startup bool, now time.Time)
 
 	result.Target = target
 
-	if store.Name == "zig" && !startup {
+	if store.Name == "zig" && mode == Runtime {
 		return result, nil
 	}
 
@@ -81,7 +89,7 @@ func clean(root Root, store Store, capacity uint64, startup bool, now time.Time)
 			break
 		}
 
-		if !oldEnough(entry.State.Used, now) {
+		if mode != Offline && !oldEnough(entry.State.Used, now) {
 			continue
 		}
 
@@ -98,7 +106,7 @@ func clean(root Root, store Store, capacity uint64, startup bool, now time.Time)
 			current.Used = current.Modified
 		}
 
-		if current != entry.State || !oldEnough(current.Used, now) {
+		if current != entry.State {
 			continue
 		}
 
@@ -123,7 +131,11 @@ func clean(root Root, store Store, capacity uint64, startup bool, now time.Time)
 	}
 
 	if result.After > target {
-		result.Deferred = "recent or changed entries retained"
+		if mode == Offline {
+			result.Deferred = "changed entries retained"
+		} else {
+			result.Deferred = "recent or changed entries retained"
+		}
 	}
 
 	return result, nil

@@ -205,6 +205,7 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 					continue
 				}
 
+				warnDiskPercent(nil, event.DiskPercent)
 				log.Successf("Session ready in %s.\n", time.Since(start).Round(time.Millisecond))
 
 				descriptor := terminal.Descriptor()

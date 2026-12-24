@@ -187,7 +187,7 @@ func (c *Config) Store(paths *Paths) error {
 			"$.machine.processors":           {yaml.HeadComment(" amount of processors to assign to the vm")},
 			"$.machine.memory":               {yaml.HeadComment(" amount of memory to assign to the vm (in GiB)")},
 			"$.machine.filesystem":           {yaml.HeadComment(" live host mounts: virtiofs (default) or fuse over VSOCK")},
-			"$.machine.disk_warning_percent": {yaml.HeadComment(" warn after shutdown at this image disk usage percentage (1-100); 0 disables")},
+			"$.machine.disk_warning_percent": {yaml.HeadComment(" warn at this disk usage percentage on session start, join and VM shutdown (1-100); 0 disables")},
 			"$.machine.command":              {yaml.HeadComment(" optional single-line shell command in /workspace/{basename}; ends the session on exit (skipped with --shell)")},
 			"$.machine.clean":                {yaml.HeadComment(" guest directories cleared offline before startup; defaults to [/tmp], [] disables; skipped with --temporary")},
 			"$.machine.tmp":                  {yaml.HeadComment(" private /tmp per session; disk-backed directories are removed after use")},
@@ -195,7 +195,7 @@ func (c *Config) Store(paths *Paths) error {
 			"$.machine.cache":                {yaml.HeadComment(" size-aware guest cache maintenance; omitted values retain defaults")},
 			"$.machine.cache.enabled":        {yaml.HeadComment(" enable cache maintenance for all enabled types")},
 			"$.machine.cache.interval":       {yaml.HeadComment(" check Go and Cargo caches at this interval; Zig is checked only at boot")},
-			"$.machine.cache.types":          {yaml.HeadComment(" go, zig and rust; sizes accept MiB, GiB or a percentage of guest filesystem capacity", " per-type enabled: false disables maintenance; recent entries can exceed these soft limits")},
+			"$.machine.cache.types":          {yaml.HeadComment(" go, zig and rust; sizes accept MiB, GiB or a percentage of guest filesystem capacity", " per-type enabled: false disables maintenance; only in-guest cleanup protects recent entries")},
 
 			"$.machine.login":          {yaml.HeadComment("")},
 			"$.machine.login.username": {yaml.HeadComment(" guest console login username")},

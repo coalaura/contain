@@ -12,7 +12,7 @@ set -euo pipefail
 #   ./build-alpine.sh [output-directory]
 #
 # Optional environment variables:
-#   DISK_SIZE=8G            Sparse ext4 disk size.
+#   DISK_SIZE=16G           Sparse ext4 disk size.
 #   ROOT_PASSWORD=alpine    Console root password.
 #   GUEST_HOSTNAME=alpine Guest hostname.
 #   ALPINE_MIRROR=https://dl-cdn.alpinelinux.org/alpine
@@ -21,7 +21,7 @@ set -euo pipefail
 # chrooted during construction, so target and host architecture must match.
 
 OUTDIR="${1:-./build}"
-DISK_SIZE="${DISK_SIZE:-8G}"
+DISK_SIZE="${DISK_SIZE:-16G}"
 ROOT_PASSWORD="${ROOT_PASSWORD:-alpine}"
 GUEST_HOSTNAME="${GUEST_HOSTNAME:-alpine}"
 ALPINE_MIRROR="${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"

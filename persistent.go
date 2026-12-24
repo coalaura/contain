@@ -352,6 +352,7 @@ func (owner *imageSupervisor) runSession(client *imageSession, request *joinRequ
 			Command:     request.Command,
 			Directory:   directory,
 			Interactive: request.Interactive,
+			CheckDisk:   config.Machine.DiskWarningPercent != 0,
 			Terminal:    request.Terminal,
 			Tmp:         guestTemporaryPolicy(),
 			Network:     gateway.Endpoint(),

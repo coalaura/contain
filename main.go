@@ -22,6 +22,11 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+const (
+	defaultDiskSize = "16G"
+	createUsage     = "contain create [--image NAME] [--size " + defaultDiskSize + "] [--kernel lts|virt|stable] [--tools]"
+)
+
 var (
 	paths  *appconfig.Paths
 	config *appconfig.Config
@@ -71,7 +76,7 @@ func main() {
 	cmd := &cli.Command{
 		Name:            "contain",
 		Usage:           "Run tools and agents in an isolated Linux workspace",
-		UsageText:       "contain [run] [options]\ncontain create [--image NAME] [--size 8G] [--kernel lts|virt|stable] [--tools]\ncontain resize [--image NAME] --size SIZE\ncontain repair [--image NAME] [--yes]\ncontain clean [--image NAME]\ncontain list\ncontain remove NAME",
+		UsageText:       "contain [run] [options]\n" + createUsage + "\ncontain resize [--image NAME] --size SIZE\ncontain repair [--image NAME] [--yes]\ncontain clean [--image NAME]\ncontain list\ncontain remove NAME",
 		Version:         version,
 		HideHelpCommand: true,
 		DefaultCommand:  "run",
@@ -133,14 +138,14 @@ func main() {
 			{
 				Name:      "create",
 				Usage:     "Create an Alpine Linux guest image",
-				UsageText: "contain create [--image NAME] [--size 8G] [--kernel lts|virt|stable] [--tools]",
+				UsageText: createUsage,
 				Flags: []cli.Flag{
 					imageFlag(),
 					&cli.StringFlag{
 						Name:    "size",
 						Aliases: []string{"s"},
 						Usage:   "Disk size in bytes or with a K, M, G or T suffix (binary units; minimum 512M)",
-						Value:   "8G",
+						Value:   defaultDiskSize,
 					},
 					&cli.StringFlag{
 						Name:  "kernel",

@@ -43,6 +43,8 @@ type Frame struct {
 	Command     string    `json:",omitempty"`
 	Directory   string    `json:",omitempty"`
 	Interactive bool      `json:",omitempty"`
+	CheckDisk   bool      `json:",omitempty"`
+	DiskPercent int       `json:",omitempty"`
 	Terminal    Terminal  `json:",omitzero"`
 	Tmp         Temporary `json:",omitzero"`
 	Network     Network   `json:",omitzero"`

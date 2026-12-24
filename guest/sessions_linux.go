@@ -452,6 +452,12 @@ func sessionInit() (result error) {
 	command.Dir = request.Directory
 	command.Env = append(request.Terminal.Environment(os.Environ()), "XDG_RUNTIME_DIR=/run/user/0")
 
+	ready := sessionwire.Frame{Kind: "ready"}
+
+	if request.CheckDisk {
+		ready.DiskPercent = guestDiskPercent()
+	}
+
 	err = command.Start()
 	if err != nil {
 		return err
@@ -461,7 +467,7 @@ func sessionInit() (result error) {
 	command.Process.Release()
 	streams.closeChild()
 
-	err = output.Write(sessionwire.Frame{Kind: "ready"})
+	err = output.Write(ready)
 	if err != nil {
 		return err
 	}

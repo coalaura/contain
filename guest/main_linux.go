@@ -17,6 +17,12 @@ import (
 
 func main() {
 	arguments := os.Args[1:]
+	if len(arguments) == 1 && arguments[0] == "--disk-usage" {
+		fmt.Println(guestDiskPercent())
+
+		return
+	}
+
 	if len(arguments) == 1 && arguments[0] == "--serve-fuse" {
 		err := runFuseHelper()
 		if err != nil {
@@ -116,6 +122,17 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func guestDiskPercent() int {
+	var status unix.Statfs_t
+
+	err := unix.Statfs("/", &status)
+	if err != nil || status.Blocks == 0 || status.Bfree > status.Blocks {
+		return 0
+	}
+
+	return int((status.Blocks - status.Bfree) * 100 / status.Blocks)
 }
 
 func startGuestService(arguments ...string) error {

@@ -9,8 +9,7 @@ import (
 )
 
 func warnDiskUsage(output io.Writer) {
-	threshold := config.Machine.DiskWarningPercent
-	if threshold == 0 {
+	if config.Machine.DiskWarningPercent == 0 {
 		return
 	}
 
@@ -21,12 +20,20 @@ func warnDiskUsage(output io.Writer) {
 		return
 	}
 
-	if percent < threshold {
+	warnDiskPercent(output, percent)
+}
+
+func warnDiskPercent(output io.Writer, percent int) {
+	threshold := config.Machine.DiskWarningPercent
+	if threshold == 0 || percent < threshold || percent > 100 {
 		return
 	}
 
 	name := filepath.Base(config.Machine.Directory)
 
 	log.Warnf("Image %q disk %d%% full.\n", name, percent)
-	fmt.Fprintf(output, "Image %q disk %d%% full.\n", name, percent)
+
+	if output != nil {
+		fmt.Fprintf(output, "Image %q disk %d%% full.\n", name, percent)
+	}
 }

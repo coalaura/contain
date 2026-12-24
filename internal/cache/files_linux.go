@@ -37,7 +37,7 @@ func Capacity() (uint64, error) {
 	return status.Blocks * uint64(status.Bsize), nil
 }
 
-func Clean(store Store, capacity uint64, startup bool) (Result, error) {
+func Clean(store Store, capacity uint64, mode Mode) (Result, error) {
 	result := Result{Type: store.Name}
 
 	_, target, err := store.Policy.Limits(capacity)
@@ -47,7 +47,7 @@ func Clean(store Store, capacity uint64, startup bool) (Result, error) {
 
 	result.Target = target
 
-	if store.Name == "zig" && !startup {
+	if store.Name == "zig" && mode == Runtime {
 		return result, nil
 	}
 
@@ -77,7 +77,7 @@ func Clean(store Store, capacity uint64, startup bool) (Result, error) {
 		defer closeLocks(locks)
 	}
 
-	return CleanRoot(guestRoot{file: root}, store, capacity, startup)
+	return CleanRoot(guestRoot{file: root}, store, capacity, mode)
 }
 
 func openStore(directory string) (*os.File, error) {
