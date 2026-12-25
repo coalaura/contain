@@ -6,13 +6,12 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"strings"
 
 	"github.com/coalaura/contain/internal/sessionwire"
 	"golang.org/x/sys/unix"
 )
 
-const guestTemporaryPrefix = ".contain-tmp-"
+const guestTemporaryName = ".contain-tmp"
 
 func cleanGuestTemporary() error {
 	// Older images kept all session directories under /var/lib/contain-tmp.
@@ -36,30 +35,26 @@ func cleanGuestTemporary() error {
 
 	defer root.Close()
 
-	entries, err := os.ReadDir(root.Name())
-	if err != nil {
-		return err
-	}
+	directory := root.Name() + "/" + guestTemporaryName
 
-	for _, entry := range entries {
-		suffix, match := strings.CutPrefix(entry.Name(), guestTemporaryPrefix)
-		if !match || !entry.IsDir() {
-			continue
+	var info unix.Stat_t
+
+	err = unix.Lstat(directory, &info)
+	if err == nil {
+		// Refuse collisions in the shared /tmp, including symlinks.
+		if info.Uid != 0 || info.Mode != unix.S_IFDIR|0700 {
+			return errors.New("expected a private root-owned guest temporary directory")
 		}
 
-		// MkdirTemp appends a decimal uint32. Leave similarly named entries alone.
-		_, err = strconv.ParseUint(suffix, 10, 32)
-		if err != nil {
-			continue
-		}
-
-		err = os.RemoveAll(root.Name() + "/" + entry.Name())
+		err = os.RemoveAll(directory)
 		if err != nil {
 			return err
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 
-	return nil
+	return os.Mkdir(directory, 0700)
 }
 
 func prepareGuestTemporary(temporary *sessionwire.Temporary) error {
@@ -80,7 +75,7 @@ func prepareGuestTemporary(temporary *sessionwire.Temporary) error {
 	}
 
 	// The private /tmp mount hides all session directories in the broker's /tmp.
-	temporary.Directory, err = os.MkdirTemp("/tmp", guestTemporaryPrefix)
+	temporary.Directory, err = os.MkdirTemp("/tmp/"+guestTemporaryName, "session-")
 	if err != nil {
 		return err
 	}
