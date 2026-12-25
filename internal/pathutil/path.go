@@ -11,7 +11,11 @@ import (
 	"syscall"
 )
 
-const GuestHome = "/root"
+const (
+	GuestHome            = "/root"
+	GuestTemporary       = "/tmp/.contain-tmp"
+	LegacyGuestTemporary = "/var/lib/contain-tmp"
+)
 
 // Filesystem socket addresses need a trailing NUL in sockaddr_un.
 const socketPathLimit = len(syscall.RawSockaddrUnix{}.Path) - 1

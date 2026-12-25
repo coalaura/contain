@@ -24,6 +24,7 @@ const supervisorArgument = "--contain-session-supervisor"
 type supervisedSession struct {
 	ctx           context.Context
 	cancel        context.CancelFunc
+	plain         bool
 	requested     chan struct{}
 	processExited chan struct{}
 	requestedAt   time.Time

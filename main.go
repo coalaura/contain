@@ -396,6 +396,10 @@ func run(ctx context.Context, command *cli.Command) error {
 
 	timer.Done()
 
+	if session != nil {
+		session.plain = plain
+	}
+
 	if imageOwner != nil {
 		return runImageOwner(ctx, snapshots)
 	}

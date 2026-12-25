@@ -54,6 +54,7 @@ type imageSupervisor struct {
 	listener    net.Listener
 	imageLock   *os.File
 	credentials *network.Credentials
+	authFailed  bool
 	network     *network.Service
 	closing     bool
 	count       int
@@ -220,6 +221,13 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 	err = owner.waitForBoot(session.ctx, client)
 	if err != nil {
 		client.output.Write(sessionwire.Frame{Kind: "error", Error: fmt.Sprintf("image VM startup failed: %v; logs: %s", err, paths.LogsDirectory)})
+
+		return
+	}
+
+	// Only --plain omits the workspace. Check before attaching even a host-backed /tmp.
+	if owner.authFailed && (len(request.Mounts) != 0 || request.Command != "") {
+		client.output.Write(sessionwire.Frame{Kind: "error", Error: "guest OpenCode credential provisioning failed; repair with --plain and close all sessions before retrying"})
 
 		return
 	}

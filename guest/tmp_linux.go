@@ -5,56 +5,80 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"strconv"
 
+	"github.com/coalaura/contain/internal/pathutil"
 	"github.com/coalaura/contain/internal/sessionwire"
 	"golang.org/x/sys/unix"
 )
 
-const guestTemporaryName = ".contain-tmp"
+const guestTemporaryMarker = "user.contain.tmp"
 
 func cleanGuestTemporary() error {
 	// Older images kept all session directories under /var/lib/contain-tmp.
-	parent, err := prepareMountpoint("/var/lib")
+	parent, err := prepareMountpoint(path.Dir(pathutil.LegacyGuestTemporary))
 	if err != nil {
 		return err
 	}
 
 	defer parent.Close()
 
-	err = os.RemoveAll(parent.Name() + "/contain-tmp")
+	err = os.RemoveAll(parent.Name() + "/" + path.Base(pathutil.LegacyGuestTemporary))
 	if err != nil {
 		return err
 	}
 
 	// Run once before accepting sessions, even when machine.clean is disabled.
-	root, err := prepareMountpoint("/tmp")
+	root, err := prepareMountpoint(path.Dir(pathutil.GuestTemporary))
 	if err != nil {
 		return err
 	}
 
 	defer root.Close()
 
-	directory := root.Name() + "/" + guestTemporaryName
+	directory := root.Name() + "/" + path.Base(pathutil.GuestTemporary)
 
-	var info unix.Stat_t
-
-	err = unix.Lstat(directory, &info)
-	if err == nil {
-		// Refuse collisions in the shared /tmp, including symlinks.
-		if info.Uid != 0 || info.Mode != unix.S_IFDIR|0700 {
-			return errors.New("expected a private root-owned guest temporary directory")
-		}
-
-		err = os.RemoveAll(directory)
-		if err != nil {
-			return err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	err = removeGuestTemporary(directory)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 
-	return os.Mkdir(directory, 0700)
+	err = os.Mkdir(directory, 0700)
+	if err != nil {
+		return err
+	}
+
+	// An inode marker survives interrupted recursive cleanup until the last entry is gone.
+	return unix.Lsetxattr(directory, guestTemporaryMarker, []byte{1}, unix.XATTR_CREATE)
+}
+
+func removeGuestTemporary(directory string) error {
+	var info unix.Stat_t
+
+	err := unix.Lstat(directory, &info)
+	if err != nil {
+		return err
+	}
+
+	if info.Uid != 0 || info.Mode != unix.S_IFDIR|0700 {
+		return errors.New("expected a private root-owned guest temporary directory")
+	}
+
+	// Empty directories can predate the marker or be left by interrupted setup.
+	err = unix.Rmdir(directory)
+	if !errors.Is(err, unix.ENOTEMPTY) {
+		return err
+	}
+
+	var marker [1]byte
+
+	count, err := unix.Lgetxattr(directory, guestTemporaryMarker, marker[:])
+	if err != nil || count != 1 || marker[0] != 1 {
+		return fmt.Errorf("refusing to remove unrecognized guest temporary directory %s", pathutil.GuestTemporary)
+	}
+
+	return os.RemoveAll(directory)
 }
 
 func prepareGuestTemporary(temporary *sessionwire.Temporary) error {
@@ -75,7 +99,7 @@ func prepareGuestTemporary(temporary *sessionwire.Temporary) error {
 	}
 
 	// The private /tmp mount hides all session directories in the broker's /tmp.
-	temporary.Directory, err = os.MkdirTemp("/tmp/"+guestTemporaryName, "session-")
+	temporary.Directory, err = os.MkdirTemp(pathutil.GuestTemporary, "session-")
 	if err != nil {
 		return err
 	}
