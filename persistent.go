@@ -60,6 +60,7 @@ type imageSupervisor struct {
 	acceptDone  chan struct{}
 	stopped     chan struct{}
 	result      error
+	diskPercent int
 	boot        chan struct{}
 	startup     []string
 	progress    chan struct{}
@@ -252,10 +253,14 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 	// own deadline when a frontend has stopped consuming output.
 	deliveryErr = errors.Join(deliveryErr, client.drain(terminalLog, time.Now().Add(shutdownGrace)))
 
+	event.DiskPercent = 0
+
 	last := owner.finished(client)
 	if last {
 		select {
 		case <-owner.stopped:
+			event.DiskPercent = owner.diskPercent
+
 			if owner.result != nil {
 				deliveryErr = errors.Join(deliveryErr, fmt.Errorf("VM shutdown: %w", owner.result))
 			}

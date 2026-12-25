@@ -20,6 +20,11 @@ func warnDiskUsage(output io.Writer) {
 		return
 	}
 
+	if imageOwner != nil {
+		// Closing stopped publishes the offline reading to the last frontend.
+		imageOwner.diskPercent = percent
+	}
+
 	warnDiskPercent(output, percent)
 }
 

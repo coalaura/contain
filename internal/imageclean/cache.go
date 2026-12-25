@@ -2,7 +2,6 @@ package imageclean
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,17 +10,24 @@ import (
 	"strings"
 
 	"github.com/coalaura/contain/internal/cache"
+	"github.com/coalaura/contain/internal/image"
 	"github.com/diskfs/go-diskfs/backend/file"
 	"github.com/diskfs/go-diskfs/filesystem/ext4"
 )
 
 type cacheCleaner struct {
 	cleaner
-	ctx     context.Context
-	disk    *os.File
-	layout  *layout
-	scanner *cacheScanner
-	dirty   bool
+	ctx      context.Context
+	disk     *os.File
+	layout   *layout
+	scanner  *cacheScanner
+	removals []cacheRemoval
+	dirty    bool
+}
+
+type cacheRemoval struct {
+	filename string
+	isDir    bool
 }
 
 type cacheRoot struct {
@@ -33,10 +39,6 @@ type cacheRoot struct {
 var ErrCacheFallback = errors.New("offline cache maintenance unavailable")
 
 func (cleanup *cacheCleaner) begin() error {
-	if cleanup.dirty {
-		return nil
-	}
-
 	// Reopen after persisting the dirty state so the writer cannot overwrite it
 	// with the clean superblock it read during the scan.
 	cleanup.dirty = true
@@ -116,13 +118,10 @@ func (root cacheRoot) Measure(name string, entry os.DirEntry) (cache.State, erro
 	return root.cleanup.measure(filename, info)
 }
 
+// The exclusive image lock keeps candidates stable until every store has
+// passed inspection. Preserve policy order, including Zig manifests first.
 func (root cacheRoot) Remove(name string) error {
 	err := root.cleanup.ctx.Err()
-	if err != nil {
-		return err
-	}
-
-	err = root.cleanup.begin()
 	if err != nil {
 		return err
 	}
@@ -134,14 +133,42 @@ func (root cacheRoot) Remove(name string) error {
 		return err
 	}
 
-	if info.IsDir() {
-		err = root.cleanup.clearDirectory(root.cleanup.ctx, filename)
+	root.cleanup.removals = append(root.cleanup.removals, cacheRemoval{filename: filename, isDir: info.IsDir()})
+
+	return nil
+}
+
+func (cleanup *cacheCleaner) apply() error {
+	err := cleanup.ctx.Err()
+	if err != nil || len(cleanup.removals) == 0 {
+		return err
+	}
+
+	err = cleanup.begin()
+	if err != nil {
+		return err
+	}
+
+	for _, entry := range cleanup.removals {
+		err = cleanup.ctx.Err()
 		if err != nil {
 			return err
 		}
+
+		if entry.isDir {
+			err = cleanup.clearDirectory(cleanup.ctx, entry.filename)
+			if err != nil {
+				return err
+			}
+		}
+
+		err = cleanup.filesystem.Remove(entry.filename)
+		if err != nil {
+			return fmt.Errorf("remove /%s: %w", entry.filename, err)
+		}
 	}
 
-	return root.cleanup.filesystem.Remove(filename)
+	return cleanup.ctx.Err()
 }
 
 func (cleanup *cacheCleaner) measure(filename string, info fs.FileInfo) (cache.State, error) {
@@ -223,7 +250,7 @@ func (cleanup *cacheCleaner) maintain(config cache.Config, capacity uint64) ([]c
 
 		found, err := cleanup.inspectDirectory(root.directory, true)
 		if err != nil {
-			return results, err
+			return nil, err
 		}
 
 		if !found {
@@ -232,13 +259,18 @@ func (cleanup *cacheCleaner) maintain(config cache.Config, capacity uint64) ([]c
 
 		result, err := cache.CleanRoot(root, store, capacity, cache.Offline)
 		if err != nil {
-			return results, fmt.Errorf("%s cache: %w", store.Name, err)
+			return nil, fmt.Errorf("%s cache: %w", store.Name, err)
 		}
 
 		results = append(results, result)
 	}
 
-	return results, cleanup.ctx.Err()
+	err := cleanup.apply()
+	if err != nil {
+		return nil, err
+	}
+
+	return results, nil
 }
 
 // Caches applies startup cache policies while the caller exclusively owns the offline image.
@@ -249,11 +281,9 @@ func Caches(ctx context.Context, disk *os.File, config cache.Config) ([]cache.Re
 		return nil, fmt.Errorf("%w: %w", ErrCacheFallback, err)
 	}
 
-	// Match ext4 statfs rather than charging filesystem metadata against percentage budgets.
-	// With no recorded overhead the kernel computes it at mount time; let it do that work.
-	overhead := uint64(binary.LittleEndian.Uint32(diskLayout.superblock[0x248:]))
-	if overhead == 0 || overhead >= diskLayout.blocks {
-		return nil, fmt.Errorf("%w: filesystem overhead is not recorded", ErrCacheFallback)
+	dataBlocks, err := image.Ext4DataBlocks(&diskLayout.superblock, diskLayout.blocks, diskLayout.freeBlocks)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrCacheFallback, err)
 	}
 
 	storage := &cacheReadStorage{Storage: file.New(disk, true)}
@@ -270,7 +300,7 @@ func Caches(ctx context.Context, disk *os.File, config cache.Config) ([]cache.Re
 		layout:     diskLayout,
 	}
 
-	results, err := cleanup.maintain(config, (diskLayout.blocks-overhead)*blockSize)
+	results, err := cleanup.maintain(config, dataBlocks*blockSize)
 
 	if cleanup.filesystem != nil {
 		err = errors.Join(err, cleanup.filesystem.Close())

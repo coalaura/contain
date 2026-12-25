@@ -68,10 +68,44 @@ func readImageDiskUsage(disk io.ReaderAt, size int64) (int, error) {
 		freeBlocks |= uint64(order.Uint32(superblock[344:])) << 32
 	}
 
-	if size <= 0 || blocks == 0 || blocks > uint64(size)>>(10+blockShift) || freeBlocks > blocks {
+	if size <= 0 || blocks == 0 || blocks > uint64(size)>>(10+blockShift) {
 		return 0, errors.New("invalid ext4 block counts")
 	}
 
+	dataBlocks, err := Ext4DataBlocks(&superblock, blocks, freeBlocks)
+	if err != nil {
+		return 0, err
+	}
+
 	// Bounding the block count by the file size also keeps this multiplication safe.
-	return int((blocks - freeBlocks) * 100 / blocks), nil
+	return int((dataBlocks - freeBlocks) * 100 / dataBlocks), nil
+}
+
+// Ext4DataBlocks matches statfs f_blocks. Without recorded overhead the
+// kernel computes it at mount time, so offline callers cannot use the raw size.
+func Ext4DataBlocks(superblock *[1024]byte, blocks, freeBlocks uint64) (uint64, error) {
+	order := binary.LittleEndian
+
+	overhead := uint64(order.Uint32(superblock[0x248:]))
+	if overhead == 0 {
+		return 0, errors.New("filesystem overhead is not recorded")
+	}
+
+	// With bigalloc, s_overhead_clusters counts clusters larger than one block.
+	if order.Uint32(superblock[100:])&0x200 != 0 {
+		blockShift := order.Uint32(superblock[24:])
+		clusterShift := order.Uint32(superblock[28:])
+
+		if clusterShift < blockShift || clusterShift-blockShift > 31 {
+			return 0, errors.New("invalid ext4 cluster size")
+		}
+
+		overhead <<= clusterShift - blockShift
+	}
+
+	if overhead >= blocks || freeBlocks > blocks-overhead {
+		return 0, errors.New("invalid ext4 block counts")
+	}
+
+	return blocks - overhead, nil
 }

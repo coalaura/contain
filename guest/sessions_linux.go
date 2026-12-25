@@ -62,17 +62,29 @@ func (broker *guestBroker) run(child *guestSession, frame sessionwire.Frame) {
 
 	child.cleanupSafe = true
 
-	err := prepareGuestTemporary(&frame.Tmp)
-	if err == nil {
-		err = broker.launch(child, frame, &status)
+	sessionErr := prepareGuestTemporary(&frame.Tmp)
+	if sessionErr == nil {
+		sessionErr = broker.launch(child, frame, &status)
 	}
+
+	var cleanupErr error
 
 	if child.cleanupSafe {
 		if frame.Tmp.Backing == "guest" && frame.Tmp.Directory != "" {
-			err = errors.Join(err, os.RemoveAll(frame.Tmp.Directory))
+			cleanupErr = os.RemoveAll(frame.Tmp.Directory)
 		}
 
-		err = errors.Join(err, detachSessionDevices(frame.Mounts))
+		cleanupErr = errors.Join(cleanupErr, detachSessionDevices(frame.Mounts))
+
+		// A clean teardown lets the host release ports even if preparation failed.
+		if sessionErr != nil {
+			reportErr := broker.output.WriteWait(sessionwire.Frame{Kind: "error", ID: frame.ID, Error: sessionErr.Error()})
+			if reportErr != nil {
+				cleanupErr = errors.Join(cleanupErr, sessionErr, fmt.Errorf("report session failure: %w", reportErr))
+			}
+		}
+	} else {
+		cleanupErr = sessionErr
 	}
 
 	broker.mutex.Lock()
@@ -82,8 +94,8 @@ func (broker *guestBroker) run(child *guestSession, frame sessionwire.Frame) {
 
 	message := sessionwire.Frame{Kind: "cleaned", ID: frame.ID, Status: status}
 
-	if err != nil {
-		message.Error = err.Error()
+	if cleanupErr != nil {
+		message.Error = cleanupErr.Error()
 	}
 
 	broker.output.Write(message)
@@ -197,6 +209,10 @@ func (broker *guestBroker) launch(child *guestSession, frame sessionwire.Frame, 
 
 	select {
 	case waitErr := <-waited:
+		if command.ProcessState == nil {
+			return errors.Join(deliveryErr, errors.New("session namespace exit could not be confirmed"), waitErr)
+		}
+
 		// Exiting PID 1 kills and reaps all remaining processes in its namespace.
 		child.cleanupSafe = true
 
@@ -221,14 +237,7 @@ func (broker *guestBroker) launch(child *guestSession, frame sessionwire.Frame, 
 			deliveryErr = errors.Join(deliveryErr, waitErr)
 		}
 
-		if deliveryErr != nil {
-			reportErr := broker.output.WriteWait(sessionwire.Frame{Kind: "error", ID: frame.ID, Error: deliveryErr.Error()})
-			if reportErr != nil {
-				return errors.Join(deliveryErr, fmt.Errorf("report session failure: %w", reportErr))
-			}
-		}
-
-		return nil
+		return deliveryErr
 	case <-time.After(15 * time.Second):
 		command.Process.Kill()
 

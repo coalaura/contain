@@ -34,19 +34,14 @@ func prepareGuestTemporary(temporary *sessionwire.Temporary) error {
 		return nil
 	}
 
-	directory, err := os.MkdirTemp(guestTemporaryRoot, "session-")
+	var err error
+
+	temporary.Directory, err = os.MkdirTemp(guestTemporaryRoot, "session-")
 	if err != nil {
 		return err
 	}
 
-	err = os.Chmod(directory, 0777|os.ModeSticky)
-	if err != nil {
-		return errors.Join(err, os.RemoveAll(directory))
-	}
-
-	temporary.Directory = directory
-
-	return nil
+	return os.Chmod(temporary.Directory, 0777|os.ModeSticky)
 }
 
 func mountGuestTemporary(temporary sessionwire.Temporary) error {
@@ -122,6 +117,10 @@ func setupTemporaryGuest() error {
 
 	err = prepareGuestTemporary(&temporary)
 	if err != nil {
+		if temporary.Directory != "" {
+			return errors.Join(err, os.RemoveAll(temporary.Directory))
+		}
+
 		return err
 	}
 

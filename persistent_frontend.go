@@ -258,6 +258,8 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 					}
 				}
 
+				warnDiskPercent(nil, event.DiskPercent)
+
 				select {
 				case failure := <-failures:
 					drainErr = errors.Join(drainErr, failure)
