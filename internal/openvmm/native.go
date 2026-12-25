@@ -12,12 +12,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"runtime/cgo"
 	"strings"
 	"sync"
 	"time"
 	"unsafe"
+
+	"github.com/coalaura/contain/internal/vmrpc"
 )
 
 var running sync.Mutex
@@ -29,7 +32,7 @@ func ServeFuse(socket uintptr, path string, readonly bool) {
 	C.contain_fuse_serve(C.uintptr_t(socket), directory, C.bool(readonly))
 }
 
-func Run(ctx context.Context, args []string, output io.Writer) error {
+func run(ctx context.Context, args []string, output io.Writer, rpcAddress string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -72,10 +75,17 @@ func Run(ctx context.Context, args []string, output io.Writer) error {
 	select {
 	case code = <-done:
 	case <-ctx.Done():
-		C.contain_openvmm_stop(handle)
-
 		timer := time.NewTimer(StopTimeout)
 		defer timer.Stop()
+
+		if rpcAddress != "" {
+			err := teardownVM(rpcAddress)
+			if err != nil {
+				fmt.Fprintln(output, "OpenVMM RPC teardown:", err)
+			}
+		}
+
+		C.contain_openvmm_stop(handle)
 
 		select {
 		case code = <-done:
@@ -101,6 +111,26 @@ func contain_openvmm_log(handle C.uintptr_t, data *C.uint8_t, length C.size_t) {
 	// io.Writer must not retain this slice; Rust owns it for this callback only.
 	buffer := unsafe.Slice((*byte)(unsafe.Pointer(data)), int(length))
 	output.Write(buffer)
+}
+
+// Stopping the RPC worker directly can deadlock on live device channels.
+// TeardownVM drops them before joining the controller. Use a fresh connection
+// because an interrupted request may have invalidated the original stream.
+func teardownVM(address string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var dialer net.Dialer
+
+	conn, err := dialer.DialContext(ctx, "unix", address)
+	if err != nil {
+		return err
+	}
+
+	client := vmrpc.New(conn)
+	defer client.Close()
+
+	return client.CallContext(ctx, "TeardownVM", nil)
 }
 
 func freeArguments(arguments []*C.char) {

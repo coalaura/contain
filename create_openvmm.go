@@ -21,7 +21,7 @@ func installAlpine(ctx context.Context, machine *appconfig.Machine, modloop, mar
 
 	defer cleanup()
 
-	args, err := machineArgs(machine, address, machineBoot{cmdline: "console=hvc0 rdinit=/contain-install.sh"}, false, 10)
+	args, err := machineArgs(machine, address, machineBoot{cmdline: "console=hvc0 rdinit=/contain-install.sh"}, 10)
 	if err != nil {
 		return err
 	}

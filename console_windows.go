@@ -12,10 +12,6 @@ import (
 )
 
 func consoleAddress() (string, func(), error) {
-	if imageOwner != nil {
-		return privateConsoleAddress()
-	}
-
 	return `\\.\pipe\contain-` + rand.Text(), func() {}, nil
 }
 

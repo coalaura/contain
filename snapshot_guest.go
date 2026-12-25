@@ -2,18 +2,13 @@ package main
 
 import (
 	"context"
-	_ "embed"
 	"fmt"
 	"strings"
 
 	"github.com/coalaura/contain/internal/snapshot"
 )
 
-//go:embed snapshot_guest.sh
-var guestSnapshotScript string
-
-// Omit indentation tabs to avoid triggering completion in the login shell.
-var guestSnapshotCommandPrefix = "bash -c " + shellQuote(strings.ReplaceAll(guestSnapshotScript, "\t", "")) + " contain"
+const guestSnapshotCommandPrefix = "bash /run/contain-guest/snapshot.sh"
 
 func copyGuestSnapshots(ctx context.Context, con *console, snapshots []snapshot.Snapshot) error {
 	if len(snapshots) == 0 {

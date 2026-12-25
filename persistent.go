@@ -508,9 +508,9 @@ func (owner *imageSupervisor) attach(client *imageSession, mounts []mount.Mount)
 
 		share := &mounts[index]
 		tag := fmt.Sprintf("s%s_%d", client.id, index)
-		device := vmrpc.Bytes(1, vmrpc.Bytes(7, rpcShare(tag, share.HostPath, share.Readonly)))
+		request := rpcAddShare(fmt.Sprintf("session%d", port), tag, share.HostPath, share.Readonly)
 
-		sent, err := owner.rpc.CallWithDelivery(ctx, "AddPcieDevice", vmrpc.Message(vmrpc.String(1, fmt.Sprintf("session%d", port)), vmrpc.Bytes(2, device)))
+		sent, err := owner.rpc.CallWithDelivery(ctx, "AddPcieDevice", request)
 		if err != nil {
 			if !sent {
 				owner.releasePort(port)
@@ -939,18 +939,11 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 	return conn, nil
 }
 
-func privateConsoleAddress() (string, func(), error) {
+func privateConsoleDirectory() (string, error) {
 	parent, err := persistentDirectory()
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 
-	directory, err := os.MkdirTemp(parent, "io-")
-	if err != nil {
-		return "", nil, err
-	}
-
-	return filepath.Join(directory, "socket"), func() {
-		os.RemoveAll(directory)
-	}, nil
+	return os.MkdirTemp(parent, "io-")
 }

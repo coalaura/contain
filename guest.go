@@ -16,7 +16,7 @@ import (
 const (
 	guestResizeCommand = "/run/contain-resize"
 	guestHelperCommand = "mkdir -p /run/contain-guest && mount -t virtiofs -o ro contain_guest /run/contain-guest && cp /run/contain-guest/cache.json /run/contain-cache.json && cp /run/contain-guest/tmp.json /run/contain-tmp.json && cp /run/contain-guest/resize /run/contain-resize && chmod 700 /run/contain-resize"
-	guestHelperCleanup = "umount /run/contain-guest && rmdir /run/contain-guest"
+	guestHelperCleanup = "umount /run/contain-guest && rmdir /run/contain-guest && " + guestResizeCommand + " --session-detach contain_guest"
 )
 
 type guestFile struct {
@@ -27,6 +27,9 @@ type guestFile struct {
 
 //go:embed network_guest.sh
 var guestNetworkScript []byte
+
+//go:embed snapshot_guest.sh
+var guestSnapshotScript []byte
 
 //go:generate go run ./guest/generate.go
 
@@ -57,30 +60,27 @@ func initializeGuestNetwork(ctx context.Context, con *console) error {
 	return nil
 }
 
-func prepareGuestHelper(imageDirectory string, publicCA []byte, cacheMaintained bool, mounts []sessionwire.Mount) (string, func(), error) {
+func prepareGuestHelper(imageDirectory string, publicCA []byte, cacheMaintained bool, mounts []sessionwire.Mount) (string, error) {
 	cacheConfig, err := json.Marshal(cache.StartupConfig{Config: config.Machine.Cache, Maintained: cacheMaintained})
 	if err != nil {
-		return "", nil, fmt.Errorf("encode cache policy: %w", err)
+		return "", fmt.Errorf("encode cache policy: %w", err)
 	}
 
 	tmpConfig, err := json.Marshal(sessionwire.Frame{Tmp: guestTemporaryPolicy(), Mounts: mounts})
 	if err != nil {
-		return "", nil, fmt.Errorf("encode temporary storage policy: %w", err)
+		return "", fmt.Errorf("encode temporary storage policy: %w", err)
 	}
 
 	directory, err := os.MkdirTemp(imageDirectory, "contain-guest-*")
 	if err != nil {
-		return "", nil, fmt.Errorf("create guest helper directory: %w", err)
-	}
-
-	cleanup := func() {
-		os.RemoveAll(directory)
+		return "", fmt.Errorf("create guest helper directory: %w", err)
 	}
 
 	files := [...]guestFile{
 		{name: "resize", content: guestResizeBinary, mode: 0600},
 		{name: "contain.crt", content: publicCA, mode: 0644},
 		{name: "network.sh", content: guestNetworkScript, mode: 0600},
+		{name: "snapshot.sh", content: guestSnapshotScript, mode: 0600},
 		{name: "shutdown.sh", content: guestShutdownSetupScript, mode: 0600},
 		{name: "cache.json", content: cacheConfig, mode: 0600},
 		{name: "tmp.json", content: tmpConfig, mode: 0600},
@@ -93,11 +93,11 @@ func prepareGuestHelper(imageDirectory string, publicCA []byte, cacheMaintained 
 
 		err = os.WriteFile(filepath.Join(directory, file.name), file.content, file.mode)
 		if err != nil {
-			cleanup()
+			os.RemoveAll(directory)
 
-			return "", nil, fmt.Errorf("write guest helper file %s: %w", file.name, err)
+			return "", fmt.Errorf("write guest helper file %s: %w", file.name, err)
 		}
 	}
 
-	return directory, cleanup, nil
+	return directory, nil
 }

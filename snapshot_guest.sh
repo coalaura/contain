@@ -81,3 +81,4 @@ done
 
 umount "$staging"
 mounted=no
+/run/contain-resize --session-detach contain_snapshots

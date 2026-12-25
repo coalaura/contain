@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -239,10 +240,6 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	exports := mounts
 
 	if temporaryDirectory != "" {
-		if strings.ContainsAny(temporaryDirectory, ",\x00") {
-			return fmt.Errorf("OpenVMM cannot represent temporary directory %q: commas and NUL are unsupported", temporaryDirectory)
-		}
-
 		exports = append(exports, temporaryMount(temporaryDirectory))
 	}
 
@@ -277,88 +274,59 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		guestMounts = guestShares(exports)
 	}
 
-	address, cleanup, err := consoleAddress()
+	directory, err := privateConsoleDirectory()
 	if err != nil {
 		return err
 	}
 
-	defer cleanup()
+	defer os.RemoveAll(directory)
 
-	healthAddress, cleanupHealth, err := consoleAddress()
-	if err != nil {
-		return err
+	rpcAddress := filepath.Join(directory, "rpc")
+
+	sockets := vmSockets{
+		console:  filepath.Join(directory, "console"),
+		health:   filepath.Join(directory, "health"),
+		resize:   filepath.Join(directory, "resize"),
+		sessions: filepath.Join(directory, "sessions"),
+		network:  service.Path(),
 	}
-
-	defer cleanupHealth()
 
 	logStartupStep(timer, "Preparing guest environment...")
 
-	helperDirectory, cleanupHelper, err := prepareGuestHelper(config.Machine.Directory, publicCA, cacheMaintained, guestMounts)
+	helper := bootstrapShare{tag: "contain_guest"}
+	staging := bootstrapShare{tag: "contain_snapshots"}
+
+	// On startup failure, stop the VM before deleting any still-attached exports.
+	defer func() {
+		result = errors.Join(result, staging.cleanup(), helper.cleanup())
+	}()
+
+	helper.directory, err = prepareGuestHelper(config.Machine.Directory, publicCA, cacheMaintained, guestMounts)
 	if err != nil {
 		return err
 	}
-
-	defer cleanupHelper()
-
-	resizeAddress, cleanupResize, err := consoleAddress()
-	if err != nil {
-		return err
-	}
-
-	defer cleanupResize()
 
 	if startupCtx.Err() != nil {
 		return startupCtx.Err()
 	}
 
+	bootstrap := make([]*bootstrapShare, 0, 2)
+	bootstrap = append(bootstrap, &helper)
+
 	if len(snapshots) > 0 {
 		logStartupStep(timer, "Preparing snapshots...")
-	}
 
-	snapshotDirectory, cleanupSnapshots, err := snapshot.Prepare(config.Machine.Directory, snapshots)
-	if err != nil {
-		return err
-	}
+		staging.directory, err = snapshot.Prepare(config.Machine.Directory, snapshots)
+		if err != nil {
+			return err
+		}
 
-	defer cleanupSnapshots()
+		bootstrap = append(bootstrap, &staging)
+	}
 
 	boot, err := guestBoot(&config.Machine)
 	if err != nil {
 		return err
-	}
-
-	var (
-		args            []string
-		rpcAddress      string
-		sessionsAddress string
-	)
-
-	if imageOwner != nil {
-		var (
-			cleanupRPC      func()
-			cleanupSessions func()
-		)
-
-		rpcAddress, cleanupRPC, err = privateConsoleAddress()
-		if err != nil {
-			return err
-		}
-
-		defer cleanupRPC()
-
-		sessionsAddress, cleanupSessions, err = privateConsoleAddress()
-		if err != nil {
-			return err
-		}
-
-		defer cleanupSessions()
-
-		args = []string{"--rpc", "path=" + rpcAddress + ",transport=ttrpc"}
-	} else {
-		args, err = openVMMArgs(boot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, service.Path(), exports, temporary)
-		if err != nil {
-			return err
-		}
 	}
 
 	var gateway *network.Gateway
@@ -398,7 +366,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	)
 
 	go func() {
-		processErr = embedded.Run(processCtx, args, output)
+		processErr = embedded.RunRPC(processCtx, rpcAddress, output)
 		close(processExited)
 
 		// VM exit can precede every session handler. Seal admission and drain
@@ -441,29 +409,40 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	log.Subln("Connecting to guest console...")
 
+	connection, err := connectVMRPC(startupCtx, rpcAddress, processExited)
+	if err != nil {
+		return startupError(ctx, processExited, &processErr, err)
+	}
+
+	client := vmrpc.New(connection)
+	defer client.Close()
+
 	if imageOwner != nil {
-		connection, connectErr := connectVMRPC(startupCtx, rpcAddress)
-		if connectErr != nil {
-			return connectErr
-		}
+		imageOwner.rpc = client
+	}
 
-		imageOwner.rpc = vmrpc.New(connection)
-		defer imageOwner.rpc.Close()
+	configuration := vmConfig(boot, sockets, bootstrap, exports, temporary)
 
-		configuration := persistentVMConfig(boot, address, healthAddress, resizeAddress, sessionsAddress, helperDirectory, snapshotDirectory, service.Path())
+	err = client.CallContext(startupCtx, "CreateVM", vmrpc.Bytes(1, configuration))
+	if err != nil {
+		return fmt.Errorf("create OpenVMM VM: %w", err)
+	}
 
-		err = imageOwner.rpc.Call("CreateVM", vmrpc.Bytes(1, configuration))
+	// Only dynamically added devices can be removed. Attach while paused so
+	// Linux discovers both exports during its initial PCI scan.
+	for _, share := range bootstrap {
+		err = client.CallContext(startupCtx, "AddPcieDevice", rpcAddShare(share.tag, share.tag, share.directory, true))
 		if err != nil {
-			return fmt.Errorf("OpenVMM RPC VM creation is required for persistent sessions: %w", err)
-		}
-
-		err = imageOwner.rpc.Call("ResumeVM", nil)
-		if err != nil {
-			return err
+			return fmt.Errorf("attach %s device: %w", share.tag, err)
 		}
 	}
 
-	con, err := ConnectConsole(consoleCtx, address, output)
+	err = client.CallContext(startupCtx, "ResumeVM", nil)
+	if err != nil {
+		return err
+	}
+
+	con, err := ConnectConsole(consoleCtx, sockets.console, output)
 	if err != nil {
 		return startupError(ctx, exited, &processErr, err)
 	}
@@ -479,7 +458,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		return startupError(ctx, exited, &processErr, err)
 	}
 
-	control, err := startTerminalResize(consoleCtx, con, resizeAddress, -1)
+	control, err := startTerminalResize(consoleCtx, con, sockets.resize, -1)
 	if err != nil {
 		return startupError(ctx, exited, &processErr, err)
 	}
@@ -491,14 +470,23 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	startupComplete := false
 
 	defer func() {
-		if !startupComplete && channelClosed(session.requested) {
-			result = relayTerminal(ctx, con, exited, session.stdout)
-
-			// A guest may close its console before poweroff finishes. The original
-			// shutdown deadline still owns escalation, not startup's cleanup defer.
-			<-exited
-			result = errors.Join(result, processErr)
+		if startupComplete {
+			return
 		}
+
+		if channelClosed(session.requested) {
+			result = relayTerminal(ctx, con, exited, session.stdout)
+		} else {
+			// A failed bootstrap can leave a writable disk and active devices.
+			// Use the guest shutdown channel while it is still available.
+			session.requestShutdown()
+		}
+
+		// A guest may close its console before poweroff finishes. The original
+		// shutdown deadline still owns escalation, not startup's cleanup defer.
+		<-exited
+
+		result = errors.Join(result, processErr)
 	}()
 
 	if channelClosed(session.requested) {
@@ -516,11 +504,16 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	if len(snapshots) > 0 {
 		logStartupStep(timer, "Copying snapshots into guest...")
-	}
 
-	err = copyGuestSnapshots(startupCtx, con, snapshots)
-	if err != nil {
-		return startupError(ctx, exited, &processErr, err)
+		err = copyGuestSnapshots(startupCtx, con, snapshots)
+		if err != nil {
+			return startupError(ctx, exited, &processErr, err)
+		}
+
+		err = staging.release(startupCtx, client)
+		if err != nil {
+			return err
+		}
 	}
 
 	if channelClosed(session.requested) {
@@ -534,11 +527,16 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		return err
 	}
 
+	err = helper.release(startupCtx, client)
+	if err != nil {
+		return err
+	}
+
 	if channelClosed(session.requested) {
 		return nil
 	}
 
-	stopHealth := startGuestHealth(startupCtx, con, healthAddress, logger)
+	stopHealth := startGuestHealth(startupCtx, con, sockets.health, logger)
 	defer stopHealth()
 
 	if config.Machine.Cache.Enabled {
@@ -589,7 +587,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		startupComplete = true
 		timer.Done()
 
-		return runSharedGuest(consoleCtx, con, sessionsAddress, exited, &processErr)
+		return runSharedGuest(consoleCtx, con, sockets.sessions, exited, &processErr)
 	}
 
 	err = con.setupSessionTerminal(startupCtx, session.terminal, output)
@@ -669,7 +667,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	}
 }
 
-func connectVMRPC(ctx context.Context, address string) (net.Conn, error) {
+func connectVMRPC(ctx context.Context, address string, exited <-chan struct{}) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
@@ -684,7 +682,9 @@ func connectVMRPC(ctx context.Context, address string) (net.Conn, error) {
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("OpenVMM RPC service unavailable: %w", err)
-		case <-time.After(100 * time.Millisecond):
+		case <-exited:
+			return nil, err
+		case <-time.After(time.Millisecond):
 		}
 	}
 }
@@ -758,72 +758,7 @@ func waitGuestShutdown(ctx context.Context, disconnected <-chan struct{}, fuseDi
 	}
 }
 
-func openVMMArgs(boot machineBoot, address, resizeAddress, healthAddress, helperDirectory, snapshotDirectory, vsockPath string, mounts []mount.Mount, temporary bool) ([]string, error) {
-	if strings.ContainsAny(resizeAddress, ",=\x00") {
-		return nil, fmt.Errorf("OpenVMM cannot represent resize channel path %q: commas, equals signs and NUL are unsupported", resizeAddress)
-	}
-
-	if healthAddress == "" || strings.ContainsAny(healthAddress, ",=\x00") {
-		return nil, errors.New("invalid health channel path")
-	}
-
-	if strings.ContainsAny(helperDirectory, ",\x00") {
-		return nil, fmt.Errorf("OpenVMM cannot represent guest helper path %q: commas and NUL are unsupported", helperDirectory)
-	}
-
-	if strings.ContainsAny(snapshotDirectory, ",\x00") {
-		return nil, fmt.Errorf("OpenVMM cannot represent snapshot directory %q: commas and NUL are unsupported", snapshotDirectory)
-	}
-
-	if helperDirectory == "" || vsockPath == "" || strings.ContainsRune(vsockPath, '\x00') {
-		return nil, errors.New("normal sessions require a guest helper and vsock gateway")
-	}
-
-	args, err := machineArgs(&config.Machine, address, boot, temporary, 4*len(mounts)+10)
-	if err != nil {
-		return nil, err
-	}
-
-	if resizeAddress != "" {
-		args = append(args, "--com2", "listen="+resizeAddress)
-	}
-
-	for index, argument := range args {
-		if argument == "--com1" {
-			args[index+1] = "listen=" + healthAddress
-
-			break
-		}
-	}
-
-	args = append(args, "--pcie-root-port", "rc0:guest", "--virtio-fs", "pcie_port=guest:contain_guest,"+helperDirectory+",ro")
-	args = append(args, "--pcie-root-port", "rc0:vsock", "--virtio-vsock-path", vsockPath, "--virtio-vsock-bus", "pcie:vsock")
-
-	if snapshotDirectory != "" {
-		args = append(args, "--pcie-root-port", "rc0:snapshots", "--virtio-fs", "pcie_port=snapshots:contain_snapshots,"+snapshotDirectory+",ro")
-	}
-
-	if config.Machine.Filesystem == "fuse" {
-		return args, nil
-	}
-
-	for index := range mounts {
-		mount := &mounts[index]
-
-		port := "fs" + strconv.Itoa(index)
-		options := ""
-
-		if mount.Readonly {
-			options = ",ro"
-		}
-
-		args = append(args, "--pcie-root-port", "rc0:"+port, "--virtio-fs", "pcie_port="+port+":"+mount.Tag+","+mount.HostPath+options)
-	}
-
-	return args, nil
-}
-
-func machineArgs(machine *appconfig.Machine, address string, boot machineBoot, temporary bool, extra int) ([]string, error) {
+func machineArgs(machine *appconfig.Machine, address string, boot machineBoot, extra int) ([]string, error) {
 	// exec.Command quotes OS arguments. OpenVMM's compound values have no
 	// escaping syntax, so reject delimiters that would change their meaning.
 	if strings.ContainsAny(machine.Disk, ",;\x00") || !balancedBrackets(machine.Disk) {
@@ -841,10 +776,6 @@ func machineArgs(machine *appconfig.Machine, address string, boot machineBoot, t
 	}
 
 	disk := "file:" + machine.Disk
-
-	if temporary {
-		disk = "memdiff:" + disk
-	}
 
 	baseArgs := []string{
 		"--smbios", "type=0,vendor=" + firmwareVendor + ",version=" + firmwareVersion + ",date=" + firmwareDate + ",release=1.0",

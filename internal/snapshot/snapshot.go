@@ -72,18 +72,14 @@ func Resolve(configured []Config, mounts []mount.Mount) ([]Snapshot, error) {
 	return snapshots, nil
 }
 
-func Prepare(imageDirectory string, snapshots []Snapshot) (string, func(), error) {
+func Prepare(imageDirectory string, snapshots []Snapshot) (string, error) {
 	if len(snapshots) == 0 {
-		return "", func() {}, nil
+		return "", nil
 	}
 
 	directory, err := os.MkdirTemp(imageDirectory, "contain-snapshots-*")
 	if err != nil {
-		return "", nil, fmt.Errorf("create snapshot directory: %w", err)
-	}
-
-	cleanup := func() {
-		os.RemoveAll(directory)
+		return "", fmt.Errorf("create snapshot directory: %w", err)
 	}
 
 	for index := range snapshots {
@@ -96,13 +92,13 @@ func Prepare(imageDirectory string, snapshots []Snapshot) (string, func(), error
 		}
 
 		if err != nil {
-			cleanup()
+			os.RemoveAll(directory)
 
-			return "", nil, fmt.Errorf("snapshot %q: %w", snapshots[index].HostPath, err)
+			return "", fmt.Errorf("snapshot %q: %w", snapshots[index].HostPath, err)
 		}
 	}
 
-	return directory, cleanup, nil
+	return directory, nil
 }
 
 func copySnapshot(source, destination string) error {
