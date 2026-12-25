@@ -683,9 +683,26 @@ func detachSessionDevices(mounts []sessionwire.Mount) error {
 }
 
 func removeGuestPCI(tag string) error {
+	for {
+		device, err := findGuestPCI(tag)
+		if err != nil {
+			return err
+		}
+
+		if device != "" {
+			return os.WriteFile(filepath.Join(filepath.Dir(device), "remove"), []byte("1\n"), 0200)
+		}
+
+		// Early session failures can race hotplug. The broker's shared
+		// CommandContext deadline bounds discovery and removal together.
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func findGuestPCI(tag string) (string, error) {
 	devices, err := filepath.Glob("/sys/fs/virtiofs/*/tag")
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	for _, device := range devices {
@@ -694,13 +711,8 @@ func removeGuestPCI(tag string) error {
 			continue
 		}
 
-		resolved, resolveErr := filepath.EvalSymlinks(filepath.Join(filepath.Dir(device), "device"))
-		if resolveErr != nil {
-			return resolveErr
-		}
-
-		return os.WriteFile(filepath.Join(filepath.Dir(resolved), "remove"), []byte("1\n"), 0200)
+		return filepath.EvalSymlinks(filepath.Join(filepath.Dir(device), "device"))
 	}
 
-	return fmt.Errorf("virtio-fs tag %q not found for cooperative removal", tag)
+	return "", nil
 }
