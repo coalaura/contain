@@ -283,7 +283,13 @@ For another API-key provider, set `providers.<id>.settings.baseURL` in host Open
 
 Configuration loads from `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`), then the current directory; `opencode.jsonc` overrides `opencode.json` in each location. `OPENCODE_CONFIG` is read last. Comments and trailing commas are accepted. Base URLs require HTTPS, a domain name, port 443 and no credentials, query or fragment. Custom providers use Bearer auth for **all operations beneath the configured base path**; choose that scope carefully.
 
-Guest OpenCode receives placeholder keys and provider settings through `OPENCODE_CONFIG_CONTENT`. Normal on-disk guest configuration still applies. OpenAI uses HTTP because the credential proxy does not support WebSocket upgrades.
+### Guest credentials
+
+When `opencode` is on the guest login shell's `PATH`, Contain uses V2's `auth import` to create synthetic accounts labeled `Contain`. A fresh image needs one import for all providers. Contain preserves existing guest accounts and active selections. If another account is active for the same provider, use `opencode auth switch` to select `Contain`. The proxy still uses the host's active account for approved requests.
+
+At boot, Contain checks a small marker in the guest OpenCode data directory. Changing host accounts or sign-in methods, replacing the guest database or losing the marker triggers reconciliation. Token refreshes and joining a running image do not. To recover after manually deleting a placeholder inside OpenCode, remove `~/.local/share/opencode/.contain-auth` in the guest (or `$XDG_DATA_HOME/opencode/.contain-auth`) and restart the image. A temporary image discards its changes on exit.
+
+V1 continues to receive placeholders through `OPENCODE_AUTH_CONTENT`. Images without OpenCode skip provisioning. `OPENCODE_CONFIG_CONTENT` supplies custom provider base URLs and forces HTTP for OpenAI because the proxy cannot forward WebSocket upgrades. Guest configuration files remain in effect.
 
 <details>
 <summary>Permitted credential-bearing API requests</summary>

@@ -38,7 +38,14 @@ var guestResizeBinary []byte
 
 func initializeGuestNetwork(ctx context.Context, con *console) error {
 	mode := config.Machine.Network.Mode
-	command := "bash /run/contain-guest/network.sh " + shellQuote(mode) + " && " + guestHelperCleanup
+	command := "bash /run/contain-guest/network.sh " + shellQuote(mode)
+
+	if config.Machine.Network.InspectHTTPS() {
+		// Provision once per boot, before the network gateway or any session is available.
+		command += " && " + guestResizeCommand + " --opencode </run/contain-guest/auth-import.json"
+	}
+
+	command += " && " + guestHelperCleanup
 
 	if mode != "closed" {
 		command += " && export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/contain.crt"
@@ -60,7 +67,7 @@ func initializeGuestNetwork(ctx context.Context, con *console) error {
 	return nil
 }
 
-func prepareGuestHelper(imageDirectory string, publicCA []byte, cacheMaintained bool, mounts []sessionwire.Mount) (string, error) {
+func prepareGuestHelper(imageDirectory string, publicCA, imports []byte, cacheMaintained bool, mounts []sessionwire.Mount) (string, error) {
 	cacheConfig, err := json.Marshal(cache.StartupConfig{Config: config.Machine.Cache, Maintained: cacheMaintained})
 	if err != nil {
 		return "", fmt.Errorf("encode cache policy: %w", err)
@@ -79,6 +86,7 @@ func prepareGuestHelper(imageDirectory string, publicCA []byte, cacheMaintained 
 	files := [...]guestFile{
 		{name: "resize", content: guestResizeBinary, mode: 0600},
 		{name: "contain.crt", content: publicCA, mode: 0644},
+		{name: "auth-import.json", content: imports, mode: 0600},
 		{name: "network.sh", content: guestNetworkScript, mode: 0600},
 		{name: "snapshot.sh", content: guestSnapshotScript, mode: 0600},
 		{name: "shutdown.sh", content: guestShutdownSetupScript, mode: 0600},

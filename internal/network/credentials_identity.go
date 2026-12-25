@@ -8,21 +8,16 @@ import (
 type credentialIdentity struct {
 	Keys          map[string]string
 	Accounts      map[string]string
-	Credentials   map[string]string `json:",omitempty"`
+	Imports       json.RawMessage
 	Placeholder   string
 	Configuration string
 }
 
 func (credentials *Credentials) CompatibilityKey() ([32]byte, error) {
 	accounts := make(map[string]string, len(credentials.oauth))
-	ids := make(map[string]string, len(credentials.oauth))
 
 	for name, credential := range credentials.oauth {
 		accounts[name] = credential.auth.AccountID
-
-		if account, ok := credentials.store.accounts[name]; ok {
-			ids[name] = account.id
-		}
 	}
 
 	// Refresh/access tokens rotate while a VM is running. Compare policy and
@@ -30,7 +25,7 @@ func (credentials *Credentials) CompatibilityKey() ([32]byte, error) {
 	identity := credentialIdentity{
 		Keys:          credentials.keys,
 		Accounts:      accounts,
-		Credentials:   ids,
+		Imports:       credentials.imports,
 		Placeholder:   credentials.placeholder,
 		Configuration: credentials.configuration,
 	}

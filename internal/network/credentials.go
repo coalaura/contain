@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"time"
+
+	"github.com/coalaura/contain/internal/opencode"
 )
 
 type networkProvider struct {
@@ -35,6 +37,7 @@ type Credentials struct {
 	keys          map[string]string
 	providers     []networkProvider
 	placeholder   string
+	imports       []byte
 	oauth         map[string]*oauthCredential
 	store         *oauthStore
 	configuration string
@@ -49,14 +52,8 @@ type credentialGuestProvider struct {
 }
 
 type credentialGuestOptions struct {
-	APIKey     string                     `json:"apiKey"`
-	BaseURL    string                     `json:"baseURL,omitempty"`
-	Transport  string                     `json:"transport,omitempty"`
-	Compaction *credentialGuestCompaction `json:"compaction,omitempty"`
-}
-
-type credentialGuestCompaction struct {
-	Type string `json:"type"`
+	BaseURL   string `json:"baseURL,omitempty"`
+	Transport string `json:"transport,omitempty"`
 }
 
 var errCredentialEndpoint = errors.New("host API credentials only authorize approved provider endpoints")
@@ -72,6 +69,10 @@ var networkProviders = []networkProvider{
 
 func (credentials *Credentials) Placeholder() string {
 	return credentials.placeholder
+}
+
+func (credentials *Credentials) Imports() []byte {
+	return credentials.imports
 }
 
 func (credentials *Credentials) Configuration() string {
@@ -208,7 +209,9 @@ func LoadCredentials(adapter, dataDirectory string) (*Credentials, error) {
 	}
 
 	placeholders := make(map[string]networkAuth, len(stored))
-	configuration := credentialGuestConfiguration{Provider: make(map[string]credentialGuestProvider, len(stored))}
+	imports := make([]opencode.Entry, 0, len(stored))
+	configuration := credentialGuestConfiguration{Provider: make(map[string]credentialGuestProvider)}
+
 	credentials.keys = make(map[string]string, len(stored))
 	credentials.providers = make([]networkProvider, 0, len(stored))
 
@@ -217,11 +220,11 @@ func LoadCredentials(adapter, dataDirectory string) (*Credentials, error) {
 	for name, auth := range stored {
 		var provider networkProvider
 
-		// V2 ignores OPENCODE_AUTH_CONTENT. Both versions accept provider.options.
-		options := credentialGuestOptions{APIKey: "contain-host-managed"}
+		account := store.accounts[name]
 
 		if name == "openai" {
-			options.Transport = "http"
+			// The proxy cannot forward WebSocket upgrades.
+			configuration.Provider[name] = credentialGuestProvider{Options: credentialGuestOptions{Transport: "http"}}
 		}
 
 		for index := range networkProviders {
@@ -243,19 +246,28 @@ func LoadCredentials(adapter, dataDirectory string) (*Credentials, error) {
 
 			credentials.oauth[name] = &oauthCredential{auth: auth, gate: make(chan struct{}, 1)}
 			credentials.providers = append(credentials.providers, provider)
-			placeholders[name] = networkAuth{Type: "oauth", Access: "contain-host-managed", Refresh: "contain-host-managed", Expires: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli()}
 
-			if name == "openai" {
-				options.BaseURL = "https://chatgpt.com/backend-api/codex"
+			if account.method == "" {
+				account.method = "oauth"
 
-				if store.accounts[name].clientID != "" {
-					options.BaseURL = openAIResource
-					options.Compaction = &credentialGuestCompaction{Type: "summary"}
-					placeholders[name] = networkAuth{Type: "api", Key: options.APIKey}
+				if name == "openai" {
+					account.method = "chatgpt-browser"
 				}
 			}
 
-			configuration.Provider[name] = credentialGuestProvider{Options: options}
+			if account.id == "" {
+				account.id = auth.AccountID
+			}
+
+			entry := opencode.Placeholder(name, account.id, account.method)
+			imports = append(imports, entry)
+
+			// V1 only knows Codex OAuth. Token sharing uses the normal API endpoint.
+			if account.clientID != "" {
+				placeholders[name] = networkAuth{Type: "api", Key: opencode.Token}
+			} else {
+				placeholders[name] = networkAuth{Type: "oauth", Access: opencode.Token, Refresh: opencode.Token, Expires: entry.Value.Expires}
+			}
 
 			continue
 		}
@@ -281,17 +293,23 @@ func LoadCredentials(adapter, dataDirectory string) (*Credentials, error) {
 				return nil, err
 			}
 
-			options.BaseURL = baseURLs[name]
+			configuration.Provider[name] = credentialGuestProvider{Options: credentialGuestOptions{BaseURL: baseURLs[name]}}
 		}
 
-		configuration.Provider[name] = credentialGuestProvider{Options: options}
 		credentials.providers = append(credentials.providers, provider)
 		credentials.keys[name] = auth.Key
-		placeholders[name] = networkAuth{Type: "api", Key: options.APIKey}
+
+		placeholders[name] = networkAuth{Type: "api", Key: opencode.Token}
+		imports = append(imports, opencode.Placeholder(name, account.id, ""))
 	}
 
-	if len(placeholders) == 0 {
-		return nil, errors.New("no supported OpenCode credentials found on host")
+	slices.SortFunc(imports, func(left, right opencode.Entry) int {
+		return strings.Compare(left.IntegrationID, right.IntegrationID)
+	})
+
+	credentials.imports, err = json.Marshal(imports)
+	if err != nil {
+		return nil, err
 	}
 
 	encoded, err := json.Marshal(placeholders)
@@ -310,12 +328,14 @@ func LoadCredentials(adapter, dataDirectory string) (*Credentials, error) {
 		credentials.store = store
 	}
 
-	encoded, err = json.Marshal(configuration)
-	if err != nil {
-		return nil, err
-	}
+	if len(configuration.Provider) > 0 {
+		encoded, err = json.Marshal(configuration)
+		if err != nil {
+			return nil, err
+		}
 
-	credentials.configuration = string(encoded)
+		credentials.configuration = string(encoded)
+	}
 
 	return credentials, nil
 }

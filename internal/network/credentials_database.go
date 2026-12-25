@@ -31,6 +31,7 @@ const (
 
 type openCodeAccount struct {
 	id       string
+	method   string
 	clientID string
 }
 
@@ -90,7 +91,8 @@ func (store *oauthStore) loadDatabase() (map[string]networkAuth, error) {
 	defer rows.Close()
 
 	stored := make(map[string]networkAuth, len(networkProviders))
-	store.accounts = make(map[string]openCodeAccount, 2)
+	store.accounts = make(map[string]openCodeAccount, len(networkProviders))
+
 	remaining := 1024 * 1024
 
 	for rows.Next() {
@@ -115,10 +117,7 @@ func (store *oauthStore) loadDatabase() (map[string]networkAuth, error) {
 			return nil, err
 		}
 
-		if auth.Type == "oauth" {
-			store.accounts[name] = account
-		}
-
+		store.accounts[name] = account
 		stored[name] = auth
 	}
 
@@ -228,6 +227,7 @@ func decodeOpenCodeValue(name, id string, raw []byte) (networkAuth, openCodeAcco
 	case "key":
 		auth.Type = "api"
 	case "oauth":
+		account.method = value.MethodID
 		auth.AccountID = value.Metadata.AccountID
 
 		if name != "openai" {
@@ -243,6 +243,8 @@ func decodeOpenCodeValue(name, id string, raw []byte) (networkAuth, openCodeAcco
 		if value.MethodID != "chatgpt-token-sharing" && value.MethodID != "chatgpt-browser" {
 			return networkAuth{}, openCodeAccount{}, errors.New("unsupported OpenCode OpenAI OAuth method")
 		}
+
+		account.method = "chatgpt-token-sharing"
 
 		account.clientID = value.Metadata.ClientID
 		if !validOAuthToken(account.clientID) {

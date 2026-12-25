@@ -12,11 +12,22 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/coalaura/contain/internal/opencode"
 	"golang.org/x/sys/unix"
 )
 
 func main() {
 	arguments := os.Args[1:]
+	if len(arguments) == 1 && arguments[0] == "--opencode" {
+		err := opencode.Provision(os.Stdin)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		return
+	}
+
 	if len(arguments) == 1 && arguments[0] == "--disk-usage" {
 		fmt.Println(guestDiskPercent())
 

@@ -288,7 +288,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		result = errors.Join(result, staging.cleanup(), helper.cleanup())
 	}()
 
-	helper.directory, err = prepareGuestHelper(config.Machine.Directory, publicCA, cacheMaintained, guestMounts)
+	helper.directory, err = prepareGuestHelper(config.Machine.Directory, publicCA, credentials.Imports(), cacheMaintained, guestMounts)
 	if err != nil {
 		return err
 	}
@@ -551,16 +551,15 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 			return nil
 		}
 
-		err = con.runShell(startupCtx, "export OPENCODE_AUTH_CONTENT="+shellQuote(credentials.Placeholder()))
-		if err != nil {
-			return err
-		}
+		command := "export OPENCODE_AUTH_CONTENT=" + shellQuote(credentials.Placeholder())
 
 		if credentials.Configuration() != "" {
-			err = con.runShell(startupCtx, "export OPENCODE_CONFIG_CONTENT="+shellQuote(credentials.Configuration()))
-			if err != nil {
-				return err
-			}
+			command += " OPENCODE_CONFIG_CONTENT=" + shellQuote(credentials.Configuration())
+		}
+
+		err = con.runShell(startupCtx, command)
+		if err != nil {
+			return err
 		}
 	}
 
