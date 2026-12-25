@@ -15,7 +15,7 @@ import (
 
 const (
 	guestResizeCommand = "/run/contain-resize"
-	guestAuthCommand   = guestResizeCommand + " --opencode </run/contain-guest/auth-import.json"
+	guestAuthInput     = " </run/contain-guest/auth-import.json"
 	guestHelperCommand = "mkdir -p /run/contain-guest && mount -t virtiofs -o ro contain_guest /run/contain-guest && cp /run/contain-guest/cache.json /run/contain-cache.json && cp /run/contain-guest/tmp.json /run/contain-tmp.json && cp /run/contain-guest/resize /run/contain-resize && chmod 700 /run/contain-resize"
 	guestHelperCleanup = "umount /run/contain-guest && rmdir /run/contain-guest && " + guestResizeCommand + " --session-detach contain_guest"
 )
@@ -43,11 +43,11 @@ func initializeGuestNetwork(ctx context.Context, con *console) error {
 
 	if config.Machine.Network.InspectHTTPS() {
 		if !session.plain {
-			command += " && " + guestAuthCommand
+			command += " && " + guestResizeCommand + " --opencode" + guestAuthInput
 		} else if imageOwner != nil {
 			// A shared VM can receive regular joins. Try once before any session
 			// starts, but keep a broken CLI from blocking the recovery shell.
-			output, err := con.runShellOutput(ctx, "if timeout -s KILL 20 "+guestAuthCommand+"; then echo ready; fi")
+			output, err := con.runShellOutput(ctx, "if "+guestResizeCommand+" --opencode-timeout"+guestAuthInput+"; then echo ready; fi")
 			if err != nil {
 				return fmt.Errorf("check guest OpenCode credentials: %w", err)
 			}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -18,6 +19,16 @@ import (
 
 func main() {
 	arguments := os.Args[1:]
+	if len(arguments) == 1 && arguments[0] == "--opencode-timeout" {
+		err := provisionWithTimeout()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		return
+	}
+
 	if len(arguments) == 1 && arguments[0] == "--opencode" {
 		err := opencode.Provision(os.Stdin)
 		if err != nil {
@@ -133,6 +144,21 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func provisionWithTimeout() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// Linux kills all descendants when the namespace's PID 1 exits, even
+	// if OpenCode starts a new session or process group.
+	command := exec.CommandContext(ctx, "/proc/self/exe", "--opencode")
+	command.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWPID}
+	command.Stdin = os.Stdin
+	command.Stdout = os.Stdout
+	command.Stderr = os.Stderr
+
+	return command.Run()
 }
 
 func guestDiskPercent() int {
