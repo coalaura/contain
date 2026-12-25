@@ -23,6 +23,15 @@ import (
 	"github.com/coalaura/contain/internal/vmrpc"
 )
 
+const (
+	firmwareVendor  = "OEM"
+	firmwareVersion = "1.0"
+	firmwareDate    = "01/01/2024"
+	systemProduct   = "Desktop"
+	systemSerial    = "Default string"
+	systemSKU       = "Default string"
+)
+
 type machineBoot struct {
 	cmdline     string
 	legacyBlock bool
@@ -431,7 +440,10 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		imageOwner.rpc = vmrpc.New(connection)
 		defer imageOwner.rpc.Close()
 
-		configuration := persistentVMConfig(boot, address, healthAddress, resizeAddress, sessionsAddress, helperDirectory, snapshotDirectory, service.Path())
+		configuration, configErr := persistentVMConfig(boot, address, healthAddress, resizeAddress, sessionsAddress, helperDirectory, snapshotDirectory, service.Path())
+		if configErr != nil {
+			return configErr
+		}
 
 		err = imageOwner.rpc.Call("CreateVM", vmrpc.Bytes(1, configuration))
 		if err != nil {
@@ -815,6 +827,11 @@ func machineArgs(machine *appconfig.Machine, address string, boot machineBoot, t
 		return nil, fmt.Errorf("OpenVMM cannot represent console path %q: commas, equals signs and NUL are unsupported", address)
 	}
 
+	systemUUID, err := image.SystemUUID(machine.Disk)
+	if err != nil {
+		return nil, fmt.Errorf("load system UUID: %w", err)
+	}
+
 	disk := "file:" + machine.Disk
 
 	if temporary {
@@ -822,8 +839,8 @@ func machineArgs(machine *appconfig.Machine, address string, boot machineBoot, t
 	}
 
 	baseArgs := []string{
-		"--smbios", "type=0,vendor=OEM,version=1.0,date=01/01/2024,release=1.0",
-		"--smbios", "type=1,manufacturer=System manufacturer,product=System Product Name,version=1.0,serial=Default string,sku=Default string,family=Desktop",
+		"--smbios", "type=0,vendor=" + firmwareVendor + ",version=" + firmwareVersion + ",date=" + firmwareDate + ",release=1.0",
+		"--smbios", "type=1,manufacturer=" + firmwareVendor + ",product=" + systemProduct + ",version=" + firmwareVersion + ",serial=" + systemSerial + ",sku=" + systemSKU + ",family=" + systemProduct + ",uuid=" + systemUUID,
 		"--processors", strconv.Itoa(machine.Processors),
 		"--memory", fmt.Sprintf("%dG", machine.Memory),
 		"--kernel", machine.Kernel,

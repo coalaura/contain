@@ -217,6 +217,88 @@ diff --git a/openvmm/openvmm_entry/src/vm_controller.rs b/openvmm/openvmm_entry/
                          }
                          GuestPowerAction::Reset => {
                              // Reboot the VM in place.
+diff --git a/vm/acpi/src/dsdt.rs b/vm/acpi/src/dsdt.rs
+--- a/vm/acpi/src/dsdt.rs
++++ b/vm/acpi/src/dsdt.rs
+@@ -97,8 +97,8 @@ impl Dsdt {
+                 revision: 2,
+                 _checksum: 0,
+-                oem_id: *b"MSFTVM",
++                oem_id: *b"OEM   ",
+                 oem_table_id: 0x313054445344, // b'DSDT01'
+                 oem_revision: 1,
+-                creator_id: u32::from_le_bytes(*b"MSFT"),
++                creator_id: u32::from_le_bytes(*b"OEM "),
+                 creator_rev: 0x5000000,
+             },
+@@ -510,9 +510,4 @@
+         // oem_id
+-        assert_eq!(bytes[10], b'M');
+-        assert_eq!(bytes[11], b'S');
+-        assert_eq!(bytes[12], b'F');
+-        assert_eq!(bytes[13], b'T');
+-        assert_eq!(bytes[14], b'V');
+-        assert_eq!(bytes[15], b'M');
++        assert_eq!(&bytes[10..16], b"OEM   ");
+
+         // oem_table_id
+@@ -532,7 +527,4 @@
+         // creator_id
+-        assert_eq!(bytes[28], b'M');
+-        assert_eq!(bytes[29], b'S');
+-        assert_eq!(bytes[30], b'F');
+-        assert_eq!(bytes[31], b'T');
++        assert_eq!(&bytes[28..32], b"OEM ");
+
+         // creator_rev
+diff --git a/vm/acpi/src/ssdt.rs b/vm/acpi/src/ssdt.rs
+--- a/vm/acpi/src/ssdt.rs
++++ b/vm/acpi/src/ssdt.rs
+@@ -100,8 +100,8 @@ impl Ssdt {
+                 revision: 2,
+                 _checksum: 0,
+-                oem_id: *b"MSFTVM",
++                oem_id: *b"OEM   ",
+                 oem_table_id: 0x313054445353, // b'SSDT01'
+                 oem_revision: 1,
+-                creator_id: u32::from_le_bytes(*b"MSFT"),
++                creator_id: u32::from_le_bytes(*b"OEM "),
+                 creator_rev: 0x01000000,
+             },
+@@ -609,9 +609,4 @@
+         // oem_id
+-        assert_eq!(bytes[10], b'M');
+-        assert_eq!(bytes[11], b'S');
+-        assert_eq!(bytes[12], b'F');
+-        assert_eq!(bytes[13], b'T');
+-        assert_eq!(bytes[14], b'V');
+-        assert_eq!(bytes[15], b'M');
++        assert_eq!(&bytes[10..16], b"OEM   ");
+
+         // oem_table_id
+@@ -631,7 +626,4 @@
+         // creator_id
+-        assert_eq!(bytes[28], b'M');
+-        assert_eq!(bytes[29], b'S');
+-        assert_eq!(bytes[30], b'F');
+-        assert_eq!(bytes[31], b'T');
++        assert_eq!(&bytes[28..32], b"OEM ");
+
+         // creator_rev
+diff --git a/vm/devices/storage/nvme/src/workers/admin.rs b/vm/devices/storage/nvme/src/workers/admin.rs
+--- a/vm/devices/storage/nvme/src/workers/admin.rs
++++ b/vm/devices/storage/nvme/src/workers/admin.rs
+@@ -746,7 +746,7 @@
+             nn: MAX_NSID,
+             ieee: [0x74, 0xe2, 0x8c], // Microsoft
+-            fr: (*b"v1.00000").into(),
+-            mn: (*b"MSFT NVMe Accelerator v1.0              ").into(),
+-            sn: (*b"SN: 000001          ").into(),
++            fr: (*b"1.0     ").into(),
++            mn: (*b"Generic NVMe SSD                        ").into(),
++            sn: (*b"NVME000000000001    ").into(),
+             aerl: MAX_ASYNC_EVENT_REQUESTS - 1,
+             elpe: ERROR_LOG_PAGE_ENTRIES - 1,
 diff --git a/vm/devices/virtio/virtio_vsock/src/connections.rs b/vm/devices/virtio/virtio_vsock/src/connections.rs
 --- a/vm/devices/virtio/virtio_vsock/src/connections.rs
 +++ b/vm/devices/virtio/virtio_vsock/src/connections.rs
@@ -268,3 +350,40 @@ diff --git a/vm/devices/virtio/virtio_vsock/src/connections.rs b/vm/devices/virt
 +        buf_alloc: key.receive_window(),
          fwd_cnt,
      })
+diff --git a/vm/loader/src/smbios.rs b/vm/loader/src/smbios.rs
+--- a/vm/loader/src/smbios.rs
++++ b/vm/loader/src/smbios.rs
+@@ -159,8 +159,5 @@
+             bios_size: 0,
+             characteristics: spec::BIOS_CHARACTERISTICS_PCI_SUPPORTED.into(),
+-            characteristics_ext: [
+-                spec::BIOS_CHARACTERISTICS_EXT1_ACPI,
+-                spec::BIOS_CHARACTERISTICS_EXT2_VM,
+-            ],
++            characteristics_ext: [spec::BIOS_CHARACTERISTICS_EXT1_ACPI, 0],
+             bios_major: tables.bios.major,
+             bios_minor: tables.bios.minor,
+diff --git a/vm/loader/src/smbios/spec.rs b/vm/loader/src/smbios/spec.rs
+--- a/vm/loader/src/smbios/spec.rs
++++ b/vm/loader/src/smbios/spec.rs
+@@ -103,6 +103,4 @@
+ /// Type 0 BIOS characteristics extension byte 1: ACPI supported (bit 0).
+ pub const BIOS_CHARACTERISTICS_EXT1_ACPI: u8 = 1 << 0;
+-/// Type 0 BIOS characteristics extension byte 2: virtual machine (bit 4).
+-pub const BIOS_CHARACTERISTICS_EXT2_VM: u8 = 1 << 4;
+ /// Type 1 wake-up type: power switch.
+ pub const WAKE_UP_TYPE_POWER_SWITCH: u8 = 0x06;
+diff --git a/vmm_core/src/acpi_builder.rs b/vmm_core/src/acpi_builder.rs
+--- a/vmm_core/src/acpi_builder.rs
++++ b/vmm_core/src/acpi_builder.rs
+@@ -251,7 +251,7 @@
+ pub const OEM_INFO: acpi::builder::OemInfo = acpi::builder::OemInfo {
+-    oem_id: *b"HVLITE",
+-    oem_tableid: *b"HVLITETB",
++    oem_id: *b"OEM   ",
++    oem_tableid: *b"DESKTOP ",
+     oem_revision: 0,
+-    creator_id: *b"MSHV",
++    creator_id: *b"OEM ",
+     creator_revision: 0,
+ };
