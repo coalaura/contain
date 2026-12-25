@@ -711,7 +711,13 @@ func findGuestPCI(tag string) (string, error) {
 			continue
 		}
 
-		return filepath.EvalSymlinks(filepath.Join(filepath.Dir(device), "device"))
+		// The tag can appear before the device symlink during hotplug.
+		path, err := filepath.EvalSymlinks(filepath.Join(filepath.Dir(device), "device"))
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+
+		return path, err
 	}
 
 	return "", nil
