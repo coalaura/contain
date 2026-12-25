@@ -188,12 +188,20 @@ func (connection *networkIdleConn) Write(data []byte) (int, error) {
 	return connection.Conn.Write(data)
 }
 
+func (service *Service) SocketDirectory() string {
+	return service.directory
+}
+
 func (service *Service) Path() string {
-	return filepath.Join(service.directory, "vsock")
+	return filepath.Join(service.directory, "v")
+}
+
+func (service *Service) PortPath(port uint32) string {
+	return service.Path() + "_" + strconv.FormatUint(uint64(port), 10)
 }
 
 func (service *Service) Close() error {
-	// The FUSE listener shares this directory until VM cleanup.
+	// All VM sockets share this directory until VM cleanup.
 	return errors.Join(service.Shutdown(), os.RemoveAll(service.directory))
 }
 
@@ -801,7 +809,7 @@ func NewService(config Config, dns DNSConfig, ca *Authority, credentials *Creden
 	}
 
 	// Keep Unix socket paths short even when the image directory is deeply nested.
-	directory, err := os.MkdirTemp("", "contain-net-")
+	directory, err := os.MkdirTemp("", "ct-")
 	if err != nil {
 		return nil, err
 	}
@@ -895,7 +903,7 @@ func (service *Service) start(ctx context.Context, sessionID string, values []st
 	service.gateways[gateway] = struct{}{}
 	service.mutex.Unlock()
 
-	address := service.Path() + "_" + strconv.FormatUint(uint64(endpoint.Port), 10)
+	address := service.PortPath(endpoint.Port)
 
 	gateway.listener, err = net.Listen("unix", address)
 	if err != nil {

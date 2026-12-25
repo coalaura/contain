@@ -3,21 +3,28 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 
 	"github.com/coalaura/contain/internal/mount"
+	"github.com/coalaura/contain/internal/network"
+	"github.com/coalaura/contain/internal/pathutil"
+	"github.com/coalaura/contain/internal/sessionwire"
 	"github.com/coalaura/contain/internal/vmrpc"
 )
 
 const sessionPortCount = 24
 
 type vmSockets struct {
+	rpc      string
 	console  string
 	health   string
 	resize   string
 	sessions string
 	network  string
+	fuse     string
 }
 
 type bootstrapShare struct {
@@ -46,6 +53,42 @@ func (share *bootstrapShare) release(ctx context.Context, client *vmrpc.Client) 
 	}
 
 	return share.cleanup()
+}
+
+func newVMSockets(service *network.Service, temporary bool) (vmSockets, error) {
+	directory := service.SocketDirectory()
+
+	sockets := vmSockets{
+		rpc:     filepath.Join(directory, "rpc"),
+		console: filepath.Join(directory, "tty"),
+		health:  filepath.Join(directory, "log"),
+		resize:  filepath.Join(directory, "sz"),
+		network: service.Path(),
+	}
+
+	if !temporary {
+		sockets.sessions = filepath.Join(directory, "ctl")
+	}
+
+	if config.Machine.Filesystem == "fuse" {
+		sockets.fuse = service.PortPath(sessionwire.FusePort)
+	}
+
+	var gateway string
+
+	if config.Machine.Network.Mode != "closed" {
+		// Persistent sessions allocate fresh uint32 ports throughout the VM lifetime.
+		port := uint32(math.MaxUint32)
+
+		if temporary {
+			port = sessionwire.NetworkPort
+		}
+
+		gateway = service.PortPath(port)
+	}
+
+	err := pathutil.ValidateSocketPaths(sockets.rpc, sockets.console, sockets.health, sockets.resize, sockets.sessions, sockets.network, sockets.fuse, gateway)
+	return sockets, err
 }
 
 func vmConfig(guest machineBoot, sockets vmSockets, bootstrap []*bootstrapShare, mounts []mount.Mount, temporary bool) []byte {

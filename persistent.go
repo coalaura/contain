@@ -20,6 +20,7 @@ import (
 	"github.com/coalaura/contain/internal/image"
 	"github.com/coalaura/contain/internal/mount"
 	"github.com/coalaura/contain/internal/network"
+	"github.com/coalaura/contain/internal/pathutil"
 	"github.com/coalaura/contain/internal/sessionlog"
 	"github.com/coalaura/contain/internal/sessionwire"
 	"github.com/coalaura/contain/internal/snapshot"
@@ -689,16 +690,20 @@ func persistentSignature(snapshots []snapshot.Snapshot) (string, error) {
 	return hex.EncodeToString(digest[:]), nil
 }
 
-func persistentDirectory() (string, error) {
+func persistentEndpoint() (string, error) {
 	canonical, err := filepath.EvalSymlinks(config.Machine.Directory)
 	if err != nil {
 		return "", err
 	}
 
 	digest := sha256.Sum256([]byte(canonical))
-
-	// Unix socket paths are limited to roughly 108 bytes, including on Windows.
 	directory := filepath.Join(os.TempDir(), "ct-"+hex.EncodeToString(digest[:10]))
+	endpoint := filepath.Join(directory, "ctl")
+
+	err = pathutil.ValidateSocketPaths(endpoint)
+	if err != nil {
+		return "", err
+	}
 
 	err = os.MkdirAll(directory, 0700)
 	if err != nil {
@@ -706,7 +711,7 @@ func persistentDirectory() (string, error) {
 	}
 
 	err = restrictSessionDirectory(directory)
-	return directory, err
+	return endpoint, err
 }
 
 func runImageOwner(ctx context.Context, snapshots []snapshot.Snapshot) error {
@@ -731,12 +736,10 @@ func runImageOwner(ctx context.Context, snapshots []snapshot.Snapshot) error {
 		return fmt.Errorf("set image supervisor working directory: %w", err)
 	}
 
-	directory, err := persistentDirectory()
+	endpoint, err := persistentEndpoint()
 	if err != nil {
 		return err
 	}
-
-	endpoint := filepath.Join(directory, "control.sock")
 
 	// Acquire ownership before touching a stale endpoint. This also serializes
 	// orphaned startups if their launching frontend died during discovery.
@@ -808,10 +811,12 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 	timer := log.NewTimer(time.Millisecond)
 	defer timer.Done()
 
-	directory, err := persistentDirectory()
+	endpoint, err := persistentEndpoint()
 	if err != nil {
 		return nil, err
 	}
+
+	directory := filepath.Dir(endpoint)
 
 	lock, err := os.OpenFile(filepath.Join(directory, "discovery.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -839,7 +844,6 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	endpoint := filepath.Join(directory, "control.sock")
 	dialer := net.Dialer{Timeout: time.Second}
 
 	conn, err := dialer.DialContext(ctx, "unix", endpoint)
@@ -937,13 +941,4 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 	}
 
 	return conn, nil
-}
-
-func privateConsoleDirectory() (string, error) {
-	parent, err := persistentDirectory()
-	if err != nil {
-		return "", err
-	}
-
-	return os.MkdirTemp(parent, "io-")
 }

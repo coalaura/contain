@@ -354,9 +354,11 @@ The image supervisor holds an exclusive image lock for the entire VM lifetime. P
 
 ### Manual images
 
-On Linux, run `./setup-deps.sh` then `./build-alpine.sh` from `alpine/`; optionally run `./prepare-vm.sh` to preinstall tools. Move the resulting `alpine/build/` directory into `~/.local/contain/images/<name>/`. Required files are `disk.raw`, `vmlinuz-virt` and `initramfs-virt`; these names are used for every kernel choice. Normal sessions require Bash, an IPv6-capable `ip` and kernel support for TUN, virtio-vsock and VirtIO-FS. Selecting `fuse` also requires guest FUSE support and `/dev/fuse`.
+On Linux, run `./setup-deps.sh` then `./build-alpine.sh` from `alpine/`; optionally run `./prepare-vm.sh` to preinstall tools. Move the resulting `alpine/build/` directory into `~/.local/contain/images/<name>/`. Required files are `disk.raw`, `vmlinuz-virt` and `initramfs-virt`; these names are used for every kernel choice.
 
-Persistent sessions require OpenVMM's ttrpc VM creation, mount/PID/IPC/UTS/network namespaces, private devpts and recursive `mount_setattr` support. With `virtiofs`, they also require OpenVMM's PCIe hotplug RPCs, guest PCIe hotplug and tag discovery under `/sys/fs/virtiofs`.
+Persistent and temporary sessions require OpenVMM's ttrpc VM creation and PCIe device add/remove RPCs. The guest needs Bash, an IPv6-capable `ip` and kernel support for TUN, virtio-vsock and VirtIO-FS. Even with `fuse`, bootstrap and snapshot staging use VirtIO-FS. To detach these shares, the guest must expose `tag` and `device` entries under `/sys/fs/virtiofs/*/` and a writable `remove` file on the parent PCI device. Selecting `fuse` also requires guest FUSE support and `/dev/fuse`.
+
+Persistent sessions additionally require mount/PID/IPC/UTS/network namespaces, private devpts and recursive `mount_setattr` support. With `virtiofs`, they also require guest PCIe hotplug for live mounts.
 
 ## Session lifecycle and logging
 

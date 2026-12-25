@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"strconv"
 	"sync"
 	"time"
 
@@ -253,8 +252,8 @@ func (export *fuseExport) stop() {
 	}
 }
 
-func startFuseServer(base string, disconnected chan<- string) (*fuseServer, error) {
-	address := &net.UnixAddr{Name: base + "_" + strconv.Itoa(sessionwire.FusePort), Net: "unix"}
+func startFuseServer(path string, disconnected chan<- string) (*fuseServer, error) {
+	address := &net.UnixAddr{Name: path, Net: "unix"}
 
 	listener, err := net.ListenUnix("unix", address)
 	if err != nil {

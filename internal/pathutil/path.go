@@ -6,10 +6,37 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 )
 
 const GuestHome = "/root"
+
+// Filesystem socket addresses need a trailing NUL in sockaddr_un.
+const socketPathLimit = len(syscall.RawSockaddrUnix{}.Path) - 1
+
+func ValidateSocketPaths(paths ...string) error {
+	var longest string
+
+	for _, address := range paths {
+		if len(address) > len(longest) {
+			longest = address
+		}
+	}
+
+	if len(longest) <= socketPathLimit {
+		return nil
+	}
+
+	variable := "TMPDIR"
+
+	if runtime.GOOS == "windows" {
+		variable = "TMP and TEMP"
+	}
+
+	return fmt.Errorf("host Unix socket path is too long: %q (%d bytes, maximum %d); set %s to a shorter directory", longest, len(longest), socketPathLimit, variable)
+}
 
 func Host(value string) (string, error) {
 	if value == "" {

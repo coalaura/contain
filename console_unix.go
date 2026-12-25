@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/coalaura/contain/internal/pathutil"
 )
 
 func consoleAddress() (string, func(), error) {
-	directory, err := os.MkdirTemp("", "contain-")
+	directory, err := os.MkdirTemp("", "ct-")
 	if err != nil {
 		return "", nil, fmt.Errorf("create console directory: %w", err)
 	}
@@ -23,11 +25,13 @@ func consoleAddress() (string, func(), error) {
 		os.RemoveAll(directory)
 	}
 
-	address := filepath.Join(directory, "console.sock")
-	if len(address) > 103 {
+	address := filepath.Join(directory, "tty")
+
+	err = pathutil.ValidateSocketPaths(address)
+	if err != nil {
 		cleanup()
 
-		return "", nil, fmt.Errorf("console socket path is too long: %q; use a shorter TMPDIR", address)
+		return "", nil, err
 	}
 
 	return address, cleanup, nil

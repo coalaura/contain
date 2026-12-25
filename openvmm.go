@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -237,6 +236,11 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		}
 	}()
 
+	sockets, err := newVMSockets(service, temporary)
+	if err != nil {
+		return err
+	}
+
 	exports := mounts
 
 	if temporaryDirectory != "" {
@@ -248,12 +252,12 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		fuseDisconnected chan string
 	)
 
-	if config.Machine.Filesystem == "fuse" {
+	if sockets.fuse != "" {
 		if imageOwner == nil {
 			fuseDisconnected = make(chan string, 1)
 		}
 
-		server, listenErr := startFuseServer(service.Path(), fuseDisconnected)
+		server, listenErr := startFuseServer(sockets.fuse, fuseDisconnected)
 		if listenErr != nil {
 			return fmt.Errorf("start FUSE relay: %w", listenErr)
 		}
@@ -272,23 +276,6 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		}
 	} else if imageOwner == nil {
 		guestMounts = guestShares(exports)
-	}
-
-	directory, err := privateConsoleDirectory()
-	if err != nil {
-		return err
-	}
-
-	defer os.RemoveAll(directory)
-
-	rpcAddress := filepath.Join(directory, "rpc")
-
-	sockets := vmSockets{
-		console:  filepath.Join(directory, "console"),
-		health:   filepath.Join(directory, "health"),
-		resize:   filepath.Join(directory, "resize"),
-		sessions: filepath.Join(directory, "sessions"),
-		network:  service.Path(),
 	}
 
 	logStartupStep(timer, "Preparing guest environment...")
@@ -366,7 +353,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	)
 
 	go func() {
-		processErr = embedded.RunRPC(processCtx, rpcAddress, output)
+		processErr = embedded.RunRPC(processCtx, sockets.rpc, output)
 		close(processExited)
 
 		// VM exit can precede every session handler. Seal admission and drain
@@ -409,7 +396,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	log.Subln("Connecting to guest console...")
 
-	connection, err := connectVMRPC(startupCtx, rpcAddress, processExited)
+	connection, err := connectVMRPC(startupCtx, sockets.rpc, processExited)
 	if err != nil {
 		return startupError(ctx, processExited, &processErr, err)
 	}
@@ -584,10 +571,17 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	}
 
 	if imageOwner != nil {
+		broker, err := startSessionBroker(consoleCtx, con, sockets.sessions)
+		if err != nil {
+			return err
+		}
+
+		defer broker.Close()
+
 		startupComplete = true
 		timer.Done()
 
-		return runSharedGuest(consoleCtx, con, sockets.sessions, exited, &processErr)
+		return runSharedGuest(consoleCtx, broker, exited, &processErr)
 	}
 
 	err = con.setupSessionTerminal(startupCtx, session.terminal, output)
