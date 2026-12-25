@@ -16,19 +16,6 @@ import (
 const guestTemporaryMarker = "user.contain.tmp"
 
 func cleanGuestTemporary() error {
-	// Older images kept all session directories under /var/lib/contain-tmp.
-	parent, err := prepareMountpoint(path.Dir(pathutil.LegacyGuestTemporary))
-	if err != nil {
-		return err
-	}
-
-	defer parent.Close()
-
-	err = os.RemoveAll(parent.Name() + "/" + path.Base(pathutil.LegacyGuestTemporary))
-	if err != nil {
-		return err
-	}
-
 	// Run once before accepting sessions, even when machine.clean is disabled.
 	root, err := prepareMountpoint(path.Dir(pathutil.GuestTemporary))
 	if err != nil {
@@ -65,7 +52,7 @@ func removeGuestTemporary(directory string) error {
 		return errors.New("expected a private root-owned guest temporary directory")
 	}
 
-	// Empty directories can predate the marker or be left by interrupted setup.
+	// Setup can stop between mkdir and writing the marker.
 	err = unix.Rmdir(directory)
 	if !errors.Is(err, unix.ENOTEMPTY) {
 		return err

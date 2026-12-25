@@ -38,7 +38,7 @@ func Resolve(configured []Config, mounts []mount.Mount) ([]Snapshot, error) {
 			return nil, fmt.Errorf("snapshots[%d].guest cannot replace %s; choose a subdirectory or file", index, target)
 		}
 
-		if guestPathsOverlap(target, pathutil.GuestTemporary) || guestPathsOverlap(target, pathutil.LegacyGuestTemporary) {
+		if guestPathsOverlap(target, pathutil.GuestTemporary) {
 			return nil, fmt.Errorf("snapshots[%d].guest %q overlaps Contain temporary storage", index, target)
 		}
 

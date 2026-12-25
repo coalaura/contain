@@ -12,9 +12,8 @@ import (
 )
 
 const (
-	GuestHome            = "/root"
-	GuestTemporary       = "/tmp/.contain-tmp"
-	LegacyGuestTemporary = "/var/lib/contain-tmp"
+	GuestHome      = "/root"
+	GuestTemporary = "/tmp/.contain-tmp"
 )
 
 // Filesystem socket addresses need a trailing NUL in sockaddr_un.
