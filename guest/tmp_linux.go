@@ -6,27 +6,60 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/coalaura/contain/internal/sessionwire"
 	"golang.org/x/sys/unix"
 )
 
-const guestTemporaryRoot = "/var/lib/contain-tmp"
+const guestTemporaryPrefix = ".contain-tmp-"
 
-func prepareGuestTemporaryRoot() error {
-	root, err := prepareMountpoint(guestTemporaryRoot)
+func cleanGuestTemporary() error {
+	// Older images kept all session directories under /var/lib/contain-tmp.
+	parent, err := prepareMountpoint("/var/lib")
 	if err != nil {
 		return err
 	}
 
-	root.Close()
+	defer parent.Close()
 
-	err = os.RemoveAll(guestTemporaryRoot)
+	err = os.RemoveAll(parent.Name() + "/contain-tmp")
 	if err != nil {
 		return err
 	}
 
-	return os.Mkdir(guestTemporaryRoot, 0700)
+	// Run once before accepting sessions, even when machine.clean is disabled.
+	root, err := prepareMountpoint("/tmp")
+	if err != nil {
+		return err
+	}
+
+	defer root.Close()
+
+	entries, err := os.ReadDir(root.Name())
+	if err != nil {
+		return err
+	}
+
+	for _, entry := range entries {
+		suffix, match := strings.CutPrefix(entry.Name(), guestTemporaryPrefix)
+		if !match || !entry.IsDir() {
+			continue
+		}
+
+		// MkdirTemp appends a decimal uint32. Leave similarly named entries alone.
+		_, err = strconv.ParseUint(suffix, 10, 32)
+		if err != nil {
+			continue
+		}
+
+		err = os.RemoveAll(root.Name() + "/" + entry.Name())
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func prepareGuestTemporary(temporary *sessionwire.Temporary) error {
@@ -34,9 +67,20 @@ func prepareGuestTemporary(temporary *sessionwire.Temporary) error {
 		return nil
 	}
 
-	var err error
+	// Alpine normally keeps /tmp on the root disk. Never silently use RAM for guest storage.
+	var filesystem unix.Statfs_t
 
-	temporary.Directory, err = os.MkdirTemp(guestTemporaryRoot, "session-")
+	err := unix.Statfs("/tmp", &filesystem)
+	if err != nil {
+		return err
+	}
+
+	if filesystem.Type == unix.TMPFS_MAGIC || filesystem.Type == unix.RAMFS_MAGIC {
+		return errors.New("guest temporary storage requires a disk-backed /tmp")
+	}
+
+	// The private /tmp mount hides all session directories in the broker's /tmp.
+	temporary.Directory, err = os.MkdirTemp("/tmp", guestTemporaryPrefix)
 	if err != nil {
 		return err
 	}
@@ -110,7 +154,7 @@ func setupTemporaryGuest() error {
 
 	temporary := request.Tmp
 
-	err = prepareGuestTemporaryRoot()
+	err = cleanGuestTemporary()
 	if err != nil {
 		return err
 	}

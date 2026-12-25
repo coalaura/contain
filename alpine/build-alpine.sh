@@ -255,4 +255,4 @@ echo "  vmlinuz-virt"
 echo "  initramfs-virt"
 echo
 echo "Default console login: root / $ROOT_PASSWORD"
-echo "OpenVMM kernel args: root=/dev/nvme0n1 rootfstype=ext4 rootflags=rw modules=virtio_pci,nvme,ext4 console=hvc0"
+echo "OpenVMM kernel args: root=/dev/nvme0n1 rootflags=rw console=hvc0"

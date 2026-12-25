@@ -336,7 +336,7 @@ func runSessionHelper(arguments []string) error {
 }
 
 func serveSessionBroker() error {
-	err := prepareGuestTemporaryRoot()
+	err := cleanGuestTemporary()
 	if err != nil {
 		return err
 	}

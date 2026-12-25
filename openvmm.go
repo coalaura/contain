@@ -52,9 +52,9 @@ func guestBoot(machine *appconfig.Machine) (machineBoot, error) {
 	boot := machineBoot{systemUUID: systemUUID, legacyBlock: !nvme}
 
 	if boot.legacyBlock {
-		boot.cmdline = "root=/dev/vda rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,virtio_blk,ext4"
+		boot.cmdline = "root=/dev/vda rootflags=rw console=hvc0"
 	} else {
-		boot.cmdline = "root=/dev/nvme0n1 rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,nvme,ext4"
+		boot.cmdline = "root=/dev/nvme0n1 rootflags=rw console=hvc0"
 	}
 
 	return boot, nil

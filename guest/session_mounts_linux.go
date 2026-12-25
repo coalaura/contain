@@ -64,15 +64,6 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 		relays[pid] = "network relay"
 	}
 
-	// Hide the broker's backing directories from every session, including those
-	// using memory or host storage. The current session retains its /tmp bind.
-	operation = "hide temporary storage"
-
-	err = unix.Mount("tmpfs", guestTemporaryRoot, "tmpfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "mode=000,size=4k")
-	if err != nil {
-		return err
-	}
-
 	operation = "private /run"
 
 	err = unix.Mount("tmpfs", "/run", "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=0755,size=256m")
@@ -123,6 +114,11 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 	operation = "release device source"
 
 	err = unix.Unmount("/run/hostdev", 0)
+	if err != nil {
+		return err
+	}
+
+	err = os.Remove("/run/hostdev")
 	if err != nil {
 		return err
 	}
