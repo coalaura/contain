@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/coalaura/contain/internal/pathutil"
 )
 
 type oauthStore struct {
@@ -291,46 +293,28 @@ func oauthFingerprint(auth networkAuth) string {
 }
 
 func writeOAuthJSON(filename string, value any) error {
-	file, err := os.CreateTemp(filepath.Dir(filename), ".contain-auth-*")
-	if err != nil {
-		return err
-	}
+	return pathutil.WriteAtomic(filename, ".contain-auth-*", func(file *os.File) error {
+		err := protectOAuthFile(file.Name())
+		if err != nil {
+			return err
+		}
 
-	temporary := file.Name()
+		err = json.NewEncoder(file).Encode(value)
+		if err != nil {
+			return err
+		}
 
-	defer os.Remove(temporary)
-	defer file.Close()
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
 
-	err = protectOAuthFile(temporary)
-	if err != nil {
-		return err
-	}
+		if info.Size() > 1024*1024 {
+			return errors.New("host OAuth credential file exceeds size limit")
+		}
 
-	err = json.NewEncoder(file).Encode(value)
-	if err != nil {
-		return err
-	}
-
-	info, err := file.Stat()
-	if err != nil {
-		return err
-	}
-
-	if info.Size() > 1024*1024 {
-		return errors.New("host OAuth credential file exceeds size limit")
-	}
-
-	err = file.Sync()
-	if err != nil {
-		return err
-	}
-
-	err = file.Close()
-	if err != nil {
-		return err
-	}
-
-	return replaceOAuthFile(temporary, filename)
+		return nil
+	})
 }
 
 func lockOAuthStore(ctx context.Context, filename string) (*os.File, error) {

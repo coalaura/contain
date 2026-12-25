@@ -342,6 +342,8 @@ Creation always includes Bash, CA certificates and `iproute2`. `--tools` adds Py
 
 **Create, resize and repair require an amd64 host, a CGO build of Contain and host/guest internet access. They use unrestricted provisioning/recovery networking, outside normal-session rules.** Resize/repair use an independent recovery environment and need neither session configuration nor working image boot files. List/remove also need no VM or configuration.
 
+On the first normal boot, Contain saves the guest's SMBIOS system UUID in `system.uuid` beside `disk.raw`. Persistent and temporary boots reuse it. When copying an image, include `system.uuid` to keep the same identity or omit it to generate a new one on the copy's first boot. Repair and resize ignore this file.
+
 ### Cleanup and locking
 
 `contain clean` clears `/tmp`, `/var/tmp`, `/var/cache/apk` and common caches under `/root` and immediate `/home` directories: `.cache/{go-build,pip,uv,yarn,opencode}`, `.npm/{_cacache,_logs,_npx}`, `.bun/install/cache` and `go/pkg/mod`. Installed tools, application databases and host workspaces are outside its targets. Cache paths containing symlinks are skipped; links inside caches are unlinked without following them. Caches may download or rebuild next session.

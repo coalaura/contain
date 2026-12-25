@@ -1,21 +1,14 @@
 package main
 
 import (
-	"fmt"
 	"strconv"
 
-	"github.com/coalaura/contain/internal/image"
 	"github.com/coalaura/contain/internal/vmrpc"
 )
 
 const sessionPortCount = 24
 
-func persistentVMConfig(guest machineBoot, consolePath, healthPath, resizePath, sessionsPath, helperPath, snapshotPath, networkPath string) ([]byte, error) {
-	systemUUID, err := image.SystemUUID(config.Machine.Disk)
-	if err != nil {
-		return nil, fmt.Errorf("load system UUID: %w", err)
-	}
-
+func persistentVMConfig(guest machineBoot, consolePath, healthPath, resizePath, sessionsPath, helperPath, snapshotPath, networkPath string) []byte {
 	root := vmrpc.Message(vmrpc.String(1, "rc0"), vmrpc.Number(4, 255), vmrpc.Number(5, 64<<20), vmrpc.Number(6, 1<<30))
 	disk := vmrpc.Bytes(1, vmrpc.String(1, config.Machine.Disk))
 
@@ -46,12 +39,12 @@ func persistentVMConfig(guest machineBoot, consolePath, healthPath, resizePath, 
 	serial := vmrpc.Message(vmrpc.Bytes(3, vmrpc.String(2, healthPath)), vmrpc.Bytes(3, vmrpc.Message(vmrpc.Number(1, 1), vmrpc.String(2, resizePath))))
 	boot := vmrpc.Message(vmrpc.String(1, config.Machine.Kernel), vmrpc.String(2, config.Machine.Initrd), vmrpc.String(3, guest.cmdline))
 	bios := vmrpc.Message(vmrpc.String(1, firmwareVendor), vmrpc.String(2, firmwareVersion), vmrpc.String(3, firmwareDate), vmrpc.Bytes(4, vmrpc.Number(1, 1)))
-	system := vmrpc.Message(vmrpc.String(1, firmwareVendor), vmrpc.String(2, systemProduct), vmrpc.String(3, firmwareVersion), vmrpc.String(4, systemSerial), vmrpc.String(5, systemSKU), vmrpc.String(6, systemProduct), vmrpc.String(7, systemUUID))
+	system := vmrpc.Message(vmrpc.String(1, firmwareVendor), vmrpc.String(2, systemProduct), vmrpc.String(3, firmwareVersion), vmrpc.String(4, systemSerial), vmrpc.String(5, systemSKU), vmrpc.String(6, systemProduct), vmrpc.String(7, guest.systemUUID))
 
 	// Match CLI Linux direct boot without --hv: disable_vmbus and disable_hv.
 	unenlightened := vmrpc.Message(vmrpc.Number(16, 1), vmrpc.Number(17, 1))
 
-	return vmrpc.Message(vmrpc.Bytes(1, vmrpc.Number(1, uint64(config.Machine.Memory)*1024)), vmrpc.Bytes(2, vmrpc.Number(1, uint64(config.Machine.Processors))), vmrpc.Bytes(4, serial), vmrpc.Bytes(5, boot), vmrpc.Bytes(11, vmrpc.Bytes(1, root)), vmrpc.Bytes(12, vmrpc.Number(1, 3)), vmrpc.Bytes(13, vmrpc.Message(vmrpc.Bytes(1, bios), vmrpc.Bytes(2, system))), unenlightened), nil
+	return vmrpc.Message(vmrpc.Bytes(1, vmrpc.Number(1, uint64(config.Machine.Memory)*1024)), vmrpc.Bytes(2, vmrpc.Number(1, uint64(config.Machine.Processors))), vmrpc.Bytes(4, serial), vmrpc.Bytes(5, boot), vmrpc.Bytes(11, vmrpc.Bytes(1, root)), vmrpc.Bytes(12, vmrpc.Number(1, 3)), vmrpc.Bytes(13, vmrpc.Message(vmrpc.Bytes(1, bios), vmrpc.Bytes(2, system))), unenlightened)
 }
 
 func rpcPort(name string, kind int, device []byte) []byte {

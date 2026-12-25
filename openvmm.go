@@ -34,20 +34,30 @@ const (
 
 type machineBoot struct {
 	cmdline     string
+	systemUUID  string
 	legacyBlock bool
 }
 
-func guestBoot(initrd string) (machineBoot, error) {
-	nvme, err := image.HasNVMe(initrd)
+func guestBoot(machine *appconfig.Machine) (machineBoot, error) {
+	nvme, err := image.HasNVMe(machine.Initrd)
 	if err != nil {
-		return machineBoot{}, fmt.Errorf("inspect initramfs %q for NVMe: %w", initrd, err)
+		return machineBoot{}, fmt.Errorf("inspect initramfs %q for NVMe: %w", machine.Initrd, err)
 	}
 
-	if !nvme {
-		return machineBoot{cmdline: "root=/dev/vda rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,virtio_blk,ext4", legacyBlock: true}, nil
+	systemUUID, err := image.SystemUUID(machine.Disk)
+	if err != nil {
+		return machineBoot{}, fmt.Errorf("load system UUID: %w", err)
 	}
 
-	return machineBoot{cmdline: "root=/dev/nvme0n1 rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,nvme,ext4"}, nil
+	boot := machineBoot{systemUUID: systemUUID, legacyBlock: !nvme}
+
+	if boot.legacyBlock {
+		boot.cmdline = "root=/dev/vda rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,virtio_blk,ext4"
+	} else {
+		boot.cmdline = "root=/dev/nvme0n1 rootfstype=ext4 rootflags=rw console=hvc0 modules=virtio_pci,nvme,ext4"
+	}
+
+	return boot, nil
 }
 
 func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) error {
@@ -312,7 +322,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	defer cleanupSnapshots()
 
-	boot, err := guestBoot(config.Machine.Initrd)
+	boot, err := guestBoot(&config.Machine)
 	if err != nil {
 		return err
 	}
@@ -440,10 +450,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		imageOwner.rpc = vmrpc.New(connection)
 		defer imageOwner.rpc.Close()
 
-		configuration, configErr := persistentVMConfig(boot, address, healthAddress, resizeAddress, sessionsAddress, helperDirectory, snapshotDirectory, service.Path())
-		if configErr != nil {
-			return configErr
-		}
+		configuration := persistentVMConfig(boot, address, healthAddress, resizeAddress, sessionsAddress, helperDirectory, snapshotDirectory, service.Path())
 
 		err = imageOwner.rpc.Call("CreateVM", vmrpc.Bytes(1, configuration))
 		if err != nil {
@@ -827,9 +834,10 @@ func machineArgs(machine *appconfig.Machine, address string, boot machineBoot, t
 		return nil, fmt.Errorf("OpenVMM cannot represent console path %q: commas, equals signs and NUL are unsupported", address)
 	}
 
-	systemUUID, err := image.SystemUUID(machine.Disk)
-	if err != nil {
-		return nil, fmt.Errorf("load system UUID: %w", err)
+	system := "type=1,manufacturer=" + firmwareVendor + ",product=" + systemProduct + ",version=" + firmwareVersion + ",serial=" + systemSerial + ",sku=" + systemSKU + ",family=" + systemProduct
+
+	if boot.systemUUID != "" {
+		system += ",uuid=" + boot.systemUUID
 	}
 
 	disk := "file:" + machine.Disk
@@ -840,7 +848,7 @@ func machineArgs(machine *appconfig.Machine, address string, boot machineBoot, t
 
 	baseArgs := []string{
 		"--smbios", "type=0,vendor=" + firmwareVendor + ",version=" + firmwareVersion + ",date=" + firmwareDate + ",release=1.0",
-		"--smbios", "type=1,manufacturer=" + firmwareVendor + ",product=" + systemProduct + ",version=" + firmwareVersion + ",serial=" + systemSerial + ",sku=" + systemSKU + ",family=" + systemProduct + ",uuid=" + systemUUID,
+		"--smbios", system,
 		"--processors", strconv.Itoa(machine.Processors),
 		"--memory", fmt.Sprintf("%dG", machine.Memory),
 		"--kernel", machine.Kernel,

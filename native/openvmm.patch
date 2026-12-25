@@ -60,6 +60,23 @@ diff --git a/openvmm/openvmm/build.rs b/openvmm/openvmm/build.rs
      // Prevent this build script from rerunning unnecessarily.
      println!("cargo:rerun-if-changed=build.rs");
  
+diff --git a/openvmm/openvmm_core/src/worker/dispatch.rs b/openvmm/openvmm_core/src/worker/dispatch.rs
+--- a/openvmm/openvmm_core/src/worker/dispatch.rs
++++ b/openvmm/openvmm_core/src/worker/dispatch.rs
+@@ -3535,6 +3535,12 @@
+                     |gpa| {
+-                        let tables = acpi_builder.build_acpi_tables_with_pcie_hotplug(
++                        let tables = acpi_builder.build_acpi_tables_with_oem(
+                             gpa,
+                             &pcie_hotplug_slots,
++                            Some(acpi::builder::OemInfo {
++                                oem_id: *b"OEM   ",
++                                oem_tableid: *b"DESKTOP ",
++                                creator_id: *b"OEM ",
++                                ..vmm_core::acpi_builder::OEM_INFO
++                            }),
+                             |dsdt| {
+                                 add_devices_to_dsdt_x64(
 diff --git a/openvmm/openvmm_entry/src/lib.rs b/openvmm/openvmm_entry/src/lib.rs
 --- a/openvmm/openvmm_entry/src/lib.rs
 +++ b/openvmm/openvmm_entry/src/lib.rs
@@ -220,71 +237,29 @@ diff --git a/openvmm/openvmm_entry/src/vm_controller.rs b/openvmm/openvmm_entry/
 diff --git a/vm/acpi/src/dsdt.rs b/vm/acpi/src/dsdt.rs
 --- a/vm/acpi/src/dsdt.rs
 +++ b/vm/acpi/src/dsdt.rs
-@@ -97,8 +97,8 @@ impl Dsdt {
-                 revision: 2,
-                 _checksum: 0,
--                oem_id: *b"MSFTVM",
-+                oem_id: *b"OEM   ",
-                 oem_table_id: 0x313054445344, // b'DSDT01'
-                 oem_revision: 1,
--                creator_id: u32::from_le_bytes(*b"MSFT"),
-+                creator_id: u32::from_le_bytes(*b"OEM "),
-                 creator_rev: 0x5000000,
-             },
-@@ -510,9 +510,4 @@
-         // oem_id
--        assert_eq!(bytes[10], b'M');
--        assert_eq!(bytes[11], b'S');
--        assert_eq!(bytes[12], b'F');
--        assert_eq!(bytes[13], b'T');
--        assert_eq!(bytes[14], b'V');
--        assert_eq!(bytes[15], b'M');
-+        assert_eq!(&bytes[10..16], b"OEM   ");
+@@ -107,4 +107,9 @@ impl Dsdt {
+     }
 
-         // oem_table_id
-@@ -532,7 +527,4 @@
-         // creator_id
--        assert_eq!(bytes[28], b'M');
--        assert_eq!(bytes[29], b'S');
--        assert_eq!(bytes[30], b'F');
--        assert_eq!(bytes[31], b'T');
-+        assert_eq!(&bytes[28..32], b"OEM ");
-
-         // creator_rev
++    pub fn set_oem(&mut self, oem: &crate::builder::OemInfo) {
++        self.description_header.oem_id = oem.oem_id;
++        self.description_header.creator_id = u32::from_le_bytes(oem.creator_id);
++    }
++
+     pub fn to_bytes(&self) -> Vec<u8> {
+         let mut byte_stream = Vec::new();
 diff --git a/vm/acpi/src/ssdt.rs b/vm/acpi/src/ssdt.rs
 --- a/vm/acpi/src/ssdt.rs
 +++ b/vm/acpi/src/ssdt.rs
-@@ -100,8 +100,8 @@ impl Ssdt {
-                 revision: 2,
-                 _checksum: 0,
--                oem_id: *b"MSFTVM",
-+                oem_id: *b"OEM   ",
-                 oem_table_id: 0x313054445353, // b'SSDT01'
-                 oem_revision: 1,
--                creator_id: u32::from_le_bytes(*b"MSFT"),
-+                creator_id: u32::from_le_bytes(*b"OEM "),
-                 creator_rev: 0x01000000,
-             },
-@@ -609,9 +609,4 @@
-         // oem_id
--        assert_eq!(bytes[10], b'M');
--        assert_eq!(bytes[11], b'S');
--        assert_eq!(bytes[12], b'F');
--        assert_eq!(bytes[13], b'T');
--        assert_eq!(bytes[14], b'V');
--        assert_eq!(bytes[15], b'M');
-+        assert_eq!(&bytes[10..16], b"OEM   ");
+@@ -111,4 +111,9 @@ impl Ssdt {
+     }
 
-         // oem_table_id
-@@ -631,7 +626,4 @@
-         // creator_id
--        assert_eq!(bytes[28], b'M');
--        assert_eq!(bytes[29], b'S');
--        assert_eq!(bytes[30], b'F');
--        assert_eq!(bytes[31], b'T');
-+        assert_eq!(&bytes[28..32], b"OEM ");
-
-         // creator_rev
++    pub fn set_oem(&mut self, oem: &crate::builder::OemInfo) {
++        self.description_header.oem_id = oem.oem_id;
++        self.description_header.creator_id = u32::from_le_bytes(oem.creator_id);
++    }
++
+     pub fn to_bytes(&self) -> Vec<u8> {
+         let mut byte_stream = Vec::new();
 diff --git a/vm/devices/storage/nvme/src/workers/admin.rs b/vm/devices/storage/nvme/src/workers/admin.rs
 --- a/vm/devices/storage/nvme/src/workers/admin.rs
 +++ b/vm/devices/storage/nvme/src/workers/admin.rs
@@ -376,14 +351,60 @@ diff --git a/vm/loader/src/smbios/spec.rs b/vm/loader/src/smbios/spec.rs
 diff --git a/vmm_core/src/acpi_builder.rs b/vmm_core/src/acpi_builder.rs
 --- a/vmm_core/src/acpi_builder.rs
 +++ b/vmm_core/src/acpi_builder.rs
-@@ -251,7 +251,7 @@
- pub const OEM_INFO: acpi::builder::OemInfo = acpi::builder::OemInfo {
--    oem_id: *b"HVLITE",
--    oem_tableid: *b"HVLITETB",
-+    oem_id: *b"OEM   ",
-+    oem_tableid: *b"DESKTOP ",
-     oem_revision: 0,
--    creator_id: *b"MSHV",
-+    creator_id: *b"OEM ",
-     creator_revision: 0,
- };
+@@ -290,5 +290,16 @@ pub fn build_pcie_acpi_tables_with_hotplug(
+     slots: &[PcieHotplugSlot],
+ ) -> Result<BuiltPcieAcpiTables, PcieAcpiBuildError> {
++    build_pcie_acpi_tables_with_oem(pcie_host_bridges, slots, None)
++}
++
++fn build_pcie_acpi_tables_with_oem(
++    pcie_host_bridges: &[PcieHostBridge],
++    slots: &[PcieHotplugSlot],
++    oem: Option<acpi::builder::OemInfo>,
++) -> Result<BuiltPcieAcpiTables, PcieAcpiBuildError> {
+     let mut ssdt = Ssdt::new();
++    if let Some(oem) = oem {
++        ssdt.set_oem(&oem);
++    }
+     let mut cedt = Cedt::new();
+     let mut has_cedt_entries = false;
+@@ -1211,5 +1222,21 @@
+         F: FnOnce(&mut dsdt::Dsdt),
+     {
++        self.build_acpi_tables_with_oem(gpa, slots, None, add_devices_to_dsdt)
++    }
++
++    pub fn build_acpi_tables_with_oem<F>(
++        &self,
++        gpa: u64,
++        slots: &[PcieHotplugSlot],
++        oem: Option<acpi::builder::OemInfo>,
++        add_devices_to_dsdt: F,
++    ) -> BuiltAcpiTables
++    where
++        F: FnOnce(&mut dsdt::Dsdt),
++    {
+         let mut dsdt_data = dsdt::Dsdt::new();
++        if let Some(oem) = oem {
++            dsdt_data.set_oem(&oem);
++        }
+         // Name(\_S0, Package(2){0, 0})
+         dsdt_data.add_object(&dsdt::NamedObject::new(
+@@ -1244,3 +1271,3 @@
+-        self.build_acpi_tables_inner(gpa, &dsdt_data.to_bytes(), slots)
++        self.build_acpi_tables_inner(gpa, &dsdt_data.to_bytes(), slots, oem)
+     }
+
+@@ -1251,5 +1278,6 @@
+         slots: &[PcieHotplugSlot],
++        oem: Option<acpi::builder::OemInfo>,
+     ) -> BuiltAcpiTables {
+-        let mut b = acpi::builder::Builder::new(gpa + 0x1000, OEM_INFO);
++        let mut b = acpi::builder::Builder::new(gpa + 0x1000, oem.unwrap_or(OEM_INFO));
+
+         let dsdt = b.append_raw(dsdt);
+@@ -1403,3 +1431,3 @@
+-            let pcie_tables = build_pcie_acpi_tables_with_hotplug(self.pcie_host_bridges, slots)
++            let pcie_tables = build_pcie_acpi_tables_with_oem(self.pcie_host_bridges, slots, oem)
+                 .expect("PCIe ACPI table build should not fail");
+             b.append_raw(&pcie_tables.ssdt);

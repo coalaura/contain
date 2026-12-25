@@ -6,14 +6,15 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/coalaura/contain/internal/pathutil"
+
 	"github.com/google/uuid"
 )
 
 // SystemUUID is called with the image locked, including for temporary boots.
 // Keep the identity independent of the host and the guest filesystem.
 func SystemUUID(disk string) (string, error) {
-	directory := filepath.Dir(disk)
-	path := filepath.Join(directory, "system.uuid")
+	path := filepath.Join(filepath.Dir(disk), "system.uuid")
 
 	data, err := os.ReadFile(path)
 	if err == nil {
@@ -29,24 +30,14 @@ func SystemUUID(disk string) (string, error) {
 		return "", err
 	}
 
-	// Publish only a complete UUID so an interrupted first boot can retry.
-	temporary, err := os.CreateTemp(directory, ".system.uuid-*")
-	if err != nil {
-		return "", err
-	}
-
-	defer os.Remove(temporary.Name())
-
 	identity := uuid.NewString()
 
-	_, err = temporary.WriteString(identity)
-	closeErr := temporary.Close()
+	err = pathutil.WriteAtomic(path, ".system.uuid-*", func(file *os.File) error {
+		_, err := file.WriteString(identity)
 
-	if err != nil || closeErr != nil {
-		return "", errors.Join(err, closeErr)
-	}
+		return err
+	})
 
-	err = os.Rename(temporary.Name(), path)
 	if err != nil {
 		return "", err
 	}
