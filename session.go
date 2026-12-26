@@ -35,6 +35,7 @@ type supervisedSession struct {
 	controlReady  chan *terminal.Resize
 	sizes         chan [2]int
 	ready         *os.File
+	started       atomic.Bool
 	lifetime      *os.File
 	stdout        *sessionOutput
 	stderr        *sessionOutput

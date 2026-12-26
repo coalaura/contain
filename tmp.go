@@ -113,7 +113,7 @@ func prepareHostTemporary() (*hostTemporary, error) {
 		return nil, errors.Join(err, os.Remove(manifest))
 	}
 
-	err = restrictSessionDirectory(temporary.directory)
+	err = checkSessionDirectory(temporary.directory, true)
 	if err != nil {
 		return nil, errors.Join(err, temporary.close())
 	}

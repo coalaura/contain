@@ -76,7 +76,7 @@ func main() {
 	cmd := &cli.Command{
 		Name:            "contain",
 		Usage:           "Run tools and agents in an isolated Linux workspace",
-		UsageText:       "contain [run] [options]\n" + createUsage + "\ncontain resize [--image NAME] --size SIZE\ncontain repair [--image NAME] [--yes]\ncontain clean [--image NAME]\ncontain list\ncontain remove NAME",
+		UsageText:       "contain [run] [options]\n" + statusUsage + "\n" + stopUsage + "\n" + logsUsage + "\n" + createUsage + "\ncontain resize [--image NAME] --size SIZE\ncontain repair [--image NAME] [--yes]\ncontain clean [--image NAME]\ncontain list\ncontain remove NAME",
 		Version:         version,
 		HideHelpCommand: true,
 		DefaultCommand:  "run",
@@ -134,6 +134,43 @@ func main() {
 					},
 				},
 				Action: run,
+			},
+			{
+				Name:      "status",
+				Usage:     "List running VMs and their sessions",
+				UsageText: statusUsage,
+				Flags:     []cli.Flag{managedImageFlag()},
+				Action:    status,
+			},
+			{
+				Name:      "stop",
+				Usage:     "Gracefully stop a session by unique ID prefix or all sessions on an image",
+				UsageText: stopUsage,
+				Flags:     []cli.Flag{managedImageFlag()},
+				Action:    stopSession,
+			},
+			{
+				Name:      "logs",
+				Usage:     "List saved logs or read one by VM or session ID prefix",
+				UsageText: logsUsage,
+				Flags: []cli.Flag{
+					&cli.StringFlag{
+						Name:  "type",
+						Usage: "Log `TYPE`: vm (default for VM IDs), terminal (default for session IDs), network or health",
+					},
+					&cli.IntFlag{
+						Name:        "tail",
+						Aliases:     []string{"n"},
+						Usage:       "Print the last `N` lines",
+						DefaultText: "all retained output",
+					},
+					&cli.BoolFlag{
+						Name:    "follow",
+						Aliases: []string{"f"},
+						Usage:   "Continue printing new output through rotation until interrupted",
+					},
+				},
+				Action: logs,
 			},
 			{
 				Name:      "create",
@@ -413,7 +450,9 @@ func run(ctx context.Context, command *cli.Command) error {
 		return runPersistentFrontend(ctx, mounts, snapshots, startupCommand, start)
 	}
 
-	err = RunOpenVMM(ctx, mounts, snapshots, startupCommand, temporary)
+	owner := &imageSupervisor{stopped: make(chan struct{})}
+
+	err = owner.run(ctx, mounts, snapshots, startupCommand, temporary)
 	if err != nil {
 		return err
 	}

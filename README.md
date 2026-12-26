@@ -40,6 +40,10 @@ contain --mount ./datasets:data:ro   # read-only mount at /projects/data
 contain --publish 8080:80             # expose a guest service on localhost
 contain --plain                      # shell at / without session mounts or commands
 contain --dry                        # preview without booting
+contain status                       # running VMs, sessions and their IDs
+contain stop 5d7493                  # stop one session by unique ID prefix
+contain stop --image dev             # stop all sessions and the dev VM
+contain logs                         # list saved log IDs and types
 ```
 
 `run` is the default subcommand: `contain --shell` and `contain run --shell` are equivalent. Use `contain --help`, `contain <command> --help` or `contain --version` for help and version information.
@@ -426,15 +430,32 @@ When the last starting, active or closing session finishes, the supervisor refus
 
 Normal command/shell exit propagates its guest status, including Bash's `128 + signal` convention. Startup, transport, shutdown, missing-status and host cancellation failures return nonzero. A successful shortcut shutdown can return success without an interrupted-command status. Normal cleanup releases listeners, image locks and temporary exports; see [shutdown limitations](#shutdown-limitations) for failure cases.
 
+### Inspecting and stopping sessions
+
+`contain status [--image NAME]` shows the VM and session IDs, both uptimes, the image, mode, state, filesystem transport, host workspace and published ports. A plain session has no workspace. Temporary VMs have a single session with the same ID as the VM. Inspection uses the current user's supervisor sockets and never boots or joins a VM. Use the same host temporary directory as the running supervisor.
+
+`contain stop SESSION` accepts a full session ID or a unique prefix. Use `contain stop --image NAME SESSION` to narrow the match. Other sessions keep running. `contain stop --image NAME` refuses new joins, closes all sessions and shuts down the VM. Stopping the last session also waits for VM shutdown. There is no implicit default target.
+
 ### Logs
 
-Logs live in `~/.local/contain/logs/`. VM diagnostics share a VM ID; each persistent terminal has its own session ID:
+`contain logs` lists saved IDs and log types, including completed runs. Use a full ID or a unique prefix from this list or `contain status`. VM diagnostics share a VM ID; each persistent terminal has its own session ID. Temporary terminal output is part of the VM console log.
+
+```sh
+contain logs 5d7493                         # terminal output by session ID
+contain logs --tail 50 a3b8f1               # VM console by VM ID
+contain logs --type network -n 0 -f a3b8f1  # new network events only
+contain logs --type health a3b8f1           # health events
+```
+
+`--type vm|terminal|network|health` filters the list or selects a log. The default prints all retained output, previous file first. `--tail N` (`-n`) selects the last N lines across both files. `--follow` (`-f`) continues through rotation until interrupted with Ctrl+C. Terminal and console logs can contain sensitive output from guest programs.
+
+Files in `~/.local/contain/logs/`:
 
 | File                             | Contents                                                                                                                                |
 | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `contain-<session>.log`          | VM, boot and guest console output, including shutdown after terminal loss.                                                              |
-| `contain-network-<session>.log`  | Gateway decisions, DNS, connection/HTTPS outcomes and failures. Excludes request headers, paths/queries, credentials and payloads.      |
-| `contain-health-<session>.log`   | JSON lifecycle events and guest memory, CPU, pressure, OOM and top-process diagnostics. Process arguments and environment are excluded. |
+| `contain-<vm>.log`               | VM, boot and guest console output, including shutdown after terminal loss.                                                              |
+| `contain-network-<vm>.log`       | Gateway decisions, DNS, connection/HTTPS outcomes and failures. Excludes request headers, paths/queries, credentials and payloads.      |
+| `contain-health-<vm>.log`        | JSON lifecycle events and guest memory, CPU, pressure, OOM and top-process diagnostics. Process arguments and environment are excluded. |
 | `contain-terminal-<session>.log` | One persistent session's terminal output.                                                                                               |
 
 Health is sampled every 10 seconds independently of guest networking. `health_stale` means no valid sample for 30 seconds; `health_recovered` marks resumed samples. Missing samples alone cannot identify whether the guest, VM, helper or host stalled. Correlate all three logs; memory pressure with rising OOM counts suggests exhaustion, while CPU/I/O pressure helps distinguish contention and storage stalls. Existing images receive diagnostics without rebuilding.

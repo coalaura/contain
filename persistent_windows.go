@@ -8,11 +8,13 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const supervisorRefused = windows.WSAECONNREFUSED
+
 func configureImageSupervisor(command *exec.Cmd) error {
 	return configureSupervisor(command, nil, nil)
 }
 
-func restrictSessionDirectory(directory string) error {
+func checkSessionDirectory(directory string, restrict bool) error {
 	info, err := os.Lstat(directory)
 	if err != nil {
 		return err
@@ -43,6 +45,10 @@ func restrictSessionDirectory(directory string) error {
 
 	if owner == nil || !owner.Equals(user.User.Sid) {
 		return errors.New("session directory belongs to another owner")
+	}
+
+	if !restrict {
+		return nil
 	}
 
 	descriptor, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + user.User.Sid.String() + ")")

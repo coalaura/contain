@@ -50,6 +50,7 @@ type vmIdentity struct {
 
 type imageSupervisor struct {
 	mutex       sync.Mutex
+	vm          vmStatus
 	signature   string
 	listener    net.Listener
 	imageLock   *os.File
@@ -75,19 +76,22 @@ type imageSupervisor struct {
 }
 
 type imageSession struct {
-	id           string
-	conn         net.Conn
-	output       sessionwire.Writer
-	events       chan sessionwire.Frame
-	cleaned      chan sessionwire.Frame
-	stop         chan struct{}
-	stopDeadline time.Time
-	once         sync.Once
-	ports        []int
-	mounts       []sessionwire.Mount
-	finished     bool
-	failure      error
-	temporary    string
+	id            string
+	info          sessionStatus
+	done          chan struct{}
+	last          bool
+	cleanupFailed bool
+	conn          net.Conn
+	output        sessionwire.Writer
+	events        chan sessionwire.Frame
+	cleaned       chan sessionwire.Frame
+	stop          chan struct{}
+	stopDeadline  time.Time
+	once          sync.Once
+	ports         []int
+	mounts        []sessionwire.Mount
+	failure       error
+	temporary     string
 }
 
 type deadlineWriter struct {
@@ -174,6 +178,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 
 	client := &imageSession{
 		id:      sessionlog.NewID(),
+		done:    make(chan struct{}),
 		conn:    conn,
 		output:  sessionwire.Writer{Output: deadlineWriter{conn: conn}},
 		events:  make(chan sessionwire.Frame, 64),
@@ -205,6 +210,20 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 		err = validateNetworkShares(request.Mounts, nil)
 	}
 
+	if err == nil {
+		client.info = describeSession(client.id, request.Mounts, request.Ports)
+
+		owner.mutex.Lock()
+
+		if owner.closing || channelClosed(session.requested) {
+			err = errors.New("image VM is shutting down")
+		} else {
+			owner.sessions[client.id] = client
+		}
+
+		owner.mutex.Unlock()
+	}
+
 	if err != nil {
 		client.output.Write(sessionwire.Frame{Kind: "error", Error: err.Error()})
 
@@ -218,6 +237,12 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 	go owner.receive(client)
 
 	err = owner.waitForBoot(session.ctx, client)
+	if channelClosed(client.stop) && (err == nil || errors.Is(err, context.Canceled)) {
+		owner.exitSession(client, sessionwire.Frame{}, nil)
+
+		return
+	}
+
 	if err != nil {
 		client.output.Write(sessionwire.Frame{Kind: "error", Error: fmt.Sprintf("image VM startup failed: %v; logs: %s", err, paths.LogsDirectory)})
 
@@ -229,10 +254,6 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 		return
 	}
 
-	owner.mutex.Lock()
-	owner.sessions[client.id] = client
-	owner.mutex.Unlock()
-
 	terminalLog, err := sessionlog.New(paths.LogsDirectory, "contain-terminal-"+client.id+".log", config.Logs.MaxBytes())
 	if err != nil {
 		client.output.Write(sessionwire.Frame{Kind: "error", Error: err.Error()})
@@ -243,6 +264,8 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 	defer terminalLog.Close()
 
 	event, deliveryErr := owner.runSession(client, &request, terminalLog)
+	client.cleanupFailed = deliveryErr != nil || event.Error != ""
+
 	if event.Kind != "cleaned" {
 		client.output.Output = deadlineWriter{conn: conn, deadline: time.Now().Add(sessionWriteTimeout)}
 		client.output.Write(sessionwire.Frame{Kind: "error", Error: deliveryErr.Error()})
@@ -254,6 +277,10 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 	// own deadline when a frontend has stopped consuming output.
 	deliveryErr = errors.Join(deliveryErr, client.drain(terminalLog, time.Now().Add(shutdownGrace)))
 
+	owner.exitSession(client, event, deliveryErr)
+}
+
+func (owner *imageSupervisor) exitSession(client *imageSession, event sessionwire.Frame, deliveryErr error) {
 	event.DiskPercent = 0
 
 	last := owner.finished(client)
@@ -284,7 +311,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 		}
 	}
 
-	client.output.Output = deadlineWriter{conn: conn, deadline: time.Now().Add(sessionWriteTimeout)}
+	client.output.Output = deadlineWriter{conn: client.conn, deadline: time.Now().Add(sessionWriteTimeout)}
 	client.output.Write(event)
 }
 
@@ -446,17 +473,19 @@ func (owner *imageSupervisor) receive(client *imageSession) {
 func (owner *imageSupervisor) finished(client *imageSession) bool {
 	owner.mutex.Lock()
 
-	if client.finished {
+	if channelClosed(client.done) {
 		owner.mutex.Unlock()
 
 		return false
 	}
 
-	client.finished = true
 	delete(owner.sessions, client.id)
 	owner.count--
 
 	last := owner.count == 0
+	client.last = last
+	close(client.done)
+
 	if last {
 		owner.closing = true
 	}
@@ -585,6 +614,10 @@ func (owner *imageSupervisor) serveGuest(reader io.Reader) error {
 
 		owner.mutex.Lock()
 		client := owner.sessions[frame.ID]
+		if client != nil && frame.Kind == "ready" {
+			client.info.Ready = true
+		}
+
 		owner.mutex.Unlock()
 
 		if client == nil {
@@ -684,14 +717,22 @@ func persistentSignature(mounts []mount.Mount, snapshots []snapshot.Snapshot) (s
 	return hex.EncodeToString(digest[:]), nil
 }
 
-func persistentEndpoint() (string, error) {
-	canonical, err := filepath.EvalSymlinks(config.Machine.Directory)
+func supervisorDirectory(imageDirectory string) (string, error) {
+	canonical, err := filepath.EvalSymlinks(imageDirectory)
 	if err != nil {
 		return "", err
 	}
 
 	digest := sha256.Sum256([]byte(canonical))
-	directory := filepath.Join(os.TempDir(), "ct-"+hex.EncodeToString(digest[:10]))
+	return filepath.Join(os.TempDir(), "ct-"+hex.EncodeToString(digest[:10])), nil
+}
+
+func persistentEndpoint() (string, error) {
+	directory, err := supervisorDirectory(config.Machine.Directory)
+	if err != nil {
+		return "", err
+	}
+
 	endpoint := filepath.Join(directory, "ctl")
 
 	err = pathutil.ValidateSocketPaths(endpoint)
@@ -704,7 +745,7 @@ func persistentEndpoint() (string, error) {
 		return "", err
 	}
 
-	err = restrictSessionDirectory(directory)
+	err = checkSessionDirectory(directory, true)
 	return endpoint, err
 }
 
@@ -729,6 +770,10 @@ func runImageOwner(ctx context.Context, mounts []mount.Mount, snapshots []snapsh
 		return fmt.Errorf("set image supervisor working directory: %w", err)
 	}
 
+	return imageOwner.run(ctx, nil, snapshots, "", false)
+}
+
+func (owner *imageSupervisor) run(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) error {
 	endpoint, err := persistentEndpoint()
 	if err != nil {
 		return err
@@ -736,58 +781,72 @@ func runImageOwner(ctx context.Context, mounts []mount.Mount, snapshots []snapsh
 
 	// Acquire ownership before touching a stale endpoint. This also serializes
 	// orphaned startups if their launching frontend died during discovery.
-	imageOwner.imageLock, err = image.Lock(config.Machine.Directory)
+	owner.imageLock, err = image.Lock(config.Machine.Directory)
 	if err != nil {
 		return err
 	}
 
-	defer imageOwner.imageLock.Close()
+	defer owner.imageLock.Close()
 
-	err = os.Remove(endpoint)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	owner.vm = vmStatus{
+		ID:         sessionlog.NewID(),
+		Started:    time.Now(),
+		Filesystem: config.Machine.Filesystem,
+		Temporary:  temporary,
 	}
 
-	imageOwner.listener, err = net.Listen("unix", endpoint)
+	if temporary {
+		owner.vm.Sessions = []sessionStatus{describeSession(owner.vm.ID, mounts, config.Machine.Network.Ports)}
+	} else {
+		owner.listener, err = listenSupervisor(endpoint)
+		if err != nil {
+			return err
+		}
+
+		defer owner.listener.Close()
+	}
+
+	// Management must remain available at the session limit and must never
+	// count as a pending join or keep the last session alive.
+	management, err := listenSupervisor(filepath.Join(filepath.Dir(endpoint), "mgr"))
 	if err != nil {
 		return err
 	}
 
-	defer imageOwner.listener.Close()
+	managementDone := make(chan struct{})
+	go owner.manage(management, managementDone)
 
-	go imageOwner.accept()
+	if !temporary {
+		go owner.accept()
 
-	timer := time.AfterFunc(60*time.Second, func() {
-		imageOwner.mutex.Lock()
-		empty := imageOwner.count == 0
-		if empty {
-			imageOwner.closing = true
-		}
+		timer := time.AfterFunc(60*time.Second, owner.stopIfEmpty)
+		defer timer.Stop()
+	}
 
-		imageOwner.mutex.Unlock()
+	result := owner.runVM(ctx, mounts, snapshots, command, temporary)
 
-		if empty {
-			session.requestShutdown()
-		}
-	})
+	// Retire both endpoints before releasing ownership so old listeners
+	// cannot unlink the next supervisor's sockets.
+	management.Close()
+	<-managementDone
 
-	defer timer.Stop()
+	if !temporary {
+		owner.listener.Close()
+		<-owner.acceptDone
+	}
 
-	result := RunOpenVMM(ctx, nil, snapshots, "", false)
+	owner.imageLock.Close()
+	owner.result = result
+	close(owner.stopped)
 
-	// Retire the endpoint before releasing ownership so an old listener cannot
-	// unlink the next supervisor's socket during its delayed transport cleanup.
-	imageOwner.listener.Close()
-	<-imageOwner.acceptDone
-	imageOwner.imageLock.Close()
-	imageOwner.result = result
-	close(imageOwner.stopped)
+	if !temporary {
+		session.cancel()
+	}
 
-	session.cancel()
 	completed := make(chan struct{})
 
 	go func() {
-		imageOwner.handlers.Wait()
+		owner.handlers.Wait()
 		close(completed)
 	}()
 
@@ -798,6 +857,30 @@ func runImageOwner(ctx context.Context, mounts []mount.Mount, snapshots []snapsh
 	}
 
 	return result
+}
+
+func (owner *imageSupervisor) stopIfEmpty() {
+	owner.mutex.Lock()
+
+	empty := owner.count == 0
+	if empty {
+		owner.closing = true
+	}
+
+	owner.mutex.Unlock()
+
+	if empty {
+		session.requestShutdown()
+	}
+}
+
+func listenSupervisor(endpoint string) (net.Listener, error) {
+	err := os.Remove(endpoint)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	return net.Listen("unix", endpoint)
 }
 
 func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {

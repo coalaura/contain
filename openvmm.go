@@ -60,27 +60,7 @@ func guestBoot(machine *appconfig.Machine) (machineBoot, error) {
 	return boot, nil
 }
 
-func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) error {
-	if channelClosed(session.requested) {
-		return nil
-	}
-
-	var (
-		lock *os.File
-		err  error
-	)
-
-	if imageOwner != nil {
-		lock = imageOwner.imageLock
-	} else {
-		lock, err = image.Lock(config.Machine.Directory)
-		if err != nil {
-			return err
-		}
-
-		defer lock.Close()
-	}
-
+func (owner *imageSupervisor) runVM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) error {
 	if channelClosed(session.requested) {
 		return nil
 	}
@@ -90,7 +70,7 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 		return err
 	}
 
-	sessionID := sessionlog.NewID()
+	sessionID := owner.vm.ID
 
 	output, err := sessionlog.New(paths.LogsDirectory, "contain-"+sessionID+".log", config.Logs.MaxBytes())
 	if err != nil {
@@ -124,8 +104,8 @@ func RunOpenVMM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.
 	if errors.Is(err, errFuseShutdown) {
 		// The OS releases locks when the supervisor exits, even if a worker is
 		// stuck in the kernel. Leave a fail-closed marker in the existing lock.
-		_, markErr := lock.WriteString("FUSE worker shutdown could not be confirmed. Verify all FUSE workers have exited before clearing this file.\n")
-		err = errors.Join(err, markErr, lock.Sync())
+		_, markErr := owner.imageLock.WriteString("FUSE worker shutdown could not be confirmed. Verify all FUSE workers have exited before clearing this file.\n")
+		err = errors.Join(err, markErr, owner.imageLock.Sync())
 	}
 
 	if err != nil {
@@ -152,8 +132,10 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	startupCtx, stopStartup := session.startupContext(ctx)
 	defer stopStartup()
 
+	// A graceful stop cancels optional startup work. Before launch only
+	// cancellation of the supervisor itself is a failure.
 	if startupCtx.Err() != nil {
-		return startupCtx.Err()
+		return ctx.Err()
 	}
 
 	temporaryStorage, err := prepareHostTemporary()
@@ -214,7 +196,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	}
 
 	if startupCtx.Err() != nil {
-		return startupCtx.Err()
+		return ctx.Err()
 	}
 
 	logStartupStep(timer, "Preparing VSOCK...")
@@ -298,7 +280,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	}
 
 	if startupCtx.Err() != nil {
-		return startupCtx.Err()
+		return ctx.Err()
 	}
 
 	bootstrap := make([]*bootstrapShare, 0, 2)
@@ -340,7 +322,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	start := time.Now()
 
 	if startupCtx.Err() != nil {
-		return startupCtx.Err()
+		return ctx.Err()
 	}
 
 	processExited := session.processExited
@@ -610,6 +592,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	logger.Info("guest_ready", "elapsed_seconds", time.Since(start).Seconds())
 
+	session.started.Store(true)
 	session.ready.Write([]byte{1})
 	session.ready.Close()
 

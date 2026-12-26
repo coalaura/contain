@@ -7,13 +7,15 @@ import (
 	"syscall"
 )
 
+const supervisorRefused = syscall.ECONNREFUSED
+
 func configureImageSupervisor(command *exec.Cmd) error {
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
 	return nil
 }
 
-func restrictSessionDirectory(directory string) error {
+func checkSessionDirectory(directory string, restrict bool) error {
 	info, err := os.Lstat(directory)
 	if err != nil {
 		return err
@@ -24,5 +26,13 @@ func restrictSessionDirectory(directory string) error {
 		return errors.New("session directory must be a real directory owned by the current user")
 	}
 
-	return os.Chmod(directory, 0700)
+	if restrict {
+		return os.Chmod(directory, 0700)
+	}
+
+	if info.Mode().Perm()&0077 != 0 {
+		return errors.New("session directory is not private")
+	}
+
+	return nil
 }
