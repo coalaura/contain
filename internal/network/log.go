@@ -19,6 +19,7 @@ import (
 const (
 	networkLogRate = 100
 	errSocketLimit = networkFailure("gateway socket limit")
+	errFlowLimit   = networkFailure("gateway flow limit")
 )
 
 // Only fixed diagnostics may cross the boundary from upstream errors to logs.
@@ -178,6 +179,15 @@ func (gateway *Gateway) logConnection(protocol string, destination netip.AddrPor
 	gateway.record(networkEvent{protocol: protocol, action: action, destination: destination, reason: reason})
 }
 
+func (gateway *Gateway) logPublishFailure(protocol string, host netip.AddrPort, err error) {
+	if gateway.ctx.Err() != nil {
+		return
+	}
+
+	reason := networkFailureReason(err, "guest connection failed")
+	gateway.record(networkEvent{protocol: protocol, action: "PUBLISH_FAIL", destination: host, reason: reason})
+}
+
 func (gateway *Gateway) logTLSFailure(destination netip.AddrPort, err error, reason string) {
 	networkError, ok := errors.AsType[net.Error](err)
 	if ok && networkError.Timeout() {
@@ -190,19 +200,48 @@ func (gateway *Gateway) logTLSFailure(destination netip.AddrPort, err error, rea
 func (gateway *Gateway) logTransportEnd(stage string, err error) {
 	_, reason := networkLogResult(err, "connection failed")
 
-	if errors.Is(err, io.EOF) {
-		reason = "eof"
-	} else if errors.Is(err, io.ErrUnexpectedEOF) {
+	eof := errors.Is(err, io.EOF)
+	if errors.Is(err, io.ErrUnexpectedEOF) || eof && stage == "frame_payload" {
 		reason = "truncated_frame"
+	} else if eof {
+		reason = "eof"
 	}
 
-	action := "DISCONNECTED"
+	event := networkEvent{protocol: "GATEWAY", action: "DISCONNECTED", target: stage, reason: reason}
+
+	// The guest stops its relay before reporting completion over a separate
+	// channel. Only the session owner can distinguish that from a lost relay.
+	operation, socketError := errors.AsType[*net.OpError](err)
+	peerClosed := eof || socketError && !operation.Timeout()
 
 	if gateway.ctx.Err() != nil {
-		action = "CLOSED"
+		event.action = "CLOSED"
+	} else if peerClosed && (stage == "frame_header" || stage == "heartbeat_write" || stage == "packet_write") {
+		// Both packet pumps can observe the same close.
+		gateway.transportEnd.CompareAndSwap(nil, &event)
+
+		return
 	}
 
-	gateway.record(networkEvent{protocol: "GATEWAY", action: action, target: stage, reason: reason})
+	gateway.record(event)
+}
+
+// LogSessionEnd resolves a pending peer close after the gateway has drained.
+func (gateway *Gateway) LogSessionEnd(expected bool) {
+	if gateway == nil {
+		return
+	}
+
+	event := gateway.transportEnd.Swap(nil)
+	if event == nil {
+		return
+	}
+
+	if expected {
+		event.action = "CLOSED"
+	}
+
+	gateway.record(*event)
 }
 
 func (gateway *Gateway) logDNS(query *dnsmessage.Message, response []byte, started time.Time, source string) {
@@ -285,21 +324,33 @@ func newNetworkLogger(output io.Writer) *networkLogger {
 }
 
 func networkCredentialResult(err error) (string, string) {
-	if errors.Is(err, errCredentialEndpoint) || errors.Is(err, errOAuthEndpoint) {
-		return "DENY", "credential endpoint restricted: check method and approved endpoint"
+	switch {
+	case errors.Is(err, errCredentialEndpoint):
+		return "DENY", errCredentialEndpoint.Error()
+	case errors.Is(err, errOAuthEndpoint):
+		return "DENY", errOAuthEndpoint.Error()
+	case errors.Is(err, context.Canceled):
+		return "CANCEL", "host OAuth request canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "CANCEL", "host OAuth request deadline exceeded"
+	}
+
+	credential, known := errors.AsType[oauthFailure](err)
+	if known {
+		return "ERROR", credential.Error()
 	}
 
 	denial, denied := errors.AsType[networkDenial](err)
 	if denied {
-		return "DENY", "credential refresh: " + string(denial)
+		return "DENY", "host OAuth refresh denied by network policy: " + string(denial)
 	}
 
 	failure, failed := errors.AsType[networkFailure](err)
 	if failed {
-		return "ERROR", "credential refresh: " + string(failure)
+		return "ERROR", "host OAuth refresh: " + string(failure)
 	}
 
-	return "ERROR", "credential injection failed; check host login and storage"
+	return "ERROR", "host OAuth authorization unavailable; check host login and credential storage"
 }
 
 func networkLogResult(err error, fallback string) (string, string) {

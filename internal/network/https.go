@@ -164,16 +164,13 @@ func (proxy *networkHTTPS) ServeHTTP(writer http.ResponseWriter, request *http.R
 	err := proxy.gateway.service.credentials.inject(outgoing, proxy.identity, proxy.gateway)
 	if err != nil {
 		event.action, event.reason = networkCredentialResult(err)
+		event.status = http.StatusBadGateway
 
 		if errors.Is(err, errCredentialEndpoint) {
 			event.status = http.StatusForbidden
-			http.Error(writer, errCredentialEndpoint.Error(), event.status)
-
-			return
 		}
 
-		event.status = http.StatusBadGateway
-		http.Error(writer, oauthPublicError(err), event.status)
+		http.Error(writer, event.reason, event.status)
 
 		return
 	}

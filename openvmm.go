@@ -334,8 +334,9 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	exited := make(chan struct{})
 
 	var (
-		processErr error
-		networkErr error
+		processErr    error
+		networkErr    error
+		commandExited <-chan struct{}
 	)
 
 	go func() {
@@ -372,6 +373,8 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 		stopProcess()
 		<-exited
+
+		gateway.LogSessionEnd(channelClosed(commandExited) || channelClosed(session.requested))
 
 		if result == nil && processErr != nil && !errors.Is(processErr, context.Canceled) {
 			result = processErr
@@ -569,6 +572,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	startupComplete = true
 	status := newGuestStatusWriter(session.stdout, con.exitMarker)
+	commandExited = status.exited
 	watchGuest := make(chan struct{})
 	shutdownRequested := session.requested
 

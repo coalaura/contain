@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coalaura/contain/internal/sessionwire"
@@ -79,6 +80,7 @@ type Gateway struct {
 	writeBuffer  [networkMTU + 2]byte
 	connections  map[net.Conn]struct{}
 	transport    net.Conn
+	transportEnd atomic.Pointer[networkEvent]
 }
 
 // Deadline refreshes bound idle connections without imposing a total streaming lifetime.

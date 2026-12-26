@@ -340,6 +340,12 @@ func (owner *imageSupervisor) runSession(client *imageSession, request *joinRequ
 		if gateway != nil {
 			closing.Go(func() {
 				networkErr = gateway.Close()
+
+				owner.mutex.Lock()
+				cleaned := event.Kind == "cleaned" && event.Error == "" && client.failure == nil
+				owner.mutex.Unlock()
+
+				gateway.LogSessionEnd(cleaned || channelClosed(client.stop))
 			})
 		}
 

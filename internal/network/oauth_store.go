@@ -264,9 +264,6 @@ func (credential *oauthCredential) loadAuthorization(ctx context.Context, name s
 		return networkAuth{}, errors.New("unsupported OAuth provider")
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
 	store := credential.store
 
 	lock, err := lockOAuthStore(ctx, filepath.Join(store.directory, "lock"))

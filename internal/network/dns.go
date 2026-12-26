@@ -3,6 +3,7 @@ package network
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -136,6 +137,8 @@ func (gateway *Gateway) lookupDNSAddresses(ctx context.Context, host string) ([]
 	addresses := make([]netip.Addr, 0, dnsAddressLimit)
 	queryTypes := [2]dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA}
 
+	var lookupErr error = errDNSNoAddresses
+
 	for _, queryType := range queryTypes {
 		query := dnsmessage.Message{
 			RecursionDesired: true,
@@ -149,8 +152,31 @@ func (gateway *Gateway) lookupDNSAddresses(ctx context.Context, host string) ([]
 
 		response := gateway.resolveDNS(ctx, wire, &query)
 
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+
+		if gateway.ctx.Err() != nil {
+			return nil, gateway.ctx.Err()
+		}
+
 		message, parseErr := parseDNSResponse(response, &query)
 		if parseErr != nil || message.RCode != dnsmessage.RCodeSuccess {
+			// Try both families, retaining a policy denial if neither succeeds.
+			// exchangeDNS converts upstream REFUSED to a failure before this point.
+			switch {
+			case errors.Is(lookupErr, errNetworkDenied):
+				continue
+			case parseErr != nil:
+				lookupErr = parseErr
+			case message.RCode == dnsmessage.RCodeRefused:
+				lookupErr = networkDenial("DNS lookup refused")
+			case message.RCode == dnsmessage.RCodeNameError:
+				lookupErr = networkFailure("DNS name not found")
+			default:
+				lookupErr = networkFailure("DNS lookup failed")
+			}
+
 			continue
 		}
 
@@ -167,7 +193,7 @@ func (gateway *Gateway) lookupDNSAddresses(ctx context.Context, host string) ([]
 	}
 
 	if len(addresses) == 0 {
-		return nil, errDNSNoAddresses
+		return nil, lookupErr
 	}
 
 	return addresses, nil

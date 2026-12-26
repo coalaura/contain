@@ -91,9 +91,20 @@ func (credential *oauthCredential) authorization(ctx context.Context, name strin
 		return networkAuth{}, gateway.oauthBackoff.failure
 	}
 
-	auth, err := credential.loadAuthorization(ctx, name, gateway)
+	refreshCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	auth, err := credential.loadAuthorization(refreshCtx, name, gateway)
 	if err != nil {
-		if ctx.Err() == nil && gateway.ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		if refreshCtx.Err() != nil {
+			return networkAuth{}, refreshCtx.Err()
+		}
+
+		if gateway.ctx.Err() != nil {
+			return networkAuth{}, gateway.ctx.Err()
+		}
+
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			gateway.oauthBackoff = oauthBackoff{retryAfter: time.Now().Add(30 * time.Second), failure: err}
 		}
 
@@ -151,17 +162,4 @@ func oauthAccountID(token string) string {
 	}
 
 	return account
-}
-
-func oauthPublicError(err error) string {
-	failure, known := errors.AsType[oauthFailure](err)
-	if known {
-		return failure.Error()
-	}
-
-	if errors.Is(err, errNetworkDenied) || errors.Is(err, errDNSNoAddresses) {
-		return "host OAuth refresh denied by network policy (including refresh DNS)"
-	}
-
-	return "host OAuth authorization unavailable; check host login, refresh connectivity and credential storage"
 }

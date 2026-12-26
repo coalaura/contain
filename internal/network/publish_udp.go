@@ -20,19 +20,19 @@ type publishedUDP struct {
 	peers    map[netip.AddrPort]*gonet.UDPConn
 }
 
-func (publisher *publishedUDP) peer(address netip.AddrPort) *gonet.UDPConn {
+func (publisher *publishedUDP) peer(address netip.AddrPort) (*gonet.UDPConn, error) {
 	publisher.mutex.Lock()
 	defer publisher.mutex.Unlock()
 
 	if guest, ok := publisher.peers[address]; ok {
-		return guest
+		return guest, nil
 	}
 
 	// Reserve a shared flow slot before creating a netstack endpoint.
 	select {
 	case publisher.gateway.flows <- struct{}{}:
 	default:
-		return nil
+		return nil, errFlowLimit
 	}
 
 	local, remote := publishedAddresses(publisher.port.Guest)
@@ -41,13 +41,13 @@ func (publisher *publishedUDP) peer(address netip.AddrPort) *gonet.UDPConn {
 	if err != nil {
 		<-publisher.gateway.flows
 
-		return nil
+		return nil, err
 	}
 
 	if !publisher.gateway.track(guest) {
 		<-publisher.gateway.flows
 
-		return nil
+		return nil, publisher.gateway.ctx.Err()
 	}
 
 	publisher.peers[address] = guest
@@ -65,7 +65,7 @@ func (publisher *publishedUDP) peer(address netip.AddrPort) *gonet.UDPConn {
 		publisher.reply(address, guest)
 	})
 
-	return guest
+	return guest, nil
 }
 
 func (publisher *publishedUDP) reply(address netip.AddrPort, guest *gonet.UDPConn) {
@@ -106,8 +106,10 @@ func (gateway *Gateway) servePublishedUDP(listener *net.UDPConn, port Port) {
 			return
 		}
 
-		guest := publisher.peer(address)
-		if guest == nil {
+		guest, err := publisher.peer(address)
+		if err != nil {
+			gateway.logPublishFailure("UDP", port.Host, err)
+
 			continue
 		}
 

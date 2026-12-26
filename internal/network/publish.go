@@ -86,6 +86,7 @@ func (gateway *Gateway) servePublishedTCP(listener net.Listener, port Port) {
 
 		if !started {
 			host.Close()
+			gateway.logPublishFailure("TCP", port.Host, errFlowLimit)
 		}
 	}
 }
@@ -104,8 +105,7 @@ func (gateway *Gateway) connectPublishedTCP(host net.Conn, port Port) {
 
 	guest, err := gonet.DialTCPWithBind(ctx, gateway.stack, local, remote, ipv4.ProtocolNumber)
 	if err != nil {
-		reason := networkFailureReason(err, "guest connection failed")
-		gateway.record(networkEvent{protocol: "TCP", action: "PUBLISH_FAIL", destination: port.Host, reason: reason})
+		gateway.logPublishFailure("TCP", port.Host, err)
 
 		return
 	}
