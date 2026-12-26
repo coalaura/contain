@@ -150,11 +150,6 @@ func decodeOAuthRefresh(reader io.Reader, codex bool, previous networkAuth) (net
 		previous.Refresh = response.RefreshToken
 	}
 
-	err = previous.checkAccount(previous.Access)
-	if err != nil {
-		return networkAuth{}, err
-	}
-
 	err = previous.checkAccount(response.AccessToken)
 	if err != nil {
 		return networkAuth{}, err

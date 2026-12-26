@@ -11,6 +11,8 @@ import (
 	"github.com/coalaura/contain/internal/opencode"
 )
 
+const credentialTokenLimit = 16384
+
 type networkAuth struct {
 	Type      string `json:"type"`
 	Key       string `json:"key,omitempty"`
@@ -133,7 +135,7 @@ func (selection CredentialSelection) load(store *oauthStore) (map[string]network
 }
 
 func validCredentialToken(value string) bool {
-	if len(value) == 0 || len(value) > 16384 {
+	if len(value) == 0 || len(value) > credentialTokenLimit {
 		return false
 	}
 

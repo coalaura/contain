@@ -276,7 +276,7 @@ The map loads only the named providers. Each entry uses exactly one source; a mi
 
 **Migrating from Anthropic OAuth:** Contain no longer accepts or refreshes Anthropic subscription credentials. Use an Anthropic API key in host OpenCode, or set `ANTHROPIC_API_KEY` on the host and select `anthropic: env`. If you keep the subscription login in OpenCode, replace `credentials: opencode` with a map that omits Anthropic or selects `env` for it.
 
-The next successful host OpenAI OAuth authorization removes the retired `anthropic` entry from Contain's private `~/.local/contain/network/auth/tokens.json`. This cleanup leaves host OpenCode logins alone. If you no longer use OpenAI OAuth, stop all Contain sessions before removing the `anthropic` entry manually. Preserve any `openai` entry: it may hold the only current refresh token.
+The next successful host OpenAI OAuth authorization removes the retired `anthropic` entry from Contain's private `~/.local/contain/network/auth/tokens.json`. This cleanup leaves host OpenCode logins alone. If you no longer use OpenAI OAuth, stop all Contain sessions before removing the `anthropic` entry manually. Preserve `openaiLogins` and any legacy `openai` entry: they may hold the only current refresh tokens.
 
 ### Sources and custom providers
 
@@ -336,7 +336,7 @@ Only the public per-image CA certificate is installed in the guest trust store a
 
 OpenAI OAuth refresh happens on the host under the same destination policy. Allow the inference domain plus `auth.openai.com`. Failed refreshes fail the request; proxied requests are not replayed. Rotated tokens are saved in private `~/.local/contain/network/auth` before updating SQLite or `auth.json`. SQLite updates require the same account to remain active with its original credential value. Rotations for `OPENCODE_AUTH_CONTENT` survive restarts for the same original value without modifying the parent environment.
 
-This rotation state is shared across images. Keep it private and persistent. Host OpenCode does not share Contain's refresh lock: avoid concurrent refreshes and restart Contain after changing accounts. Persistent `lock` files are not indicators of an active session.
+Images share a private rotation journal with separate entries for up to 32 logins. If a refresh could exceed that count or the 1 MiB file limit, Contain refuses the refresh and keeps all entries. Stop all Contain sessions before removing entries for logins you no longer use. Host OpenCode does not share Contain's refresh lock: avoid concurrent refreshes and restart Contain after changing accounts. Persistent `lock` files are not indicators of an active session.
 
 ## Image management
 

@@ -165,12 +165,12 @@ func authorizeProvider(name string, auth networkAuth, baseURL string, store *oau
 			return networkProvider{}, errors.New("invalid OpenAI OAuth credentials; log in again on the host")
 		}
 
-		rotations, err := store.rotations()
+		journal, err := store.rotations()
 		if err != nil {
 			return networkProvider{}, err
 		}
 
-		rotation, _, err := store.resolveOAuth(auth, rotations[name])
+		rotation, _, err := store.resolveOAuth(auth, journal.Logins)
 		if err != nil {
 			return networkProvider{}, err
 		}

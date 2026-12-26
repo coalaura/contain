@@ -13,11 +13,23 @@ import (
 	"github.com/coalaura/contain/internal/pathutil"
 )
 
+const (
+	oauthLoginLimit   = 32
+	oauthFileLimit    = 1024 * 1024
+	errOAuthStoreFull = oauthFailure("host OAuth rotation store is full")
+)
+
 type oauthStore struct {
 	directory   string
 	source      string
 	environment map[string]json.RawMessage
 	accounts    map[string]openCodeAccount
+}
+
+type oauthJournal struct {
+	Logins    []oauthRotation `json:"openaiLogins,omitempty"`
+	Legacy    *oauthRotation  `json:"openai,omitempty"`
+	Anthropic json.RawMessage `json:"anthropic,omitempty"`
 }
 
 type oauthRotation struct {
@@ -37,10 +49,35 @@ func (rotation *oauthRotation) identity() string {
 	return rotation.Auth.AccountID
 }
 
+// Check capacity before consuming a single-use token. Never evict another
+// login: its journal entry may be the only copy of a rotated refresh token.
+func (journal *oauthJournal) reserve(rotation oauthRotation, saved *oauthRotation) (*oauthRotation, error) {
+	if saved == nil {
+		if len(journal.Logins) >= oauthLoginLimit {
+			return nil, errOAuthStoreFull
+		}
+
+		journal.Logins = append(journal.Logins, oauthRotation{})
+		saved = &journal.Logins[len(journal.Logins)-1]
+	}
+
+	rotation.Auth = networkAuth{Type: rotation.Auth.Type, Key: rotation.Auth.Key}
+	*saved = rotation
+
+	// Access, refresh and account ID can each expand sixfold in JSON.
+	// Allow another 128 bytes for their field names, expiry and newline.
+	encoded, err := json.Marshal(journal)
+	if err != nil || len(encoded)+3*6*credentialTokenLimit+128 > oauthFileLimit {
+		return nil, errOAuthStoreFull
+	}
+
+	return saved, nil
+}
+
 func (store *oauthStore) loadOpenCode(selection CredentialSelection) (map[string]networkAuth, error) {
 	content, exists := os.LookupEnv("OPENCODE_AUTH_CONTENT")
 	if exists {
-		if len(content) > 1024*1024 {
+		if len(content) > oauthFileLimit {
 			return nil, errors.New("OpenCode credential store exceeds 1 MiB")
 		}
 
@@ -120,7 +157,7 @@ func (store *oauthStore) prepare(dataDirectory string) error {
 	return nil
 }
 
-func (store *oauthStore) resolveOAuth(original networkAuth, saved oauthRotation) (oauthRotation, bool, error) {
+func (store *oauthStore) resolveOAuth(original networkAuth, logins []oauthRotation) (oauthRotation, *oauthRotation, error) {
 	current := oauthRotation{
 		Source:   store.source,
 		ID:       store.accounts["openai"].id,
@@ -130,16 +167,31 @@ func (store *oauthStore) resolveOAuth(original networkAuth, saved oauthRotation)
 
 	err := current.Auth.checkAccount(original.Access)
 	if err != nil {
-		return oauthRotation{}, false, err
+		return oauthRotation{}, nil, err
 	}
 
-	sameSource := saved.Source == current.Source && saved.ID == current.ID
-	replay := sameSource && saved.Original == current.Original
+	var saved *oauthRotation
 
-	// After writeback, carry forward only the stable login identity. Without
-	// an account ID the refresh token must still belong to the same rotation.
-	sameAccount := current.Auth.AccountID == saved.Auth.AccountID && (current.Auth.AccountID != "" || original.Refresh == saved.Auth.Refresh)
-	if sameSource && (replay || sameAccount) {
+	for index := range logins {
+		entry := &logins[index]
+		if entry.Source != current.Source || entry.ID != current.ID {
+			continue
+		}
+
+		if entry.Original == current.Original {
+			saved = entry
+
+			break
+		}
+
+		// After writeback, follow the rotated refresh token. Separate logins
+		// can share an account, and environment credentials never get written back.
+		if store.environment == nil && entry.Auth.Refresh == original.Refresh && entry.Auth.AccountID == current.Auth.AccountID {
+			saved = entry
+		}
+	}
+
+	if saved != nil {
 		current.Login = saved.Login
 	}
 
@@ -149,26 +201,26 @@ func (store *oauthStore) resolveOAuth(original networkAuth, saved oauthRotation)
 		current.Login = hex.EncodeToString(digest[:])
 	}
 
-	if !replay {
-		return current, false, nil
+	if saved == nil || saved.Original != current.Original {
+		return current, saved, nil
 	}
 
 	if !validOAuthAuth(saved.Auth) {
-		return oauthRotation{}, false, errors.New("invalid saved host OAuth rotation")
+		return oauthRotation{}, nil, errors.New("invalid saved host OAuth rotation")
 	}
 
 	err = saved.Auth.checkAccount(saved.Auth.Access)
 	if err != nil {
-		return oauthRotation{}, false, err
+		return oauthRotation{}, nil, err
 	}
 
 	if current.Auth.AccountID != "" && current.Auth.AccountID != saved.Auth.AccountID {
-		return oauthRotation{}, false, errOAuthAccountChanged
+		return oauthRotation{}, nil, errOAuthAccountChanged
 	}
 
 	current.Auth = saved.Auth
 
-	return current, true, nil
+	return current, saved, nil
 }
 
 func (credential *oauthCredential) loadAuthorization(ctx context.Context, name string, gateway *Gateway) (networkAuth, error) {
@@ -197,14 +249,12 @@ func (credential *oauthCredential) loadAuthorization(ctx context.Context, name s
 		return networkAuth{}, errors.New("host OAuth credentials changed or are invalid; restart contain after signing in")
 	}
 
-	rotations, err := store.rotations()
+	journal, err := store.rotations()
 	if err != nil {
 		return networkAuth{}, err
 	}
 
-	saved := rotations[name]
-
-	rotation, replay, err := store.resolveOAuth(original, saved)
+	rotation, saved, err := store.resolveOAuth(original, journal.Logins)
 	if err != nil {
 		return networkAuth{}, err
 	}
@@ -214,30 +264,36 @@ func (credential *oauthCredential) loadAuthorization(ctx context.Context, name s
 		return networkAuth{}, errOAuthAccountChanged
 	}
 
-	_, retired := rotations["anthropic"]
+	migrate := journal.Legacy != nil || journal.Anthropic != nil
+
+	journal.Legacy = nil
+	journal.Anthropic = nil
+
+	replay := saved != nil && saved.Original == rotation.Original
 
 	refresh := !oauthFresh(auth)
 	if refresh {
+		saved, err = journal.reserve(rotation, saved)
+		if err != nil {
+			return networkAuth{}, err
+		}
+
 		auth, err = gateway.refreshOpenAI(ctx, store.accounts[name].clientID, auth)
 		if err != nil {
 			return networkAuth{}, err
 		}
 
-		rotation.Auth = auth
+		saved.Auth = auth
+	} else if replay && rotation.Login != saved.Login {
+		// Upgrade a pending rotation from before the journal tracked unresolved logins.
+		saved.Login = rotation.Login
+		migrate = true
 	}
 
-	// Upgrade a pending rotation from before the journal tracked unresolved logins.
-	update := refresh || replay && rotation.Login != saved.Login
-	if update {
-		rotations[name] = rotation
-	}
-
-	if update || retired {
-		delete(rotations, "anthropic")
-
+	if refresh || migrate {
 		// Journal the rotated token before updating OpenCode, so a failed writeback
 		// cannot lose the provider's newly issued, single-use refresh token.
-		err = writeOAuthJSON(filepath.Join(store.directory, "tokens.json"), rotations)
+		err = writeOAuthJSON(filepath.Join(store.directory, "tokens.json"), journal)
 		if err != nil {
 			return networkAuth{}, errors.New("persist host OAuth rotation; sign in again if the refresh token was rotated")
 		}
@@ -283,7 +339,7 @@ func (store *oauthStore) read() (map[string]json.RawMessage, error) {
 		return store.environment, nil
 	}
 
-	data, err := readNetworkFile(store.source, 1024*1024)
+	data, err := readNetworkFile(store.source, oauthFileLimit)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, errors.New("OpenCode credentials not found on host")
 	}
@@ -302,24 +358,32 @@ func (store *oauthStore) read() (map[string]json.RawMessage, error) {
 	return stored, nil
 }
 
-func (store *oauthStore) rotations() (map[string]oauthRotation, error) {
-	rotations := make(map[string]oauthRotation, 2)
-
-	data, err := readNetworkFile(filepath.Join(store.directory, "tokens.json"), 256*1024)
+func (store *oauthStore) rotations() (*oauthJournal, error) {
+	data, err := readNetworkFile(filepath.Join(store.directory, "tokens.json"), oauthFileLimit)
 	if errors.Is(err, os.ErrNotExist) {
-		return rotations, nil
+		return new(oauthJournal), nil
 	}
 
 	if err != nil {
 		return nil, errors.New("read host OAuth rotation store")
 	}
 
-	err = json.Unmarshal(data, &rotations)
-	if err != nil || rotations == nil || len(rotations) > 2 {
+	var journal *oauthJournal
+
+	err = json.Unmarshal(data, &journal)
+	if err != nil || journal == nil {
 		return nil, errors.New("invalid host OAuth rotation store")
 	}
 
-	return rotations, nil
+	if journal.Legacy != nil {
+		journal.Logins = append(journal.Logins, *journal.Legacy)
+	}
+
+	if len(journal.Logins) > oauthLoginLimit {
+		return nil, errors.New("invalid host OAuth rotation store")
+	}
+
+	return journal, nil
 }
 
 func (store *oauthStore) persist(name string, original, auth networkAuth) error {
@@ -389,7 +453,7 @@ func writeOAuthJSON(filename string, value any) error {
 			return err
 		}
 
-		if info.Size() > 1024*1024 {
+		if info.Size() > oauthFileLimit {
 			return errors.New("host OAuth credential file exceeds size limit")
 		}
 
