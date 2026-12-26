@@ -6,9 +6,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/coalaura/contain/internal/mount"
-	"github.com/coalaura/contain/internal/opencode"
 )
 
 const credentialTokenLimit = 16384
@@ -24,7 +25,17 @@ type networkAuth struct {
 
 type Credentials struct {
 	providers []networkProvider
-	OpenCode  opencode.Guest
+	Accounts  []CredentialAccount
+}
+
+// CredentialAccount describes a selection on the host. Only built-in API
+// keys have an environment variable; never derive one from a provider ID.
+type CredentialAccount struct {
+	Provider string
+	ID       string
+	Method   string
+	BaseURL  string
+	KeyEnv   string
 }
 
 func (config Config) LoadCredentials(dataDirectory string, mounts []mount.Mount) (*Credentials, error) {
@@ -57,8 +68,10 @@ func (config Config) LoadCredentials(dataDirectory string, mounts []mount.Mount)
 		return nil, err
 	}
 
-	credentials := &Credentials{providers: make([]networkProvider, 0, len(stored))}
-	accounts := make([]opencode.Account, 0, len(stored))
+	credentials := &Credentials{
+		providers: make([]networkProvider, 0, len(stored)),
+		Accounts:  make([]CredentialAccount, 0, len(stored)),
+	}
 
 	var workspace string
 
@@ -102,13 +115,19 @@ func (config Config) LoadCredentials(dataDirectory string, mounts []mount.Mount)
 			account.id = provider.oauth.identity
 		}
 
-		accounts = append(accounts, opencode.Account{Provider: name, ID: account.id, Method: account.method, BaseURL: baseURL})
+		selected := CredentialAccount{Provider: name, ID: account.id, Method: account.method, BaseURL: baseURL}
+
+		if auth.Type == "api" {
+			selected.KeyEnv = networkProviders[name].environment
+		}
+
+		credentials.Accounts = append(credentials.Accounts, selected)
 	}
 
-	credentials.OpenCode, err = opencode.Configure(accounts)
-	if err != nil {
-		return nil, err
-	}
+	// Both the VM compatibility key and the guest import marker need stable ordering.
+	slices.SortFunc(credentials.Accounts, func(left, right CredentialAccount) int {
+		return strings.Compare(left.Provider, right.Provider)
+	})
 
 	return credentials, nil
 }

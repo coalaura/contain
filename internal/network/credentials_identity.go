@@ -3,8 +3,6 @@ package network
 import (
 	"crypto/sha256"
 	"encoding/json"
-
-	"github.com/coalaura/contain/internal/opencode"
 )
 
 type credentialIdentity struct {
@@ -12,13 +10,13 @@ type credentialIdentity struct {
 	AccountID string
 	ClientID  string
 	Source    string
-	OpenCode  opencode.Guest
+	Accounts  []CredentialAccount
 }
 
 func (credentials *Credentials) CompatibilityKey() ([32]byte, error) {
 	identity := credentialIdentity{
 		Keys:     make(map[string]string, len(credentials.providers)),
-		OpenCode: credentials.OpenCode,
+		Accounts: credentials.Accounts,
 	}
 
 	for index := range credentials.providers {

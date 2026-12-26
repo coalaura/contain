@@ -127,12 +127,21 @@ func (proxy *networkHTTPS) ServeHTTP(writer http.ResponseWriter, request *http.R
 	validURL := request.URL.Host == "" || networkHTTPSAuthority(request.URL.Host, proxy.identity)
 	validScheme := request.URL.Scheme == "" || request.URL.Scheme == "https"
 
-	if !validHost || !validURL || !validScheme || request.Method == http.MethodConnect || request.Header.Get("Upgrade") != "" || request.URL.User != nil {
+	validDestination := validHost && validURL && validScheme && request.URL.User == nil
+	upgrade := request.Header.Get("Upgrade")
+
+	if !validDestination || request.Method == http.MethodConnect || upgrade != "" {
 		event.action = "DENY"
 		event.status = http.StatusBadRequest
 		event.reason = "invalid destination or unsupported tunnel"
 
-		http.Error(writer, "invalid HTTPS destination or unsupported tunnel", http.StatusBadRequest)
+		// Codex falls back to HTTP on 426. Reject the upgrade before injection.
+		responses := proxy.identity == "api.openai.com" && request.URL.Path == "/v1/responses" && request.URL.RawPath == ""
+		if validDestination && responses && request.Method == http.MethodGet && strings.EqualFold(upgrade, "websocket") {
+			event.status = http.StatusUpgradeRequired
+		}
+
+		http.Error(writer, "invalid HTTPS destination or unsupported tunnel", event.status)
 
 		return
 	}

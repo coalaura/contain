@@ -282,7 +282,17 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		result = errors.Join(result, staging.cleanup(), helper.cleanup())
 	}()
 
-	helper.directory, err = prepareGuestHelper(config.Machine.Directory, publicCA, credentials.OpenCode.Imports, cacheMaintained, guestMounts)
+	var guestAuth guestCredentials
+
+	// Shared images can receive regular joins even when started with --plain.
+	if config.Machine.Network.InspectHTTPS() && (!session.plain || imageOwner != nil) {
+		guestAuth, err = prepareGuestCredentials(credentials.Accounts)
+		if err != nil {
+			return fmt.Errorf("prepare guest credentials: %w", err)
+		}
+	}
+
+	helper.directory, err = prepareGuestHelper(config.Machine.Directory, publicCA, guestAuth, cacheMaintained, guestMounts)
 	if err != nil {
 		return err
 	}
@@ -503,7 +513,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	logStartupStep(timer, "Configuring guest network...")
 
-	err = initializeGuestNetwork(startupCtx, con)
+	err = initializeGuestNetwork(startupCtx, con, guestAuth)
 	if err != nil {
 		return err
 	}
@@ -535,23 +545,6 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	if gateway != nil {
 		err = gateway.WaitReady(startupCtx)
-		if err != nil {
-			return err
-		}
-	}
-
-	if config.Machine.Network.InspectHTTPS() {
-		if channelClosed(session.requested) {
-			return nil
-		}
-
-		command := "export OPENCODE_AUTH_CONTENT=" + shellQuote(credentials.OpenCode.Auth)
-
-		if credentials.OpenCode.Configuration != "" {
-			command += " OPENCODE_CONFIG_CONTENT=" + shellQuote(credentials.OpenCode.Configuration)
-		}
-
-		err = con.runShell(startupCtx, command)
 		if err != nil {
 			return err
 		}

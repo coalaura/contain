@@ -261,18 +261,21 @@ TCP, UDP and ICMP echo are supported. Fragmentation, IP options/IPv6 extension h
 
 ## Credential integration
 
-Credentials are disabled by default (`machine.network.credentials: none` or empty). In `isolated` or `open` mode, set `credentials: opencode` to use all host OpenCode providers, or select each provider and its source:
+Credentials are disabled by default (`machine.network.credentials: none` or empty). In `isolated` or `open` mode, set `credentials: opencode` to use all host OpenCode providers, or select each provider and its source. For example, to use Codex CLI, Claude Code, Pi or OpenCode with host API keys:
 
 ```yaml
 machine:
   network:
+    allow: [api.openai.com, api.anthropic.com, openrouter.ai]
     credentials:
-      openai: opencode
+      openai: env
       anthropic: env
       openrouter: env
 ```
 
-The map loads only the named providers. Each entry uses exactly one source; a missing or invalid selection fails startup. `closed` mode loads no credentials. Keep the provider's domain allowed in deny-by-default sessions. Any guest process can use an approved endpoint, but only the host proxy receives the real credentials. OpenCode is the only guest client configured automatically.
+Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `OPENROUTER_API_KEY` on the host for this example. Remove unused providers or mix sources, for example `openai: opencode` to use the active OpenAI account in host OpenCode. The credential type determines which guest clients Contain configures, regardless of source.
+
+The map loads only the named providers. Each entry uses exactly one source; a missing or invalid selection fails startup. `closed` mode loads no credentials. Keep the provider's domain allowed in deny-by-default sessions. Any guest process can use an approved endpoint. The host proxy supplies the real credentials, even when the guest has its own login.
 
 **Migrating from Anthropic OAuth:** Contain no longer accepts or refreshes Anthropic subscription credentials. Use an Anthropic API key in host OpenCode, or set `ANTHROPIC_API_KEY` on the host and select `anthropic: env`. If you keep the subscription login in OpenCode, replace `credentials: opencode` with a map that omits Anthropic or selects `env` for it.
 
@@ -302,13 +305,28 @@ Only host configuration can set credential destinations. Move any project-local 
 
 ### Guest credentials
 
+Contain checks the guest login shell's `PATH` once at boot. Install clients yourself, then close all sessions and restart the image to pick up changes. Joining a running image reuses its setup. A missing client or failed OpenCode import does not block the others.
+
+| Guest client | Automatically configured credentials |
+| --- | --- |
+| OpenCode V1 and V2 (`opencode`) | Built-in and custom API keys, plus supported OpenAI OAuth logins |
+| Codex CLI (`codex`) | OpenAI API key |
+| Claude Code (`claude`) | Anthropic API key |
+| Pi (`pi`) | OpenAI, Anthropic, OpenRouter, Groq, Mistral and DeepSeek API keys |
+
+**Codex CLI:** Use the default file credential store. Contain creates a placeholder login in `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`) only if the file is absent. This supports interactive sessions and `codex exec` without replacing existing logins or editing `config.toml`. The placeholder can remain on disk after disabling integration and has no value outside the proxy. Contain sets `CODEX_CA_CERTIFICATE` to the public image CA unless already configured. WebSocket upgrades are blocked; Codex must support HTTP fallback for the Responses API.
+
+**Claude Code and Pi:** Contain sets the corresponding API key variables listed above to placeholders, leaving existing guest variables and credential files alone. Claude Code may ask you to approve `ANTHROPIC_API_KEY` on first use. Pi can use a saved login in preference to an environment variable. Choose a compatible provider and model, for example `pi --provider openai --model gpt-5.4`. Only OpenCode receives automatic setup for custom providers and OAuth.
+
+Use `contain --plain` to repair a guest installation. Shared images still attempt setup for later joins. `--temporary` discards guest changes on exit; `--plain --temporary` skips client setup. The configured network and interception policies still apply.
+
+#### OpenCode
+
 When `opencode` is on the guest login shell's `PATH`, Contain uses V2's `auth import` to create synthetic accounts labeled `Contain`. A fresh image needs one import for all providers. Contain preserves existing guest accounts and active selections. If another account is active for the same provider, use `opencode auth switch` to select `Contain`. The proxy still uses the host's active account for approved requests.
 
 At boot, Contain checks a small marker in the guest OpenCode data directory. Changing host accounts or sign-in methods, replacing the guest database or losing the marker triggers reconciliation. Token refreshes and joining a running image do not. To recover after manually deleting a placeholder inside OpenCode, remove `~/.local/share/opencode/.contain-auth` in the guest (or `$XDG_DATA_HOME/opencode/.contain-auth`) and restart the image. A temporary image discards its changes on exit.
 
-If provisioning fails, use `contain --plain` to repair the guest installation. A VM started with `--plain` still attempts provisioning so regular sessions can join. If that attempt fails, only plain shells can join until you close all sessions and restart the image. `--plain --temporary` skips provisioning entirely.
-
-V1 continues to receive placeholders through `OPENCODE_AUTH_CONTENT`. Images without OpenCode skip provisioning. `OPENCODE_CONFIG_CONTENT` supplies custom provider base URLs and forces HTTP for OpenAI because the proxy cannot forward WebSocket upgrades. Guest configuration files remain in effect.
+V1 continues to receive placeholders through `OPENCODE_AUTH_CONTENT`. `OPENCODE_CONFIG_CONTENT` supplies custom provider base URLs and forces HTTP for OpenAI because the proxy cannot forward WebSocket upgrades. Guest configuration files remain in effect.
 
 <details>
 <summary>Permitted credential-bearing API requests</summary>

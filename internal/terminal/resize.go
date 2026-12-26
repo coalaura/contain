@@ -236,6 +236,7 @@ func Descriptor() int {
 	}
 
 	descriptor = int(os.Stdin.Fd())
+
 	// Windows console input handles have modes but no screen-buffer size.
 	_, err = readTerminalSize(descriptor)
 	if err == nil {

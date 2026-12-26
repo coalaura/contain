@@ -15,7 +15,6 @@ import (
 
 const (
 	guestResizeCommand = "/run/contain-resize"
-	guestAuthInput     = " </run/contain-guest/auth-import.json"
 	guestHelperCommand = "mkdir -p /run/contain-guest && mount -t virtiofs -o ro contain_guest /run/contain-guest && cp /run/contain-guest/cache.json /run/contain-cache.json && cp /run/contain-guest/tmp.json /run/contain-tmp.json && cp /run/contain-guest/resize /run/contain-resize && chmod 700 /run/contain-resize"
 	guestHelperCleanup = "umount /run/contain-guest && rmdir /run/contain-guest && " + guestResizeCommand + " --session-detach contain_guest"
 )
@@ -37,23 +36,12 @@ var guestSnapshotScript []byte
 //go:embed guest/resize
 var guestResizeBinary []byte
 
-func initializeGuestNetwork(ctx context.Context, con *console) error {
+func initializeGuestNetwork(ctx context.Context, con *console, credentials guestCredentials) error {
 	mode := config.Machine.Network.Mode
 	command := "bash /run/contain-guest/network.sh " + shellQuote(mode)
 
-	if config.Machine.Network.InspectHTTPS() {
-		if !session.plain {
-			command += " && " + guestResizeCommand + " --opencode" + guestAuthInput
-		} else if imageOwner != nil {
-			// A shared VM can receive regular joins. Try once before any session
-			// starts, but keep a broken CLI from blocking the recovery shell.
-			output, err := con.runShellOutput(ctx, "if "+guestResizeCommand+" --opencode-timeout"+guestAuthInput+"; then echo ready; fi")
-			if err != nil {
-				return fmt.Errorf("check guest OpenCode credentials: %w", err)
-			}
-
-			imageOwner.authFailed = string(output) != "ready"
-		}
+	if credentials.command != "" {
+		command += " && " + credentials.command
 	}
 
 	command += " && " + guestHelperCleanup
@@ -78,7 +66,7 @@ func initializeGuestNetwork(ctx context.Context, con *console) error {
 	return nil
 }
 
-func prepareGuestHelper(imageDirectory string, publicCA, imports []byte, cacheMaintained bool, mounts []sessionwire.Mount) (string, error) {
+func prepareGuestHelper(imageDirectory string, publicCA []byte, credentials guestCredentials, cacheMaintained bool, mounts []sessionwire.Mount) (string, error) {
 	cacheConfig, err := json.Marshal(cache.StartupConfig{Config: config.Machine.Cache, Maintained: cacheMaintained})
 	if err != nil {
 		return "", fmt.Errorf("encode cache policy: %w", err)
@@ -97,7 +85,10 @@ func prepareGuestHelper(imageDirectory string, publicCA, imports []byte, cacheMa
 	files := [...]guestFile{
 		{name: "resize", content: guestResizeBinary, mode: 0600},
 		{name: "contain.crt", content: publicCA, mode: 0644},
-		{name: "auth-import.json", content: imports, mode: 0600},
+		{name: "credentials.sh", content: guestCredentialsScript, mode: 0600},
+		{name: "auth-import.json", content: credentials.imports, mode: 0600},
+		{name: "auth.json", content: credentials.auth, mode: 0600},
+		{name: "config.json", content: credentials.configuration, mode: 0600},
 		{name: "network.sh", content: guestNetworkScript, mode: 0600},
 		{name: "snapshot.sh", content: guestSnapshotScript, mode: 0600},
 		{name: "shutdown.sh", content: guestShutdownSetupScript, mode: 0600},

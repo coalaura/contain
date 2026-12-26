@@ -295,6 +295,7 @@ func serveResize(controlPath, terminalPath string, ready *os.File) error {
 			Col: binary.LittleEndian.Uint16(frame[0:2]),
 			Row: binary.LittleEndian.Uint16(frame[2:4]),
 		}
+
 		reply[0] = 1
 
 		if size.Col == 0 && size.Row == 0 {
