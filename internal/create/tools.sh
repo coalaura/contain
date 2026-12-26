@@ -30,11 +30,11 @@ trap 'exit 143' TERM
 
 set --
 if "$tools"; then
-	set -- python3 py3-pip py3-virtualenv py3-setuptools rust cargo gcc g++ cmake git openssh sudo ca-certificates tzdata coreutils findutils grep sed gawk diffutils patch file which less tree jq fd wget openssl gnupg tar gzip bzip2 xz zstd zip unzip lsof iputils bind-tools build-base linux-headers pkgconf perl shellcheck shfmt
+	set -- python3 py3-pip py3-virtualenv py3-setuptools rust cargo gcc g++ cmake openssh sudo tzdata coreutils findutils grep sed gawk diffutils patch file which less tree jq wget openssl gnupg tar gzip bzip2 xz zstd zip unzip lsof iputils bind-tools build-base linux-headers pkgconf perl shellcheck shfmt
 fi
 
 if "$tools" || selected opencode; then
-	set -- "$@" curl libstdc++
+	set -- "$@" curl git libstdc++
 elif selected codex; then
 	set -- "$@" curl
 fi
@@ -49,8 +49,12 @@ if selected claude; then
 	set -- "$@" claude-code@claude
 fi
 
+if "$tools" || selected pi; then
+	set -- "$@" fd
+fi
+
 if selected pi; then
-	set -- "$@" nodejs npm
+	set -- "$@" nodejs npm ripgrep
 fi
 
 printf '\nInstalling Alpine packages...\n'
@@ -58,8 +62,6 @@ apk add --no-cache "$@"
 
 set --
 if "$tools"; then
-	update-ca-certificates
-
 	git config --system core.autocrlf input
 	git config --system core.untrackedCache true
 	git config --system diff.renames true
