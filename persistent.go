@@ -86,6 +86,7 @@ type imageSession struct {
 	events        chan sessionwire.Frame
 	cleaned       chan sessionwire.Frame
 	stop          chan struct{}
+	graceful      bool
 	stopDeadline  time.Time
 	once          sync.Once
 	ports         []int
@@ -116,8 +117,9 @@ func (writer deadlineWriter) Write(data []byte) (int, error) {
 	return writer.conn.Write(data)
 }
 
-func (client *imageSession) close() {
+func (client *imageSession) close(graceful bool) {
 	client.once.Do(func() {
+		client.graceful = graceful
 		client.stopDeadline = time.Now().Add(sessionCleanupGrace)
 		close(client.stop)
 	})
@@ -380,7 +382,11 @@ func (owner *imageSupervisor) runSession(client *imageSession, request *joinRequ
 		client.temporary = ""
 
 		client.output.Write(sessionwire.Frame{Kind: "error", Error: err.Error()})
-		owner.guest.Write(sessionwire.Frame{Kind: "discard", ID: client.id, Mounts: client.mounts})
+		client.close(false)
+	}
+
+	if channelClosed(client.stop) {
+		err = owner.guest.Write(sessionwire.Frame{Kind: "discard", ID: client.id, Mounts: client.mounts})
 	} else {
 		err = owner.guest.Write(sessionwire.Frame{
 			Kind:        "open",
@@ -398,7 +404,7 @@ func (owner *imageSupervisor) runSession(client *imageSession, request *joinRequ
 	}
 
 	if err != nil {
-		client.close()
+		client.close(false)
 	}
 
 	return owner.waitSession(client, terminalLog)
@@ -422,7 +428,7 @@ func (owner *imageSupervisor) waitSession(client *imageSession, terminalLog io.W
 			writeErr := client.output.Write(event)
 			if writeErr != nil {
 				deliveryErr = fmt.Errorf("deliver session output: %w", writeErr)
-				client.close()
+				client.close(false)
 			}
 		case event := <-client.cleaned:
 			return event, deliveryErr
@@ -430,7 +436,7 @@ func (owner *imageSupervisor) waitSession(client *imageSession, terminalLog io.W
 			stop = nil
 			client.output.Output = deadlineWriter{conn: client.conn, deadline: client.stopDeadline}
 
-			err := owner.guest.Write(sessionwire.Frame{Kind: "close", ID: client.id})
+			err := owner.guest.Write(sessionwire.Frame{Kind: "close", ID: client.id, Graceful: client.graceful})
 			if err != nil {
 				return sessionwire.Frame{}, errors.Join(deliveryErr, fmt.Errorf("request session cleanup: %w", err))
 			}
@@ -445,7 +451,7 @@ func (owner *imageSupervisor) waitSession(client *imageSession, terminalLog io.W
 }
 
 func (owner *imageSupervisor) receive(client *imageSession) {
-	defer client.close()
+	defer client.close(false)
 
 	for {
 		frame, err := sessionwire.Read(client.conn)
@@ -653,7 +659,7 @@ func (owner *imageSupervisor) serveGuest(reader io.Reader) error {
 			client.failure = sessionwire.ErrQueueFull
 			owner.mutex.Unlock()
 
-			client.close()
+			client.close(false)
 		}
 	}
 }

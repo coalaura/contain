@@ -129,7 +129,7 @@ func (owner *imageSupervisor) stop(identifier string) error {
 
 	for id, client := range owner.sessions {
 		if waitVM || id == identifier {
-			client.close()
+			client.close(true)
 			targets = append(targets, client)
 		}
 	}

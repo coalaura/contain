@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -27,9 +28,9 @@ const (
 
 type guestSession struct {
 	command     *exec.Cmd
-	input       *os.File
 	writer      sessionwire.Writer
 	done        chan struct{}
+	ready       bool
 	closing     bool
 	queue       chan sessionwire.Frame
 	control     chan sessionwire.Frame
@@ -134,6 +135,7 @@ func (broker *guestBroker) launch(child *guestSession, frame sessionwire.Frame, 
 	command.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags: unix.CLONE_NEWNS | unix.CLONE_NEWPID | unix.CLONE_NEWIPC | unix.CLONE_NEWUTS,
 		Pdeathsig:  syscall.SIGKILL,
+		Setsid:     true,
 	}
 
 	err = command.Start()
@@ -146,25 +148,24 @@ func (broker *guestBroker) launch(child *guestSession, frame sessionwire.Frame, 
 	input.Close()
 	output.Close()
 
-	// Publish the input only after its initialization frame, so close/input cannot overtake it.
-	child.writer.Output = guestDeadlineWriter{file: writer}
-
-	err = child.writer.Write(frame)
-	if err != nil {
-		command.Process.Kill()
-	}
-
+	// Make setup cancellable before init can read the launch request.
 	broker.mutex.Lock()
 	child.command = command
-	child.input = writer
 	closing := child.closing
 	broker.mutex.Unlock()
 
 	if closing {
 		command.Process.Kill()
-	}
+	} else {
+		child.writer.Output = guestDeadlineWriter{file: writer}
 
-	go broker.forwardInput(child)
+		err = child.writer.Write(frame)
+		if err != nil {
+			command.Process.Kill()
+		} else {
+			go broker.forwardInput(child)
+		}
+	}
 
 	var (
 		finished    bool
@@ -180,6 +181,13 @@ func (broker *guestBroker) launch(child *guestSession, frame sessionwire.Frame, 
 		}
 
 		event.ID = frame.ID
+
+		if event.Kind == "ready" {
+			broker.mutex.Lock()
+			child.ready = true
+			broker.mutex.Unlock()
+		}
+
 		if event.Kind == "finished" {
 			*status = event.Status
 
@@ -226,7 +234,7 @@ func (broker *guestBroker) launch(child *guestSession, frame sessionwire.Frame, 
 		inputErr := child.failure
 		broker.mutex.Unlock()
 
-		if err != nil && !errors.Is(err, io.EOF) {
+		if err != nil && !errors.Is(err, io.EOF) && (!closing || !errors.Is(err, unix.EPIPE)) {
 			deliveryErr = errors.Join(deliveryErr, fmt.Errorf("read session output: %w", err))
 		}
 
@@ -265,9 +273,16 @@ func (broker *guestBroker) deliver(frame sessionwire.Frame) {
 			return
 		}
 
-		// Bound shutdown even if init is stuck in setup or its input pipe is full.
 		process := child.command.Process
 
+		if !child.ready {
+			// Init does not read control frames until the workload is running.
+			process.Kill()
+
+			return
+		}
+
+		// Bound shutdown even if init's input pipe is full.
 		time.AfterFunc(sessionStopGrace, func() {
 			process.Kill()
 		})
@@ -482,6 +497,13 @@ func sessionInit() (result error) {
 	}
 
 	err = command.Start()
+
+	if request.Interactive {
+		// Closing the PTY master hangs up init. Wait until after Start so
+		// the workload keeps its usual SIGHUP disposition.
+		signal.Ignore(syscall.SIGHUP)
+	}
+
 	if err != nil {
 		return err
 	}
@@ -506,11 +528,12 @@ func sessionInit() (result error) {
 		go forwardGuestOutput(streams.stderr, "stderr", false, output, readDone)
 	}
 
-	go streams.receive(pid, request.Interactive, inputStopped)
+	go streams.receive(pid, &request, inputStopped)
 
 	var relayErr error
 
 	status := 1
+	exited := false
 
 	for {
 		var waited unix.WaitStatus
@@ -528,19 +551,28 @@ func sessionInit() (result error) {
 			return waitErr
 		}
 
+		if child == pid {
+			exited = true
+			status = waited.ExitStatus()
+
+			if waited.Signaled() {
+				status = 128 + int(waited.Signal())
+			}
+		}
+
+		if relays == nil {
+			continue
+		}
+
 		if name, relay := relays[child]; relay {
 			if waited.Signaled() {
 				relayErr = fmt.Errorf("%s terminated unexpectedly: %s", name, waited.Signal())
 			} else {
 				relayErr = fmt.Errorf("%s exited unexpectedly with status %d", name, waited.ExitStatus())
 			}
-		} else if child == pid {
-			status = waited.ExitStatus()
-
-			if waited.Signaled() {
-				status = 128 + int(waited.Signal())
-			}
-		} else {
+		} else if !exited || streams.stopping(pid) {
+			// Reap adopted jobs until the signaled groups are gone. The broker
+			// enforces the original deadline independently of the relays.
 			continue
 		}
 
