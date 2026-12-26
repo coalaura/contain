@@ -41,6 +41,17 @@ func (config Config) LoadCredentials(dataDirectory string, mounts []mount.Mount)
 
 	store := new(oauthStore)
 
+	// Read OpenCode and the rotation journal as one snapshot. On Windows,
+	// an open reader can also prevent atomic replacement of either file.
+	if selection.AllOpenCode || selection.Providers["openai"] == "opencode" {
+		lock, err := store.prepare(dataDirectory)
+		if err != nil {
+			return nil, err
+		}
+
+		defer lock.Close()
+	}
+
 	stored, err := selection.load(store)
 	if err != nil {
 		return nil, err
@@ -60,10 +71,14 @@ func (config Config) LoadCredentials(dataDirectory string, mounts []mount.Mount)
 		return nil, err
 	}
 
-	if stored["openai"].Type == "oauth" {
-		err = store.prepare(dataDirectory)
+	if stored["openai"].Type == "oauth" && store.environment == nil {
+		store.source, err = filepath.Abs(store.source)
+		if err == nil {
+			store.source, err = filepath.EvalSymlinks(store.source)
+		}
+
 		if err != nil {
-			return nil, err
+			return nil, errors.New("resolve host OAuth credential source")
 		}
 	}
 

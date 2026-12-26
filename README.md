@@ -334,9 +334,13 @@ Credential integration intercepts HTTPS for loaded providers, validates upstream
 
 Only the public per-image CA certificate is installed in the guest trust store and exposed through `NODE_EXTRA_CA_CERTS`. Its signing key stays on the host at the image's `network/ca/` directory. Guest tools with separate trust stores may need configuration.
 
-OpenAI OAuth refresh happens on the host under the same destination policy. Allow the inference domain plus `auth.openai.com`. Failed refreshes fail the request; proxied requests are not replayed. Rotated tokens are saved in private `~/.local/contain/network/auth` before updating SQLite or `auth.json`. SQLite updates require the same account to remain active with its original credential value. Rotations for `OPENCODE_AUTH_CONTENT` survive restarts for the same original value without modifying the parent environment.
+OpenAI OAuth refresh happens on the host under the same destination policy. Allow the inference domain plus `auth.openai.com`. Failed refreshes fail the request; proxied requests are not replayed. Rotated tokens are saved in private `~/.local/contain/network/auth` before updating SQLite or `auth.json`. SQLite updates require the same account to remain active with its original credential value.
 
-Images share a private rotation journal with separate entries for up to 32 logins. If a refresh could exceed that count or the 1 MiB file limit, Contain refuses the refresh and keeps all entries. Stop all Contain sessions before removing entries for logins you no longer use. Host OpenCode does not share Contain's refresh lock: avoid concurrent refreshes and restart Contain after changing accounts. Persistent `lock` files are not indicators of an active session.
+For `OPENCODE_AUTH_CONTENT`, keep supplying the original refresh token. Contain saves rotations across restarts without changing the parent environment. A different refresh token selects a separate login and cannot join a running VM even if the account is the same.
+
+Images share a private rotation journal with up to 32 entries. After confirming writeback, Contain can reuse a superseded entry when host OpenCode refreshes the same account. Environment logins, pending writebacks and older entries without proof of writeback stay protected. If a refresh could exceed the entry count or the 1 MiB file limit, Contain refuses it before sending the refresh token. Stop all Contain sessions before removing entries for logins you no longer use.
+
+Host OpenCode does not share Contain's refresh lock: avoid concurrent refreshes and restart Contain after changing accounts. Persistent `lock` files are not indicators of an active session.
 
 ## Image management
 

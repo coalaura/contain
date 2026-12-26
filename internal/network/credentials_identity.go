@@ -31,6 +31,12 @@ func (credentials *Credentials) CompatibilityKey() ([32]byte, error) {
 
 		store := provider.oauth.store
 
+		// An environment login is immutable for the VM's lifetime. Pin its
+		// original refresh token only in this host-side compatibility hash.
+		if store.environment != nil {
+			identity.Keys[provider.name] = store.environment.Refresh
+		}
+
 		identity.AccountID = provider.oauth.identity
 		identity.ClientID = store.accounts[provider.name].clientID
 		identity.Source = store.source
