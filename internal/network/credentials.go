@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/coalaura/contain/internal/mount"
 	"github.com/coalaura/contain/internal/opencode"
 )
 
@@ -24,7 +25,7 @@ type Credentials struct {
 	OpenCode  opencode.Guest
 }
 
-func (config Config) LoadCredentials(dataDirectory string) (*Credentials, error) {
+func (config Config) LoadCredentials(dataDirectory string, mounts []mount.Mount) (*Credentials, error) {
 	selection := config.Credentials
 
 	err := selection.validate()
@@ -46,9 +47,22 @@ func (config Config) LoadCredentials(dataDirectory string) (*Credentials, error)
 	credentials := &Credentials{providers: make([]networkProvider, 0, len(stored))}
 	accounts := make([]opencode.Account, 0, len(stored))
 
-	baseURLs, err := loadOpenCodeBaseURLs(stored)
+	var workspace string
+
+	if len(mounts) != 0 {
+		workspace = mounts[0].HostPath
+	}
+
+	baseURLs, err := loadOpenCodeBaseURLs(stored, workspace)
 	if err != nil {
 		return nil, err
+	}
+
+	if stored["openai"].Type == "oauth" {
+		err = store.prepare(dataDirectory)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	for name, auth := range stored {
@@ -68,17 +82,10 @@ func (config Config) LoadCredentials(dataDirectory string) (*Credentials, error)
 		account := store.accounts[name]
 		if provider.oauth != nil && account.method == "" {
 			account.method = "chatgpt-browser"
-			account.id = store.accountID
+			account.id = provider.oauth.identity
 		}
 
 		accounts = append(accounts, opencode.Account{Provider: name, ID: account.id, Method: account.method, BaseURL: baseURL})
-	}
-
-	if stored["openai"].Type == "oauth" {
-		err = store.prepare(dataDirectory)
-		if err != nil {
-			return nil, err
-		}
 	}
 
 	credentials.OpenCode, err = opencode.Configure(accounts)

@@ -165,10 +165,24 @@ func authorizeProvider(name string, auth networkAuth, baseURL string, store *oau
 			return networkProvider{}, errors.New("invalid OpenAI OAuth credentials; log in again on the host")
 		}
 
-		auth.AccountID = auth.resolvedAccountID()
-		store.accountID = auth.AccountID
+		rotations, err := store.rotations()
+		if err != nil {
+			return networkProvider{}, err
+		}
 
-		provider.oauth = &oauthCredential{auth: auth, store: store, gate: make(chan struct{}, 1)}
+		rotation, _, err := store.resolveOAuth(auth, rotations[name])
+		if err != nil {
+			return networkProvider{}, err
+		}
+
+		// Pin the account now, but recheck the host login under the rotation lock before first use.
+		provider.oauth = &oauthCredential{
+			identity: rotation.identity(),
+			auth:     networkAuth{AccountID: rotation.Auth.AccountID},
+			store:    store,
+			gate:     make(chan struct{}, 1),
+		}
+
 		provider.codex = store.accounts[name].clientID == ""
 	case "api":
 		if !validCredentialToken(auth.Key) {

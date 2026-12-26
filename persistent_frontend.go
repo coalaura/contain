@@ -22,7 +22,7 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 		result = errors.Join(result, ctx.Err())
 	}()
 
-	signature, err := persistentSignature(snapshots)
+	signature, err := persistentSignature(mounts, snapshots)
 	if err != nil {
 		return err
 	}

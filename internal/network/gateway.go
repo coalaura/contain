@@ -57,7 +57,7 @@ type Gateway struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	policy       *networkPolicy
-	oauthBackoff map[string]oauthBackoff
+	oauthBackoff oauthBackoff
 	dnsQueries   map[string]*dnsQueryFlight
 	dnsRequests  chan struct{}
 	dnsBuffers   chan []byte

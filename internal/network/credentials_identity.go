@@ -16,8 +16,6 @@ type credentialIdentity struct {
 }
 
 func (credentials *Credentials) CompatibilityKey() ([32]byte, error) {
-	// Refresh/access tokens rotate while a VM is running. Compare policy and
-	// known account identities, never transient tokens or guest placeholders alone.
 	identity := credentialIdentity{
 		Keys:     make(map[string]string, len(credentials.providers)),
 		OpenCode: credentials.OpenCode,
@@ -33,7 +31,7 @@ func (credentials *Credentials) CompatibilityKey() ([32]byte, error) {
 
 		store := provider.oauth.store
 
-		identity.AccountID = store.accountID
+		identity.AccountID = provider.oauth.identity
 		identity.ClientID = store.accounts[provider.name].clientID
 		identity.Source = store.source
 	}

@@ -17,10 +17,10 @@ const (
 type oauthFailure string
 
 type oauthCredential struct {
-	auth   networkAuth
-	store  *oauthStore
-	gate   chan struct{}
-	loaded bool
+	identity string
+	auth     networkAuth
+	store    *oauthStore
+	gate     chan struct{}
 }
 
 type oauthBackoff struct {
@@ -46,12 +46,19 @@ func (failure oauthFailure) Error() string {
 	return string(failure)
 }
 
-func (auth networkAuth) resolvedAccountID() string {
-	if auth.AccountID != "" {
-		return auth.AccountID
+func (auth *networkAuth) checkAccount(token string) error {
+	account := oauthAccountID(token)
+	if account == "" {
+		return nil
 	}
 
-	return oauthAccountID(auth.Access)
+	if auth.AccountID != "" && auth.AccountID != account {
+		return errOAuthAccountChanged
+	}
+
+	auth.AccountID = account
+
+	return nil
 }
 
 func (credential *oauthCredential) authorization(ctx context.Context, name string, gateway *Gateway) (networkAuth, error) {
@@ -62,6 +69,8 @@ func (credential *oauthCredential) authorization(ctx context.Context, name strin
 		}()
 	case <-ctx.Done():
 		return networkAuth{}, ctx.Err()
+	case <-gateway.ctx.Done():
+		return networkAuth{}, gateway.ctx.Err()
 	}
 
 	if ctx.Err() != nil {
@@ -73,40 +82,25 @@ func (credential *oauthCredential) authorization(ctx context.Context, name strin
 	}
 
 	// Another session may have refreshed the credential during this one's backoff.
-	if credential.loaded && oauthFresh(credential.auth) {
+	if oauthFresh(credential.auth) {
 		return credential.auth, nil
 	}
 
-	// Provider gates serialize refreshes across sessions. Different providers
-	// can still access the same gateway's backoff map concurrently.
-	gateway.mutex.Lock()
-	backoff := gateway.oauthBackoff[name]
-	gateway.mutex.Unlock()
-
-	if time.Now().Before(backoff.retryAfter) {
-		return networkAuth{}, backoff.failure
+	// The single OpenAI credential gate also serializes each gateway's backoff.
+	if time.Now().Before(gateway.oauthBackoff.retryAfter) {
+		return networkAuth{}, gateway.oauthBackoff.failure
 	}
 
-	auth, err := credential.store.authorization(ctx, name, gateway)
+	auth, err := credential.loadAuthorization(ctx, name, gateway)
 	if err != nil {
-		// Refresh uses this session's DNS grants and sockets. Keep backoff
-		// local even when a transport error hides the cancellation cause.
 		if ctx.Err() == nil && gateway.ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			gateway.mutex.Lock()
-
-			if gateway.oauthBackoff == nil {
-				gateway.oauthBackoff = make(map[string]oauthBackoff, 2)
-			}
-
-			gateway.oauthBackoff[name] = oauthBackoff{retryAfter: time.Now().Add(30 * time.Second), failure: err}
-			gateway.mutex.Unlock()
+			gateway.oauthBackoff = oauthBackoff{retryAfter: time.Now().Add(30 * time.Second), failure: err}
 		}
 
 		return networkAuth{}, err
 	}
 
 	credential.auth = auth
-	credential.loaded = true
 
 	return auth, nil
 }

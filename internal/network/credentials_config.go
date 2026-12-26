@@ -30,7 +30,7 @@ func (provider *openCodeProvider) decode(raw json.RawMessage) error {
 	return json.Unmarshal(raw, provider)
 }
 
-func loadOpenCodeBaseURLs(stored map[string]networkAuth) (map[string]string, error) {
+func loadOpenCodeBaseURLs(stored map[string]networkAuth, workspace string) (map[string]string, error) {
 	var baseURLs map[string]string
 
 	for name, auth := range stored {
@@ -54,9 +54,11 @@ func loadOpenCodeBaseURLs(stored map[string]networkAuth) (map[string]string, err
 		return nil, err
 	}
 
-	workspace, err := canonicalNetworkPath(".")
-	if err != nil {
-		return nil, err
+	if workspace != "" {
+		workspace, err = canonicalNetworkPath(workspace)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	paths, override := openCodeConfigPaths(home)
@@ -94,12 +96,12 @@ func openCodeConfigPaths(home string) ([2]string, string) {
 
 func mergeOpenCodeBaseURLs(baseURLs map[string]string, filename, workspace string, required bool) error {
 	// A relative override or a symlink into the checkout gives the project control of the destination.
-	if !filepath.IsAbs(filename) || networkPathsContain(workspace, filename) {
+	if !filepath.IsAbs(filename) || workspace != "" && networkPathsContain(workspace, filename) {
 		return errors.New("custom provider destinations require absolute host OpenCode config paths outside the workspace")
 	}
 
 	resolved, err := canonicalNetworkPath(filename)
-	if err != nil || networkPathsContain(workspace, resolved) {
+	if err != nil || workspace != "" && networkPathsContain(workspace, resolved) {
 		return errors.New("cannot resolve a trusted host OpenCode config outside the workspace")
 	}
 

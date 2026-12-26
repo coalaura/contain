@@ -401,7 +401,7 @@ func run(ctx context.Context, command *cli.Command) error {
 	}
 
 	if imageOwner != nil {
-		return runImageOwner(ctx, snapshots)
+		return runImageOwner(ctx, mounts, snapshots)
 	}
 
 	if !temporary {

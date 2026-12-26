@@ -16,7 +16,6 @@ import (
 type oauthStore struct {
 	directory   string
 	source      string
-	accountID   string
 	environment map[string]json.RawMessage
 	accounts    map[string]openCodeAccount
 }
@@ -24,8 +23,18 @@ type oauthStore struct {
 type oauthRotation struct {
 	Source   string      `json:"source"`
 	ID       string      `json:"id,omitempty"`
+	Login    string      `json:"login,omitempty"`
 	Original string      `json:"original"`
 	Auth     networkAuth `json:"auth"`
+}
+
+func (rotation *oauthRotation) identity() string {
+	if rotation.Login != "" {
+		// NUL cannot occur in an account ID.
+		return "\x00" + rotation.Login
+	}
+
+	return rotation.Auth.AccountID
 }
 
 func (store *oauthStore) loadOpenCode(selection CredentialSelection) (map[string]networkAuth, error) {
@@ -111,13 +120,66 @@ func (store *oauthStore) prepare(dataDirectory string) error {
 	return nil
 }
 
-func (store *oauthStore) authorization(ctx context.Context, name string, gateway *Gateway) (networkAuth, error) {
+func (store *oauthStore) resolveOAuth(original networkAuth, saved oauthRotation) (oauthRotation, bool, error) {
+	current := oauthRotation{
+		Source:   store.source,
+		ID:       store.accounts["openai"].id,
+		Original: oauthFingerprint(original),
+		Auth:     original,
+	}
+
+	err := current.Auth.checkAccount(original.Access)
+	if err != nil {
+		return oauthRotation{}, false, err
+	}
+
+	sameSource := saved.Source == current.Source && saved.ID == current.ID
+	replay := sameSource && saved.Original == current.Original
+
+	// After writeback, carry forward only the stable login identity. Without
+	// an account ID the refresh token must still belong to the same rotation.
+	sameAccount := current.Auth.AccountID == saved.Auth.AccountID && (current.Auth.AccountID != "" || original.Refresh == saved.Auth.Refresh)
+	if sameSource && (replay || sameAccount) {
+		current.Login = saved.Login
+	}
+
+	if current.Login == "" && current.Auth.AccountID == "" {
+		// Keep the initial login stable even when a refresh later reveals its account.
+		digest := sha256.Sum256([]byte(original.Refresh))
+		current.Login = hex.EncodeToString(digest[:])
+	}
+
+	if !replay {
+		return current, false, nil
+	}
+
+	if !validOAuthAuth(saved.Auth) {
+		return oauthRotation{}, false, errors.New("invalid saved host OAuth rotation")
+	}
+
+	err = saved.Auth.checkAccount(saved.Auth.Access)
+	if err != nil {
+		return oauthRotation{}, false, err
+	}
+
+	if current.Auth.AccountID != "" && current.Auth.AccountID != saved.Auth.AccountID {
+		return oauthRotation{}, false, errOAuthAccountChanged
+	}
+
+	current.Auth = saved.Auth
+
+	return current, true, nil
+}
+
+func (credential *oauthCredential) loadAuthorization(ctx context.Context, name string, gateway *Gateway) (networkAuth, error) {
 	if name != "openai" {
 		return networkAuth{}, errors.New("unsupported OAuth provider")
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+
+	store := credential.store
 
 	lock, err := lockOAuthStore(ctx, filepath.Join(store.directory, "lock"))
 	if err != nil {
@@ -135,51 +197,42 @@ func (store *oauthStore) authorization(ctx context.Context, name string, gateway
 		return networkAuth{}, errors.New("host OAuth credentials changed or are invalid; restart contain after signing in")
 	}
 
-	if original.resolvedAccountID() != store.accountID {
-		return networkAuth{}, errOAuthAccountChanged
-	}
-
 	rotations, err := store.rotations()
 	if err != nil {
 		return networkAuth{}, err
 	}
 
-	// Keep the raw login for journal matching and compare-and-swap writeback.
-	loaded := original
-	loaded.AccountID = store.accountID
+	saved := rotations[name]
 
-	auth := loaded
-	account := store.accounts[name]
+	rotation, replay, err := store.resolveOAuth(original, saved)
+	if err != nil {
+		return networkAuth{}, err
+	}
 
-	fingerprint := oauthFingerprint(original)
-	rotation := rotations[name]
-
-	if rotation.Source == store.source && rotation.ID == account.id && rotation.Original == fingerprint {
-		if !validOAuthAuth(rotation.Auth) {
-			return networkAuth{}, errors.New("invalid saved host OAuth rotation")
-		}
-
-		auth = rotation.Auth
-		auth.AccountID = auth.resolvedAccountID()
-
-		if store.accountID != "" && auth.AccountID != store.accountID {
-			return networkAuth{}, errOAuthAccountChanged
-		}
+	auth := rotation.Auth
+	if rotation.identity() != credential.identity || credential.auth.AccountID != "" && auth.AccountID != credential.auth.AccountID {
+		return networkAuth{}, errOAuthAccountChanged
 	}
 
 	_, retired := rotations["anthropic"]
 
 	refresh := !oauthFresh(auth)
 	if refresh {
-		auth, err = gateway.refreshOpenAI(ctx, account.clientID, auth)
+		auth, err = gateway.refreshOpenAI(ctx, store.accounts[name].clientID, auth)
 		if err != nil {
 			return networkAuth{}, err
 		}
 
-		rotations[name] = oauthRotation{Source: store.source, ID: account.id, Original: fingerprint, Auth: auth}
+		rotation.Auth = auth
 	}
 
-	if refresh || retired {
+	// Upgrade a pending rotation from before the journal tracked unresolved logins.
+	update := refresh || replay && rotation.Login != saved.Login
+	if update {
+		rotations[name] = rotation
+	}
+
+	if update || retired {
 		delete(rotations, "anthropic")
 
 		// Journal the rotated token before updating OpenCode, so a failed writeback
@@ -190,7 +243,7 @@ func (store *oauthStore) authorization(ctx context.Context, name string, gateway
 		}
 	}
 
-	if store.environment == nil && auth != loaded {
+	if store.environment == nil && (refresh || replay && auth != original) {
 		if store.accounts != nil {
 			err = store.persistDatabaseOAuth(ctx, name, raw, auth)
 		} else {

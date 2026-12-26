@@ -150,27 +150,21 @@ func decodeOAuthRefresh(reader io.Reader, codex bool, previous networkAuth) (net
 		previous.Refresh = response.RefreshToken
 	}
 
-	previous.AccountID = previous.resolvedAccountID()
-
-	account := oauthAccountID(response.AccessToken)
-
-	if codex {
-		identity := oauthAccountID(response.IDToken)
-		if identity != "" {
-			if account != "" && account != identity {
-				return networkAuth{}, errOAuthAccountChanged
-			}
-
-			account = identity
-		}
+	err = previous.checkAccount(previous.Access)
+	if err != nil {
+		return networkAuth{}, err
 	}
 
-	if account != "" {
-		if previous.AccountID != "" && previous.AccountID != account {
-			return networkAuth{}, errOAuthAccountChanged
-		}
+	err = previous.checkAccount(response.AccessToken)
+	if err != nil {
+		return networkAuth{}, err
+	}
 
-		previous.AccountID = account
+	if codex {
+		err = previous.checkAccount(response.IDToken)
+		if err != nil {
+			return networkAuth{}, err
+		}
 	}
 
 	previous.Access = response.AccessToken

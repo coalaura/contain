@@ -174,7 +174,7 @@ func (store *oauthStore) persistDatabaseOAuth(ctx context.Context, name string, 
 	// Compare the entire original value and the active account in the same statement.
 	// Never hold a SQLite write lock across the provider request.
 	query := `UPDATE credential SET value = json_set(
-		CASE WHEN ? = '' THEN value ELSE json_set(value, '$.metadata.accountID', ?) END,
+		CASE WHEN ? = '' THEN value ELSE json_patch(value, json_object('metadata', json_object('accountID', ?))) END,
 		'$.access', ?, '$.refresh', ?, '$.expires', ?
 	), time_updated = ? WHERE id = ? AND value = CAST(? AS TEXT) AND id = (` + activeOpenCodeAccount + `)`
 

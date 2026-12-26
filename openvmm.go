@@ -207,7 +207,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	if imageOwner != nil {
 		credentials = imageOwner.credentials
 	} else {
-		credentials, err = config.Machine.Network.LoadCredentials(paths.DataDirectory)
+		credentials, err = config.Machine.Network.LoadCredentials(paths.DataDirectory, mounts)
 		if err != nil {
 			return err
 		}

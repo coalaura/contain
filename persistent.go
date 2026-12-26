@@ -658,8 +658,8 @@ func initializeImageSupervisor() error {
 	return nil
 }
 
-func persistentSignature(snapshots []snapshot.Snapshot) (string, error) {
-	credentials, err := config.Machine.Network.LoadCredentials(paths.DataDirectory)
+func persistentSignature(mounts []mount.Mount, snapshots []snapshot.Snapshot) (string, error) {
+	credentials, err := config.Machine.Network.LoadCredentials(paths.DataDirectory, mounts)
 	if err != nil {
 		return "", err
 	}
@@ -716,7 +716,7 @@ func persistentEndpoint() (string, error) {
 	return endpoint, err
 }
 
-func runImageOwner(ctx context.Context, snapshots []snapshot.Snapshot) error {
+func runImageOwner(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot) error {
 	var err error
 
 	for index := range snapshots {
@@ -726,7 +726,7 @@ func runImageOwner(ctx context.Context, snapshots []snapshot.Snapshot) error {
 		}
 	}
 
-	imageOwner.signature, err = persistentSignature(snapshots)
+	imageOwner.signature, err = persistentSignature(mounts, snapshots)
 	if err != nil {
 		return err
 	}
