@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	appconfig "github.com/coalaura/contain/internal/config"
@@ -39,11 +40,15 @@ func create(ctx context.Context, command *cli.Command) error {
 		return fmt.Errorf("--size: %w", err)
 	}
 
-	kernel := command.String("kernel")
+	install := imagecreate.Installation{
+		Kernel: command.String("kernel"),
+		Tools:  command.Bool("tools"),
+		Agents: command.StringSlice("agents"),
+	}
 
-	err = imagecreate.ValidateKernel(kernel)
+	err = install.Validate()
 	if err != nil {
-		return fmt.Errorf("--kernel: %w", err)
+		return err
 	}
 
 	start := time.Now()
@@ -96,7 +101,7 @@ func create(ctx context.Context, command *cli.Command) error {
 
 	log.Subf("Installer log: %s\n", output.Name())
 
-	err = buildAlpine(ctx, staging, size, kernel, command.Bool("tools"), output)
+	err = buildAlpine(ctx, staging, size, install, output)
 	if err != nil {
 		fmt.Fprintln(output, err)
 	}
@@ -134,7 +139,7 @@ func create(ctx context.Context, command *cli.Command) error {
 	return nil
 }
 
-func buildAlpine(ctx context.Context, directory string, size int64, kernel string, tools bool, output io.Writer) error {
+func buildAlpine(ctx context.Context, directory string, size int64, install imagecreate.Installation, output io.Writer) error {
 	machine := appconfig.Default().Machine
 
 	machine.Disk = filepath.Join(directory, "disk.raw")
@@ -150,19 +155,23 @@ func buildAlpine(ctx context.Context, directory string, size int64, kernel strin
 
 	marker := "__CONTAIN_INSTALL_" + rand.Text() + ":"
 
-	err = imagecreate.AppendInstaller(machine.Initrd, baseURL, marker, kernel, tools, publicCA)
+	err = imagecreate.AppendInstaller(machine.Initrd, baseURL, marker, install, publicCA)
 	if err != nil {
 		return fmt.Errorf("prepare installer initramfs: %w", err)
 	}
 
-	if tools {
+	if install.Tools {
 		log.Subln("Including common development tools and dependencies.")
+	}
+
+	if len(install.Agents) > 0 {
+		log.Subf("Installing coding agents: %s.\n", strings.Join(install.Agents, ", "))
 	}
 
 	timer := log.NewTimer(time.Millisecond)
 	defer timer.Done()
 
-	timer.Stepf("Installing Alpine with linux-%s in OpenVMM...", kernel)
+	timer.Stepf("Installing Alpine with linux-%s in OpenVMM...", install.Kernel)
 
 	err = installAlpine(ctx, &machine, modloop, marker, output)
 	if err != nil {

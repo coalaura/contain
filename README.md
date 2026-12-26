@@ -26,7 +26,7 @@ contain create --tools
 contain --shell
 ```
 
-Image creation requires an amd64 host and internet access. `--tools` adds common development tools; omit it for a smaller Alpine installation. The default image is `alpine`, with guest login `root` / `alpine`.
+Image creation requires an amd64 host and internet access. `--tools` adds common development tools. To also install coding agents, use `contain create --tools --agents opencode,codex,claude,pi`. The default image is `alpine`, with guest login `root` / `alpine`.
 
 Your project appears at `/workspace/{basename}`, writable by default. Exit with `exit` or Ctrl+D. Normal sessions initially deny network access; add destinations under [networking](#networking-and-port-publishing) as needed.
 
@@ -366,6 +366,8 @@ Images live in `~/.local/contain/images/<name>/`. Select one with `--image NAME`
 
 ```sh
 contain create                       # default alpine image, 16 GiB
+contain create --image chat --agents codex,pi
+contain --image chat --run "codex --version"
 contain create --image dev --size 16G --tools
 contain --image dev --shell
 contain list
@@ -385,6 +387,8 @@ contain remove dev                   # requires typing dev to confirm
 | `remove NAME`        | Permanently delete the entire image directory, including disk, boot files and CA, after exact-name confirmation.                                                                                                                                    |
 
 Creation always includes Bash, CA certificates and `iproute2`. `--tools` adds Python, Rust/Cargo, C/C++ build tools, Git, shell utilities and [Tap](https://github.com/coalaura/tap), which installs Go, PACE, Zig, Bun, builder, vet and ffwebp. Disk sizes accept bytes or binary `K`, `M`, `G`, `T` suffixes, with a 512 MiB minimum and 4096-byte alignment; resize size is the new total, not an increment.
+
+`--agents` accepts a comma-separated list with or without `--tools`: `opencode` (OpenCode via Tap's musl variant), `codex` (Codex CLI), `claude` (Claude Code from Anthropic's stable APK repository) and `pi` (Pi via Node.js and npm). Omit it to install no agents. Installation leaves the startup command unchanged and never copies host credentials into the image. Configure [credential integration](#credential-integration) separately for sessions.
 
 **Create, resize and repair require an amd64 host, a CGO build of Contain and host/guest internet access. They use unrestricted provisioning/recovery networking, outside normal-session rules.** Resize/repair use an independent recovery environment and need neither session configuration nor working image boot files. List/remove also need no VM or configuration.
 

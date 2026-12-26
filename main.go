@@ -24,7 +24,7 @@ import (
 
 const (
 	defaultDiskSize = "16G"
-	createUsage     = "contain create [--image NAME] [--size " + defaultDiskSize + "] [--kernel lts|virt|stable] [--tools]"
+	createUsage     = "contain create [--image NAME] [--size " + defaultDiskSize + "] [--kernel lts|virt|stable] [--tools] [--agents NAME[,NAME...]]"
 )
 
 var (
@@ -156,6 +156,11 @@ func main() {
 						Name:    "tools",
 						Aliases: []string{"t"},
 						Usage:   "Install common development tools and dependencies in the image",
+					},
+					&cli.StringSliceFlag{
+						Name:   "agents",
+						Usage:  "Install coding agents (comma-separated: opencode, codex, claude, pi); works with or without --tools",
+						Config: cli.StringConfig{TrimSpace: true},
 					},
 				},
 				Action: create,

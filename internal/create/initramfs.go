@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -21,8 +22,8 @@ var installerScript string
 //go:embed tools.sh
 var toolsScript string
 
-func AppendInstaller(path, repository, marker, kernel string, tools bool, publicCA []byte) error {
-	files, err := installerFiles(repository, marker, kernel, tools, publicCA)
+func AppendInstaller(path, repository, marker string, install Installation, publicCA []byte) error {
+	files, err := installerFiles(repository, marker, install, publicCA)
 	if err != nil {
 		return err
 	}
@@ -62,16 +63,17 @@ func appendInitramfs(path string, files []initramfsEntry) error {
 	return output.Close()
 }
 
-func installerFiles(repository, marker, kernel string, tools bool, publicCA []byte) ([]initramfsEntry, error) {
-	err := ValidateKernel(kernel)
+func installerFiles(repository, marker string, install Installation, publicCA []byte) ([]initramfsEntry, error) {
+	// Only allow listed kernel and agent names into the shell scripts.
+	err := install.Validate()
 	if err != nil {
 		return nil, err
 	}
 
-	packageName := "linux-" + kernel
+	packageName := "linux-" + install.Kernel
 	repositories := repository + "/main\n" + repository + "/community\n"
 
-	if kernel == "stable" {
+	if install.Kernel == "stable" {
 		// Tag edge so the base system and tools still use the stable release.
 		packageName += "@edge"
 		repositories += "@edge " + AlpineMirror + "/edge/community\n"
@@ -80,7 +82,7 @@ func installerFiles(repository, marker, kernel string, tools bool, publicCA []by
 	// Windows checkouts can use CRLF, but Linux requires LF in the shebang.
 	script := strings.ReplaceAll(installerScript, "\r\n", "\n")
 	script = strings.ReplaceAll(script, "@STATUS_MARKER@", marker)
-	script = strings.ReplaceAll(script, "@KERNEL@", kernel)
+	script = strings.ReplaceAll(script, "@KERNEL@", install.Kernel)
 	script = strings.ReplaceAll(script, "@KERNEL_PACKAGE@", packageName)
 
 	files := make([]initramfsEntry, 0, 4)
@@ -88,8 +90,10 @@ func installerFiles(repository, marker, kernel string, tools bool, publicCA []by
 	files = append(files, initramfsEntry{name: "contain-install.sh", mode: 0100755, body: script})
 	files = append(files, initramfsEntry{name: "etc/apk/repositories", mode: 0100644, body: repositories})
 
-	if tools {
+	if install.Tools || len(install.Agents) > 0 {
 		body := strings.ReplaceAll(toolsScript, "\r\n", "\n")
+		body = strings.ReplaceAll(body, "@TOOLS@", strconv.FormatBool(install.Tools))
+		body = strings.ReplaceAll(body, "@AGENTS@", strings.Join(install.Agents, " "))
 
 		files = append(files, initramfsEntry{name: "contain-tools.sh", mode: 0100755, body: body})
 	}
