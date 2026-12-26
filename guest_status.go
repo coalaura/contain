@@ -8,6 +8,8 @@ import (
 	"strconv"
 )
 
+const interruptedStatus = 128 + 15 // SIGTERM
+
 type guestExitError int
 
 type guestStatusWriter struct {

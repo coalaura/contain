@@ -20,7 +20,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const deviceDetachTimeout = 10 * time.Second
+const (
+	sessionStopGrace    = 2 * time.Second
+	deviceDetachTimeout = 10 * time.Second
+)
 
 type guestSession struct {
 	command     *exec.Cmd
@@ -29,7 +32,7 @@ type guestSession struct {
 	done        chan struct{}
 	closing     bool
 	queue       chan sessionwire.Frame
-	resize      chan sessionwire.Frame
+	control     chan sessionwire.Frame
 	failure     error
 	cleanupSafe bool
 }
@@ -51,7 +54,7 @@ func (broker *guestBroker) start(frame sessionwire.Frame) {
 		return
 	}
 
-	child := &guestSession{done: make(chan struct{}), queue: make(chan sessionwire.Frame, 64), resize: make(chan sessionwire.Frame, 1)}
+	child := &guestSession{done: make(chan struct{}), queue: make(chan sessionwire.Frame, 64), control: make(chan sessionwire.Frame, 1)}
 	broker.sessions[frame.ID] = child
 
 	broker.mutex.Unlock()
@@ -252,23 +255,28 @@ func (broker *guestBroker) deliver(frame sessionwire.Frame) {
 	defer broker.mutex.Unlock()
 
 	child := broker.sessions[frame.ID]
-	if child == nil {
+	if child == nil || child.closing {
 		return
 	}
 
 	if frame.Kind == "close" {
 		child.closing = true
-		if child.command != nil {
-			child.command.Process.Kill()
+		if child.command == nil {
+			return
 		}
 
-		return
+		// Bound shutdown even if init is stuck in setup or its input pipe is full.
+		process := child.command.Process
+
+		time.AfterFunc(sessionStopGrace, func() {
+			process.Kill()
+		})
 	}
 
 	queue := child.queue
 
-	if frame.Kind == "resize" {
-		queue = child.resize
+	if frame.Kind == "resize" || frame.Kind == "close" {
+		queue = child.control
 
 		select {
 		case <-queue:
@@ -295,12 +303,12 @@ func (broker *guestBroker) forwardInput(child *guestSession) {
 		select {
 		case <-child.done:
 			return
-		case frame = <-child.resize:
+		case frame = <-child.control:
 		default:
 			select {
 			case <-child.done:
 				return
-			case frame = <-child.resize:
+			case frame = <-child.control:
 			case frame = <-child.queue:
 			}
 		}
@@ -313,6 +321,10 @@ func (broker *guestBroker) forwardInput(child *guestSession) {
 
 			child.command.Process.Kill()
 
+			return
+		}
+
+		if frame.Kind == "close" {
 			return
 		}
 	}
@@ -494,7 +506,7 @@ func sessionInit() (result error) {
 		go forwardGuestOutput(streams.stderr, "stderr", false, output, readDone)
 	}
 
-	go streams.receive(request.Interactive, inputStopped)
+	go streams.receive(pid, request.Interactive, inputStopped)
 
 	var relayErr error
 

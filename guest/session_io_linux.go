@@ -48,7 +48,7 @@ func (streams *sessionIO) close() {
 	streams.stderr.Close()
 }
 
-func (streams *sessionIO) receive(interactive bool, stopped chan<- error) {
+func (streams *sessionIO) receive(pid int, interactive bool, stopped chan<- error) {
 	input := make(chan sessionwire.Frame, 64)
 
 	stop := func(err error) {
@@ -78,7 +78,16 @@ func (streams *sessionIO) receive(interactive bool, stopped chan<- error) {
 		}
 
 		if frame.Kind == "close" {
-			stop(nil)
+			// The command owns a separate session. Keep its mount and network
+			// relays alive while the shell and foreground job handle SIGTERM.
+			if interactive {
+				foreground, err := unix.IoctlGetInt(int(streams.input.Fd()), unix.TIOCGPGRP)
+				if err == nil && foreground > 1 && foreground != pid {
+					unix.Kill(-foreground, unix.SIGTERM)
+				}
+			}
+
+			unix.Kill(-pid, unix.SIGTERM)
 
 			return
 		}

@@ -284,6 +284,11 @@ func (owner *imageSupervisor) exitSession(client *imageSession, event sessionwir
 	event.DiskPercent = 0
 
 	last := owner.finished(client)
+
+	if event.Status == 0 && channelClosed(client.stop) {
+		event.Status = interruptedStatus
+	}
+
 	if last {
 		select {
 		case <-owner.stopped:
@@ -854,6 +859,12 @@ func (owner *imageSupervisor) run(ctx context.Context, mounts []mount.Mount, sna
 	case <-completed:
 	case <-time.After(sessionShutdownGrace):
 		result = errors.Join(result, errors.New("session transports did not close after VM shutdown"))
+	}
+
+	// Management waits for VM cleanup. Only the command frontend should
+	// receive an interrupted exit status, including a stop before launch.
+	if temporary && result == nil && channelClosed(session.requested) {
+		return guestExitError(interruptedStatus)
 	}
 
 	return result

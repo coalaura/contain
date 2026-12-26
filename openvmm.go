@@ -373,6 +373,10 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		stopProcess()
 		<-exited
 
+		if result == nil && processErr != nil && !errors.Is(processErr, context.Canceled) {
+			result = processErr
+		}
+
 		// Run only returns once native VM execution has stopped. A gateway
 		// timeout is reportable but does not retain the image or its shares.
 		result = errors.Join(result, networkErr)
@@ -384,7 +388,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	connection, err := connectVMRPC(startupCtx, sockets.rpc, processExited)
 	if err != nil {
-		return startupError(ctx, processExited, &processErr, err)
+		return startupResult(ctx, startupCtx, startupError(ctx, processExited, &processErr, err))
 	}
 
 	client := vmrpc.New(connection)
@@ -398,7 +402,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	err = client.CallContext(startupCtx, "CreateVM", vmrpc.Bytes(1, configuration))
 	if err != nil {
-		return fmt.Errorf("create OpenVMM VM: %w", err)
+		return startupResult(ctx, startupCtx, fmt.Errorf("create OpenVMM VM: %w", err))
 	}
 
 	// Only dynamically added devices can be removed. Attach while paused so
@@ -406,13 +410,13 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	for _, share := range bootstrap {
 		err = client.CallContext(startupCtx, "AddPcieDevice", rpcAddShare(share.tag, share.tag, share.directory, true))
 		if err != nil {
-			return fmt.Errorf("attach %s device: %w", share.tag, err)
+			return startupResult(ctx, startupCtx, fmt.Errorf("attach %s device: %w", share.tag, err))
 		}
 	}
 
 	err = client.CallContext(startupCtx, "ResumeVM", nil)
 	if err != nil {
-		return err
+		return startupResult(ctx, startupCtx, err)
 	}
 
 	con, err := ConnectConsole(consoleCtx, sockets.console, output)
@@ -448,7 +452,8 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		}
 
 		if channelClosed(session.requested) {
-			result = relayTerminal(ctx, con, exited, session.stdout)
+			result = startupResult(ctx, startupCtx, result)
+			result = errors.Join(result, relayTerminal(ctx, con, exited, session.stdout))
 		} else {
 			// A failed bootstrap can leave a writable disk and active devices.
 			// Use the guest shutdown channel while it is still available.
@@ -539,7 +544,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	}
 
 	if imageOwner != nil {
-		broker, err := startSessionBroker(consoleCtx, con, sockets.sessions)
+		broker, err := startSessionBroker(startupCtx, con, sockets.sessions)
 		if err != nil {
 			return err
 		}
@@ -644,7 +649,7 @@ func connectVMRPC(ctx context.Context, address string, exited <-chan struct{}) (
 
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("OpenVMM RPC service unavailable: %w", err)
+			return nil, fmt.Errorf("OpenVMM RPC service unavailable: %w (last dial: %v)", ctx.Err(), err)
 		case <-exited:
 			return nil, err
 		case <-time.After(time.Millisecond):
@@ -767,6 +772,16 @@ func machineArgs(machine *appconfig.Machine, address string, boot machineBoot, e
 	}
 
 	return args, nil
+}
+
+// A stop cancels optional startup work while the supervisor remains alive.
+// Classify it before joining any errors from teardown.
+func startupResult(ctx, startup context.Context, err error) error {
+	if startup.Err() != nil && ctx.Err() == nil && errors.Is(err, context.Canceled) {
+		return nil
+	}
+
+	return err
 }
 
 func startupError(ctx context.Context, exited <-chan struct{}, processErr *error, err error) error {

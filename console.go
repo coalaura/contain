@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -104,6 +105,10 @@ func (c *console) readUntil(ctx context.Context, timeout time.Duration, match fu
 	for {
 		b, err := c.reader.ReadByte()
 		if err != nil {
+			if ctx.Err() != nil && errors.Is(err, os.ErrDeadlineExceeded) {
+				err = ctx.Err()
+			}
+
 			return signalNone, tail, err
 		}
 
@@ -160,6 +165,10 @@ func (c *console) send(ctx context.Context, text string) error {
 	}()
 
 	_, err = io.WriteString(c.conn, text)
+	if ctx.Err() != nil && errors.Is(err, os.ErrDeadlineExceeded) {
+		return ctx.Err()
+	}
+
 	return err
 }
 

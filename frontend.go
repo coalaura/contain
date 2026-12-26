@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coalaura/contain/internal/terminal"
@@ -108,7 +109,10 @@ func runFrontend(ctx context.Context) (result error) {
 	inputCtx, stopInput := context.WithCancel(context.Background())
 	defer stopInput()
 
-	var once sync.Once
+	var (
+		once        sync.Once
+		intentional atomic.Bool
+	)
 
 	request := func() {
 		once.Do(func() {
@@ -119,6 +123,11 @@ func runFrontend(ctx context.Context) (result error) {
 	}
 
 	defer request()
+
+	shortcut := func() {
+		intentional.Store(true)
+		request()
+	}
 
 	failures := make(chan error, 1)
 
@@ -258,10 +267,14 @@ func runFrontend(ctx context.Context) (result error) {
 			go func() {
 				defer close(inputDone)
 
-				forwardSessionInput(inputCtx, input.writer, resize, interactive, request, fail)
+				forwardSessionInput(inputCtx, input.writer, resize, interactive, shortcut, fail)
 			}()
 		case waitErr := <-exited:
 			stopInput()
+
+			if intentional.Load() && cmd.ProcessState.ExitCode() == interruptedStatus {
+				waitErr = nil
+			}
 
 			// A terminal writer may be blocked indefinitely. It must not hold up
 			// exit status propagation or terminal restoration after the VM exits.
@@ -326,7 +339,7 @@ func forwardSessionInput(ctx context.Context, output *os.File, resize *terminal.
 
 	if ctx.Err() == nil {
 		// EOF on an actual terminal is a hangup; redirected EOF only ends input.
-		request()
+		fail(errors.New("terminal input disconnected"))
 	}
 
 	cancel()
