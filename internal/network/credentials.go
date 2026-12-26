@@ -68,7 +68,7 @@ func (config Config) LoadCredentials(dataDirectory string) (*Credentials, error)
 		account := store.accounts[name]
 		if provider.oauth != nil && account.method == "" {
 			account.method = "chatgpt-browser"
-			account.id = auth.AccountID
+			account.id = store.accountID
 		}
 
 		accounts = append(accounts, opencode.Account{Provider: name, ID: account.id, Method: account.method, BaseURL: baseURL})

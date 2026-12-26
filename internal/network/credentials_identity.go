@@ -33,7 +33,7 @@ func (credentials *Credentials) CompatibilityKey() ([32]byte, error) {
 
 		store := provider.oauth.store
 
-		identity.AccountID = provider.oauth.auth.AccountID
+		identity.AccountID = store.accountID
 		identity.ClientID = store.accounts[provider.name].clientID
 		identity.Source = store.source
 	}

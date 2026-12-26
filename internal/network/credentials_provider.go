@@ -165,6 +165,9 @@ func authorizeProvider(name string, auth networkAuth, baseURL string, store *oau
 			return networkProvider{}, errors.New("invalid OpenAI OAuth credentials; log in again on the host")
 		}
 
+		auth.AccountID = auth.resolvedAccountID()
+		store.accountID = auth.AccountID
+
 		provider.oauth = &oauthCredential{auth: auth, store: store, gate: make(chan struct{}, 1)}
 		provider.codex = store.accounts[name].clientID == ""
 	case "api":

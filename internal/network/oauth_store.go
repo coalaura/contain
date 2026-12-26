@@ -16,6 +16,7 @@ import (
 type oauthStore struct {
 	directory   string
 	source      string
+	accountID   string
 	environment map[string]json.RawMessage
 	accounts    map[string]openCodeAccount
 }
@@ -134,12 +135,20 @@ func (store *oauthStore) authorization(ctx context.Context, name string, gateway
 		return networkAuth{}, errors.New("host OAuth credentials changed or are invalid; restart contain after signing in")
 	}
 
+	if original.resolvedAccountID() != store.accountID {
+		return networkAuth{}, errOAuthAccountChanged
+	}
+
 	rotations, err := store.rotations()
 	if err != nil {
 		return networkAuth{}, err
 	}
 
-	auth := original
+	// Keep the raw login for journal matching and compare-and-swap writeback.
+	loaded := original
+	loaded.AccountID = store.accountID
+
+	auth := loaded
 	account := store.accounts[name]
 
 	fingerprint := oauthFingerprint(original)
@@ -151,19 +160,27 @@ func (store *oauthStore) authorization(ctx context.Context, name string, gateway
 		}
 
 		auth = rotation.Auth
+		auth.AccountID = auth.resolvedAccountID()
+
+		if store.accountID != "" && auth.AccountID != store.accountID {
+			return networkAuth{}, errOAuthAccountChanged
+		}
 	}
 
-	if account.clientID == "" && auth.AccountID == "" {
-		auth.AccountID = oauthAccountID(auth.Access)
-	}
+	_, retired := rotations["anthropic"]
 
-	if !oauthFresh(auth) {
+	refresh := !oauthFresh(auth)
+	if refresh {
 		auth, err = gateway.refreshOpenAI(ctx, account.clientID, auth)
 		if err != nil {
 			return networkAuth{}, err
 		}
 
 		rotations[name] = oauthRotation{Source: store.source, ID: account.id, Original: fingerprint, Auth: auth}
+	}
+
+	if refresh || retired {
+		delete(rotations, "anthropic")
 
 		// Journal the rotated token before updating OpenCode, so a failed writeback
 		// cannot lose the provider's newly issued, single-use refresh token.
@@ -173,7 +190,7 @@ func (store *oauthStore) authorization(ctx context.Context, name string, gateway
 		}
 	}
 
-	if store.environment == nil && auth != original {
+	if store.environment == nil && auth != loaded {
 		if store.accounts != nil {
 			err = store.persistDatabaseOAuth(ctx, name, raw, auth)
 		} else {

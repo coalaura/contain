@@ -49,14 +49,9 @@ func loadOpenCodeBaseURLs(stored map[string]networkAuth) (map[string]string, err
 		return nil, nil
 	}
 
-	directory := os.Getenv("XDG_CONFIG_HOME")
-	if !filepath.IsAbs(directory) {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, err
-		}
-
-		directory = filepath.Join(home, ".config")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
 	}
 
 	workspace, err := canonicalNetworkPath(".")
@@ -64,10 +59,7 @@ func loadOpenCodeBaseURLs(stored map[string]networkAuth) (map[string]string, err
 		return nil, err
 	}
 
-	paths := []string{
-		filepath.Join(directory, "opencode", "opencode.json"),
-		filepath.Join(directory, "opencode", "opencode.jsonc"),
-	}
+	paths, override := openCodeConfigPaths(home)
 
 	for _, filename := range paths {
 		err = mergeOpenCodeBaseURLs(baseURLs, filename, workspace, false)
@@ -76,15 +68,28 @@ func loadOpenCodeBaseURLs(stored map[string]networkAuth) (map[string]string, err
 		}
 	}
 
-	filename := os.Getenv("OPENCODE_CONFIG")
-	if filename != "" {
-		err = mergeOpenCodeBaseURLs(baseURLs, filename, workspace, true)
+	if override != "" {
+		err = mergeOpenCodeBaseURLs(baseURLs, override, workspace, true)
 		if err != nil {
 			return nil, err
 		}
 	}
 
 	return baseURLs, nil
+}
+
+func openCodeConfigPaths(home string) ([2]string, string) {
+	directory := os.Getenv("XDG_CONFIG_HOME")
+	if !filepath.IsAbs(directory) {
+		directory = filepath.Join(home, ".config")
+	}
+
+	paths := [2]string{
+		filepath.Join(directory, "opencode", "opencode.json"),
+		filepath.Join(directory, "opencode", "opencode.jsonc"),
+	}
+
+	return paths, os.Getenv("OPENCODE_CONFIG")
 }
 
 func mergeOpenCodeBaseURLs(baseURLs map[string]string, filename, workspace string, required bool) error {

@@ -9,7 +9,10 @@ import (
 	"time"
 )
 
-const oauthRefreshMargin = time.Minute
+const (
+	oauthRefreshMargin     = time.Minute
+	errOAuthAccountChanged = oauthFailure("host OAuth account changed; restart contain")
+)
 
 type oauthFailure string
 
@@ -41,6 +44,14 @@ type oauthOrganization struct {
 
 func (failure oauthFailure) Error() string {
 	return string(failure)
+}
+
+func (auth networkAuth) resolvedAccountID() string {
+	if auth.AccountID != "" {
+		return auth.AccountID
+	}
+
+	return oauthAccountID(auth.Access)
 }
 
 func (credential *oauthCredential) authorization(ctx context.Context, name string, gateway *Gateway) (networkAuth, error) {
