@@ -48,7 +48,7 @@ func (gateway *Gateway) refreshOpenAI(ctx context.Context, clientID string, auth
 		Proxy: nil,
 		DialContext: func(ctx context.Context, protocol, address string) (net.Conn, error) {
 			if protocol != "tcp" || address != net.JoinHostPort(host, "443") {
-				return nil, errNetworkDenied
+				return nil, denyDestination
 			}
 
 			return gateway.dialOAuth(ctx, host)
@@ -76,17 +76,18 @@ func (gateway *Gateway) refreshOpenAI(ctx context.Context, clientID string, auth
 	// RoundTrip never follows a redirect and never retries this POST with its refresh token.
 	response, err := transport.RoundTrip(request)
 	if err != nil {
-		if errors.Is(err, errNetworkDenied) {
-			return networkAuth{}, errNetworkDenied
+		denial, denied := errors.AsType[networkDenial](err)
+		if denied {
+			return networkAuth{}, denial
 		}
 
-		return networkAuth{}, errors.New("host OAuth refresh connection failed")
+		return networkAuth{}, networkFailure(networkFailureReason(err, "upstream request failed"))
 	}
 
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		return networkAuth{}, errors.New("host OAuth refresh rejected; sign in again on the host if credentials were revoked")
+		return networkAuth{}, networkFailure("upstream rejected refresh; check host login")
 	}
 
 	return decodeOAuthRefresh(response.Body, clientID == "", auth)
@@ -102,7 +103,7 @@ func (gateway *Gateway) dialOAuth(ctx context.Context, host string) (net.Conn, e
 		return nil, errors.New("too many OAuth endpoint addresses")
 	}
 
-	var lastErr = errNetworkDenied
+	var lastErr error = errDNSNoAddresses
 
 	for _, address := range addresses {
 		destination := netip.AddrPortFrom(address.Unmap(), 443)

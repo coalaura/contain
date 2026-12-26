@@ -441,13 +441,22 @@ Normal command/shell exit propagates its guest status, including Bash's `128 + s
 `contain logs` lists saved IDs and log types, including completed runs. Use a full ID or a unique prefix from this list or `contain status`. VM diagnostics share a VM ID; each persistent terminal has its own session ID. Temporary terminal output is part of the VM console log.
 
 ```sh
-contain logs 5d7493                         # terminal output by session ID
-contain logs --tail 50 a3b8f1               # VM console by VM ID
-contain logs --type network -n 0 -f a3b8f1  # new network events only
-contain logs --type health a3b8f1           # health events
+contain logs 5d7493                             # terminal output by session ID
+contain logs --tail 50 a3b8f1                   # VM console by VM ID
+contain logs --type network -n 0 -f a3b8f1      # new network events only
+contain logs --type health a3b8f1               # health events
+contain logs --session 5d7493 --denied a3b8f1   # policy denials for one session in this VM
+contain logs --failed -n 20 -f a3b8f1           # last 20 failures, then follow new ones
+contain logs --denied --failed a3b8f1           # both outcomes across the VM
 ```
 
-`--type vm|terminal|network|health` filters the list or selects a log. The default prints all retained output, previous file first. `--tail N` (`-n`) selects the last N lines across both files. `--follow` (`-f`) continues through rotation until interrupted with Ctrl+C. Terminal and console logs can contain sensitive output from guest programs.
+`--type vm|terminal|network|health` filters the list or selects a log. The default prints all retained output, previous file first. `--tail N` (`-n`) selects the last N matching lines across both files. `--follow` (`-f`) continues through rotation until interrupted with Ctrl+C. Terminal and console logs can contain sensitive output from guest programs.
+
+Network filters imply `--type network` and require a VM ID. Use `contain status` to find the VM and session IDs. `--session` matches every session with that prefix; use the full ID to isolate one. `--denied` selects `DENY` events. `--failed` includes errors, drops, cancellations, unexpected disconnects, failed port connections and upstream HTTP 4xx/5xx replies. Combine both flags to see either outcome. For missing events, check the unfiltered VM network log for `LOG SUPPRESSED` counts.
+
+- **DNS or IP denied:** Check `reason` against `machine.network.deny` first, including CNAMEs. With `default: deny`, allow the exact queried domain. If DNS succeeded but TCP was denied, check the IP rules and whether the [DNS grant](#dns) expired. Host addresses require `allow_loopback`; private and directly connected networks require `allow_lan`.
+- **Credential endpoint denied:** Check the method and [approved endpoints](#credential-integration) for the selected provider. A credential refresh can also need its own DNS and IP access. An `HTTPS REPLY` with `status=403` means the upstream refused the request; `HTTPS DENY` means the gateway blocked it.
+- **Connection or TLS failed:** Check `DNS` results and resolver connectivity first, then `TCP` for connection failures or timeouts. For a guest TLS handshake failure, check guest CA trust. For upstream certificate verification failures, check the destination hostname and certificate chain. HTTP status is visible only for intercepted traffic.
 
 Files in `~/.local/contain/logs/`:
 

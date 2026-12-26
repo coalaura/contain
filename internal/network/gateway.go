@@ -392,8 +392,12 @@ func (gateway *Gateway) connect(ctx context.Context, protocol string, destinatio
 		return nil, context.Canceled
 	}
 
-	if destination.Port() == 0 || protocol == "udp" && destination.Port() == 443 && gateway.policy.mode != "open" {
-		return nil, errNetworkDenied
+	if destination.Port() == 0 {
+		return nil, denyDestination
+	}
+
+	if protocol == "udp" && destination.Port() == 443 && gateway.policy.mode != "open" {
+		return nil, denyUDP443
 	}
 
 	if protocol != "tcp" && protocol != "udp" {
@@ -408,7 +412,7 @@ func (gateway *Gateway) connect(ctx context.Context, protocol string, destinatio
 	select {
 	case gateway.sockets <- struct{}{}:
 	default:
-		return nil, errors.New("gateway socket limit")
+		return nil, errSocketLimit
 	}
 
 	// Only numeric, validated addresses reach DialContext: no proxy or DNS redirection.
@@ -443,8 +447,9 @@ func (gateway *Gateway) forwardTCP(request *tcp.ForwarderRequest) {
 		return
 	}
 
-	if destination.Addr() == publishAddress || !gateway.policy.permits(destination.Addr()) {
-		gateway.logConnection("TCP", destination, errNetworkDenied)
+	err := gateway.policy.checkForward(destination, false)
+	if err != nil {
+		gateway.logConnection("TCP", destination, err)
 
 		request.Complete(true)
 
@@ -534,8 +539,9 @@ func (gateway *Gateway) retireTCP(endpoint tcpip.Endpoint) {
 func (gateway *Gateway) forwardUDP(request *udp.ForwarderRequest) bool {
 	destination := networkEndpointDestination(request.ID())
 
-	if destination.Addr() == publishAddress || !gateway.policy.permits(destination.Addr()) || destination.Port() == 443 && gateway.policy.mode != "open" {
-		gateway.logConnection("UDP", destination, errNetworkDenied)
+	err := gateway.policy.checkForward(destination, true)
+	if err != nil {
+		gateway.logConnection("UDP", destination, err)
 
 		return false
 	}

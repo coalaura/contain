@@ -10,6 +10,8 @@ import (
 	"strings"
 )
 
+const errOAuthEndpoint = oauthFailure("OpenAI OAuth requires a supported ChatGPT Codex Responses endpoint")
+
 type providerDefinition struct {
 	host        string
 	environment string
@@ -72,7 +74,7 @@ func (credentials *Credentials) inject(request *http.Request, identity string, g
 			}
 
 			if identity != "chatgpt.com" || !provider.permits(request) {
-				return oauthFailure("OpenAI OAuth requires a supported ChatGPT Codex Responses endpoint")
+				return errOAuthEndpoint
 			}
 		} else if identity != provider.host {
 			continue

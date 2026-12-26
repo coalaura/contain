@@ -28,8 +28,9 @@ func (gateway *Gateway) resolveDNS(ctx context.Context, wire []byte, query *dnsm
 		gateway.logDNS(query, response, started, source)
 	}()
 
-	if !gateway.policy.permitsDomain(query.Questions[0].Name.String()) {
-		source = "domain policy"
+	denial := gateway.policy.domainDenial(query.Questions[0].Name.String())
+	if denial != "" {
+		source = string(denial)
 
 		return dnsReply(query, dnsmessage.RCodeRefused, false)
 	}
@@ -122,8 +123,9 @@ func (gateway *Gateway) forwardDNSTCP(request *tcp.ForwarderRequest) {
 }
 
 func (gateway *Gateway) lookupDNSAddresses(ctx context.Context, host string) ([]netip.Addr, error) {
-	if !gateway.policy.permitsDomain(host) {
-		return nil, errNetworkDenied
+	denial := gateway.policy.domainDenial(host)
+	if denial != "" {
+		return nil, denial
 	}
 
 	name, err := dnsmessage.NewName(host + ".")
@@ -165,7 +167,7 @@ func (gateway *Gateway) lookupDNSAddresses(ctx context.Context, host string) ([]
 	}
 
 	if len(addresses) == 0 {
-		return nil, errNetworkDenied
+		return nil, errDNSNoAddresses
 	}
 
 	return addresses, nil

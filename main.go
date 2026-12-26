@@ -153,15 +153,31 @@ func main() {
 				Name:      "logs",
 				Usage:     "List saved logs or read one by VM or session ID prefix",
 				UsageText: logsUsage,
+				Description: `Network filters imply --type network and require a VM ID. Combine --denied and --failed to see either outcome.
+
+   contain logs --session 5d7493 --denied a3b8f1
+   contain logs --failed --tail 20 --follow a3b8f1`,
 				Flags: []cli.Flag{
 					&cli.StringFlag{
 						Name:  "type",
 						Usage: "Log `TYPE`: vm (default for VM IDs), terminal (default for session IDs), network or health",
 					},
+					&cli.StringFlag{
+						Name:  "session",
+						Usage: "Show network events matching a session `ID` or prefix",
+					},
+					&cli.BoolFlag{
+						Name:  "denied",
+						Usage: "Show network policy and credential endpoint denials",
+					},
+					&cli.BoolFlag{
+						Name:  "failed",
+						Usage: "Show network failures, drops, cancellations and HTTP 4xx/5xx replies",
+					},
 					&cli.IntFlag{
 						Name:        "tail",
 						Aliases:     []string{"n"},
-						Usage:       "Print the last `N` lines",
+						Usage:       "Print the last `N` matching lines",
 						DefaultText: "all retained output",
 					},
 					&cli.BoolFlag{

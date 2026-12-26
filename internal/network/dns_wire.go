@@ -11,30 +11,34 @@ import (
 )
 
 const (
-	dnsQueryLimit    = 4096
-	dnsResponseLimit = 65535
-	dnsUDPLimit      = 1232
+	dnsQueryLimit     = 4096
+	dnsResponseLimit  = 65535
+	dnsUDPLimit       = 1232
+	errDNSNoAddresses = networkFailure("DNS lookup returned no usable addresses")
 )
 
 var errDNSMessage = errors.New("invalid or unsupported DNS message")
 
-func (policy *networkPolicy) permitsDomain(name string) bool {
+func (policy *networkPolicy) domainDenial(name string) networkDenial {
 	if policy.mode == "closed" {
-		return false
+		return denyClosed
 	}
 
 	if policy.mode == "open" {
-		return true
+		return ""
 	}
 
 	name = dnsDomain(name)
 	if _, denied := policy.denyDomains[name]; denied {
-		return false
+		return networkDenial("explicit domain deny rule")
 	}
 
 	_, allowed := policy.allowDomains[name]
+	if allowed || policy.defaultAllow {
+		return ""
+	}
 
-	return allowed || policy.defaultAllow
+	return networkDenial("default deny: no exact domain allow rule")
 }
 
 func (policy *networkPolicy) dnsAddresses(message *dnsmessage.Message) ([]netip.Addr, error) {
@@ -46,7 +50,7 @@ func (policy *networkPolicy) dnsAddresses(message *dnsmessage.Message) ([]netip.
 	for depth := 0; depth <= 16; depth++ {
 		if policy.mode != "open" {
 			if _, denied := policy.denyDomains[name]; denied {
-				return nil, errNetworkDenied
+				return nil, networkDenial("explicit domain deny rule in CNAME chain")
 			}
 		}
 

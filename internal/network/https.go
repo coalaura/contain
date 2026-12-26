@@ -3,7 +3,6 @@ package network
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"io"
 	stdlog "log"
@@ -164,20 +163,17 @@ func (proxy *networkHTTPS) ServeHTTP(writer http.ResponseWriter, request *http.R
 
 	err := proxy.gateway.service.credentials.inject(outgoing, proxy.identity, proxy.gateway)
 	if err != nil {
-		if errors.Is(err, errCredentialEndpoint) {
-			event.action = "DENY"
-			event.status = http.StatusForbidden
-			event.reason = "credential endpoint policy"
+		event.action, event.reason = networkCredentialResult(err)
 
-			http.Error(writer, errCredentialEndpoint.Error(), http.StatusForbidden)
+		if errors.Is(err, errCredentialEndpoint) {
+			event.status = http.StatusForbidden
+			http.Error(writer, errCredentialEndpoint.Error(), event.status)
 
 			return
 		}
 
 		event.status = http.StatusBadGateway
-		event.reason = "credential injection failed"
-
-		http.Error(writer, oauthPublicError(err), http.StatusBadGateway)
+		http.Error(writer, oauthPublicError(err), event.status)
 
 		return
 	}
@@ -186,7 +182,7 @@ func (proxy *networkHTTPS) ServeHTTP(writer http.ResponseWriter, request *http.R
 	if err != nil {
 		if request.Context().Err() == nil {
 			event.status = http.StatusBadGateway
-			event.reason = networkHTTPSError(err)
+			event.action, event.reason = networkLogResult(err, "upstream HTTPS request failed")
 
 			http.Error(writer, networkHTTPSError(err), http.StatusBadGateway)
 		}
@@ -274,7 +270,7 @@ func (proxy *networkHTTPS) ServeHTTP(writer http.ResponseWriter, request *http.R
 
 		if readErr != nil {
 			if !errors.Is(readErr, io.EOF) {
-				event.reason = networkHTTPSResponseError(readErr)
+				event.reason = networkFailureReason(readErr, "upstream response interrupted")
 
 				// Do not present a truncated upstream body as a successful complete response.
 				panic(http.ErrAbortHandler)
@@ -297,6 +293,10 @@ func (proxy *networkHTTPS) ServeHTTP(writer http.ResponseWriter, request *http.R
 
 	event.action = "REPLY"
 	event.reason = ""
+
+	if response.StatusCode >= http.StatusBadRequest {
+		event.reason = "upstream HTTP error"
+	}
 }
 
 func (gateway *Gateway) interceptHTTPS(guest, upstream net.Conn, destination netip.AddrPort) {
@@ -326,7 +326,7 @@ func (gateway *Gateway) interceptHTTPS(guest, upstream net.Conn, destination net
 
 	err := connection.HandshakeContext(gateway.ctx)
 	if err != nil {
-		gateway.record(networkEvent{protocol: "TLS", action: "ERROR", destination: destination, reason: "guest handshake failed"})
+		gateway.logTLSFailure(destination, err, "guest TLS handshake failed")
 
 		return
 	}
@@ -343,7 +343,7 @@ func (gateway *Gateway) interceptHTTPS(guest, upstream net.Conn, destination net
 		Proxy: nil,
 		DialContext: func(ctx context.Context, protocol, address string) (net.Conn, error) {
 			if protocol != "tcp" || address != net.JoinHostPort(identity, "443") {
-				return nil, errNetworkDenied
+				return nil, denyDestination
 			}
 
 			var host net.Conn
@@ -451,13 +451,7 @@ func networkHTTPSResponseError(err error) string {
 }
 
 func networkHTTPSError(err error) string {
-	_, verification := errors.AsType[*tls.CertificateVerificationError](err)
-	if verification {
-		return "upstream HTTPS certificate verification failed"
-	}
-
-	_, unknownAuthority := errors.AsType[x509.UnknownAuthorityError](err)
-	if unknownAuthority {
+	if networkCertificateError(err) {
 		return "upstream HTTPS certificate verification failed"
 	}
 

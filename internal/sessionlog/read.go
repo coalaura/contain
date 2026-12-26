@@ -1,6 +1,7 @@
 package sessionlog
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -15,11 +16,20 @@ type logFile struct {
 	info os.FileInfo
 }
 
+type logReader struct {
+	output  io.Writer
+	match   func([]byte) bool
+	buffer  []byte
+	pending int
+}
+
+var errLongLine = errors.New("filtered log line exceeds 32 KiB")
+
 // Read treats the two retained files as one byte stream: rotation can split
 // a line or even a UTF-8 character. A negative tail selects all output.
-func Read(ctx context.Context, output io.Writer, name string, tail int, follow bool) error {
+func Read(ctx context.Context, output io.Writer, name string, tail int, follow bool, match func([]byte) bool) error {
 	previous := strings.TrimSuffix(name, ".log") + ".1.log"
-	buffer := make([]byte, 32*1024)
+	reader := logReader{output: output, match: match, buffer: make([]byte, 32*1024)}
 
 	var last logFile
 
@@ -40,7 +50,7 @@ func Read(ctx context.Context, output io.Writer, name string, tail int, follow b
 		// Pin the last generation until its successor is open. Otherwise a
 		// second rotation can reuse its inode and look like an append.
 		if current.file != nil {
-			err = readLogs(output, current, old, last, tail, buffer)
+			err = readLogs(&reader, current, old, last, tail)
 
 			old.file.Close()
 			last.file.Close()
@@ -48,7 +58,16 @@ func Read(ctx context.Context, output io.Writer, name string, tail int, follow b
 			last = current
 		}
 
-		if err != nil || !follow {
+		if err != nil {
+			return err
+		}
+
+		if !follow {
+			line := reader.buffer[:reader.pending]
+			if len(line) > 0 && match(line) {
+				_, err = output.Write(line)
+			}
+
 			return err
 		}
 
@@ -97,7 +116,7 @@ func openLogs(ctx context.Context, name, previous string, last os.FileInfo) (log
 	return current, logFile{}, err
 }
 
-func readLogs(output io.Writer, current, old, last logFile, tail int, buffer []byte) error {
+func readLogs(reader *logReader, current, old, last logFile, tail int) error {
 	var (
 		before int64
 		offset int64
@@ -110,7 +129,7 @@ func readLogs(output io.Writer, current, old, last logFile, tail int, buffer []b
 			offset = last.info.Size()
 		}
 
-		return copyLog(output, current.file, offset, size, buffer)
+		return copyLog(reader, current.file, offset, size)
 	}
 
 	if old.file != nil {
@@ -126,35 +145,38 @@ func readLogs(output io.Writer, current, old, last logFile, tail int, buffer []b
 			return err
 		}
 
-		err = copyLog(output, last.file, last.info.Size(), final.Size(), buffer)
+		err = copyLog(reader, last.file, last.info.Size(), final.Size())
 		if err != nil {
 			return err
 		}
 	} else if tail >= 0 {
 		var err error
 
-		offset, err = tailOffset(old.file, current.file, before, size, tail, buffer)
+		offset, err = tailOffset(reader, old.file, current.file, before, size, tail)
 		if err != nil {
 			return err
 		}
 	}
 
 	if offset < before {
-		err := copyLog(output, old.file, offset, before, buffer)
+		err := copyLog(reader, old.file, offset, before)
 		if err != nil {
 			return err
 		}
 	}
 
-	return copyLog(output, current.file, max(0, offset-before), size, buffer)
+	return copyLog(reader, current.file, max(0, offset-before), size)
 }
 
-func tailOffset(old, current *os.File, before, size int64, lines int, buffer []byte) (int64, error) {
+func tailOffset(reader *logReader, old, current *os.File, before, size int64, lines int) (int64, error) {
 	end := before + size
 
 	if lines == 0 {
 		return end, nil
 	}
+
+	buffer := reader.buffer
+	pending := 0
 
 	for position := end; position > 0; {
 		file := current
@@ -165,22 +187,41 @@ func tailOffset(old, current *os.File, before, size int64, lines int, buffer []b
 			base = 0
 		}
 
-		start := max(base, position-int64(len(buffer)))
-		chunk := buffer[:position-start]
+		if pending == len(buffer) {
+			return 0, errLongLine
+		}
+
+		start := max(base, position-int64(len(buffer)-pending))
+		data := buffer[len(buffer)-pending-int(position-start):]
+		chunk := data[:position-start]
 
 		_, err := file.ReadAt(chunk, start-base)
 		if err != nil {
 			return 0, err
 		}
 
+		limit := len(data)
+
 		for index, value := range slices.Backward(chunk) {
+			if value != '\n' {
+				continue
+			}
+
 			after := start + int64(index) + 1
-			if value == '\n' && after != end {
+			if after != end && (reader.match == nil || reader.match(data[index+1:limit])) {
 				lines--
 				if lines == 0 {
 					return after, nil
 				}
 			}
+
+			limit = index
+		}
+
+		// Keep the first partial line for the next chunk, even across rotation.
+		if reader.match != nil {
+			pending = limit
+			copy(buffer[len(buffer)-pending:], data[:limit])
 		}
 
 		position = start
@@ -189,13 +230,56 @@ func tailOffset(old, current *os.File, before, size int64, lines int, buffer []b
 	return 0, nil
 }
 
-func copyLog(output io.Writer, file *os.File, offset, size int64, buffer []byte) error {
+func copyLog(reader *logReader, file *os.File, offset, size int64) error {
 	if size <= offset {
 		return nil
 	}
 
-	_, err := io.CopyBuffer(output, io.NewSectionReader(file, offset, size-offset), buffer)
-	return err
+	if reader.match == nil {
+		_, err := io.CopyBuffer(reader.output, io.NewSectionReader(file, offset, size-offset), reader.buffer)
+		return err
+	}
+
+	for offset < size {
+		space := reader.buffer[reader.pending:]
+		if len(space) == 0 {
+			return errLongLine
+		}
+
+		count, err := file.ReadAt(space[:min(int64(len(space)), size-offset)], offset)
+		if err != nil {
+			return err
+		}
+
+		offset += int64(count)
+		data := reader.buffer[:reader.pending+count]
+		matched := reader.buffer[:0]
+
+		for {
+			index := bytes.IndexByte(data, '\n')
+			if index < 0 {
+				break
+			}
+
+			if reader.match(data[:index]) {
+				// Compact in place; matched output never overtakes unread lines.
+				matched = append(matched, data[:index+1]...)
+			}
+
+			data = data[index+1:]
+		}
+
+		if len(matched) > 0 {
+			_, err = reader.output.Write(matched)
+			if err != nil {
+				return err
+			}
+		}
+
+		reader.pending = copy(reader.buffer, data)
+	}
+
+	return nil
 }
 
 func openLog(name string) (logFile, error) {

@@ -104,7 +104,8 @@ func (gateway *Gateway) connectPublishedTCP(host net.Conn, port Port) {
 
 	guest, err := gonet.DialTCPWithBind(ctx, gateway.stack, local, remote, ipv4.ProtocolNumber)
 	if err != nil {
-		gateway.record(networkEvent{protocol: "TCP", action: "PUBLISH_FAIL", destination: port.Host, reason: err.Error()})
+		reason := networkFailureReason(err, "guest connection failed")
+		gateway.record(networkEvent{protocol: "TCP", action: "PUBLISH_FAIL", destination: port.Host, reason: reason})
 
 		return
 	}

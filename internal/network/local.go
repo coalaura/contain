@@ -22,52 +22,64 @@ type networkLocalSnapshot struct {
 
 var networkSharedLAN = netip.MustParsePrefix("100.64.0.0/10")
 
-func (policy *networkPolicy) permitsLocal(address netip.Addr) bool {
+func (policy *networkPolicy) checkLocal(address netip.Addr) error {
 	if policy.allowLoopback && policy.allowLAN {
-		return true
+		return nil
 	}
 
 	if address.IsLoopback() {
-		return policy.allowLoopback
+		if !policy.allowLoopback {
+			return networkDenial("loopback blocked: allow_loopback is false")
+		}
+
+		return nil
 	}
 
 	local := policy.local.snapshot.Load()
 	if local == nil {
-		return false
+		return denyInterfaces
 	}
 
 	if _, exists := local.addresses[address]; exists {
-		return policy.allowLoopback
+		if !policy.allowLoopback {
+			return networkDenial("host address blocked: allow_loopback is false")
+		}
+
+		return nil
 	}
 
 	if policy.allowLAN {
-		return true
+		return nil
 	}
 
 	if address.IsPrivate() || address.IsLinkLocalUnicast() || networkSharedLAN.Contains(address) {
-		return false
+		return networkDenial("LAN blocked: allow_lan is false")
 	}
 
 	for _, prefix := range local.prefixes {
 		if prefix.Contains(address) {
-			return false
+			return networkDenial("directly connected LAN blocked: allow_lan is false")
 		}
 	}
 
-	return true
+	return nil
 }
 
 func (policy *networkPolicy) checkDestination(address netip.Addr) error {
-	if !networkDestination(address) || policy.mode == "closed" {
-		return errNetworkDenied
+	if !networkDestination(address) {
+		return denyDestination
+	}
+
+	if policy.mode == "closed" {
+		return denyClosed
 	}
 
 	err := policy.refreshLocal()
-	if err != nil || !policy.permits(address) {
-		return errNetworkDenied
+	if err != nil {
+		return denyInterfaces
 	}
 
-	return nil
+	return policy.checkAddress(address)
 }
 
 func (policy *networkPolicy) refreshLocal() error {

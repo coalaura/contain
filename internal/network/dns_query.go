@@ -87,6 +87,7 @@ func (gateway *Gateway) runDNSQuery(key string, wire []byte, flight *dnsQueryFli
 
 func (gateway *Gateway) lookupDNS(key string, wire []byte, query *dnsmessage.Message) (*dnsCacheEntry, string) {
 	upstreams := [2]string{gateway.service.dns.Primary, gateway.service.dns.Secondary}
+	reason := "DNS upstream failed"
 
 	for _, upstream := range upstreams {
 		if upstream == "" || gateway.ctx.Err() != nil {
@@ -95,6 +96,8 @@ func (gateway *Gateway) lookupDNS(key string, wire []byte, query *dnsmessage.Mes
 
 		response, message, err := gateway.exchangeDNS(gateway.ctx, upstream, wire, query)
 		if err != nil {
+			reason = networkFailureReason(err, "DNS upstream failed")
+
 			continue
 		}
 
@@ -102,11 +105,14 @@ func (gateway *Gateway) lookupDNS(key string, wire []byte, query *dnsmessage.Mes
 
 		if gateway.policy.mode == "isolated" && message.RCode == dnsmessage.RCodeSuccess {
 			addresses, err = gateway.policy.dnsAddresses(message)
-			if errors.Is(err, errNetworkDenied) {
-				return &dnsCacheEntry{wire: dnsReply(query, dnsmessage.RCodeRefused, false), stored: time.Now()}, "CNAME policy"
-			}
-
 			if err != nil {
+				denial, denied := errors.AsType[networkDenial](err)
+				if denied {
+					return &dnsCacheEntry{wire: dnsReply(query, dnsmessage.RCodeRefused, false), stored: time.Now()}, string(denial)
+				}
+
+				reason = "invalid DNS upstream response"
+
 				continue
 			}
 		}
@@ -123,5 +129,5 @@ func (gateway *Gateway) lookupDNS(key string, wire []byte, query *dnsmessage.Mes
 		return entry, "upstream"
 	}
 
-	return nil, "upstream failed"
+	return nil, reason
 }

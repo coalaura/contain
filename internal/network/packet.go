@@ -10,6 +10,8 @@ const (
 	networkMTU    = 1280
 	networkGuest4 = "192.0.2.2"
 	networkGuest6 = "fd00:636f:6e74::2"
+
+	errNetworkDenied = networkDenial("network policy denied destination")
 )
 
 type networkPacketError string
@@ -30,7 +32,6 @@ var (
 	guestAddress6 = netip.MustParseAddr(networkGuest6)
 
 	errNetworkPacket = errors.New("unsupported or malformed network packet")
-	errNetworkDenied = errors.New("network policy denied destination")
 )
 
 func (reason networkPacketError) Error() string {
@@ -200,12 +201,12 @@ func inspectNetworkPacket(packet []byte, policy *networkPolicy) (networkPacket, 
 	}
 
 	if parsed.protocol == 17 && parsed.port == 443 && policy.mode != "open" {
-		return parsed, errNetworkDenied
+		return parsed, denyUDP443
 	}
 
 	destination := netip.AddrPortFrom(parsed.destination, parsed.port)
-	if !policy.servesDNS(destination) && !policy.permits(parsed.destination) {
-		return parsed, errNetworkDenied
+	if !policy.servesDNS(destination) {
+		return parsed, policy.checkAddress(parsed.destination)
 	}
 
 	return parsed, nil

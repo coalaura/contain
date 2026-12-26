@@ -78,8 +78,13 @@ func (gateway *Gateway) exchangeDNS(ctx context.Context, upstream string, wire [
 		}
 	}
 
-	if message.Truncated || message.RCode == dnsmessage.RCodeServerFailure || message.RCode == dnsmessage.RCodeRefused {
-		return nil, nil, errors.New("DNS upstream could not answer")
+	switch {
+	case message.Truncated:
+		return nil, nil, networkFailure("truncated DNS upstream response")
+	case message.RCode == dnsmessage.RCodeServerFailure:
+		return nil, nil, networkFailure("DNS upstream returned SERVFAIL")
+	case message.RCode == dnsmessage.RCodeRefused:
+		return nil, nil, networkFailure("DNS upstream returned REFUSED")
 	}
 
 	message.ID = query.ID
@@ -212,12 +217,16 @@ func (gateway *Gateway) exchangeDoH(ctx context.Context, upstream string, wire [
 
 	mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if err != nil || response.StatusCode != http.StatusOK || mediaType != "application/dns-message" {
-		return nil, errors.New("invalid DNS-over-HTTPS response")
+		return nil, networkFailure("invalid DNS-over-HTTPS response")
 	}
 
 	data, err := io.ReadAll(io.LimitReader(response.Body, dnsResponseLimit+1))
-	if err != nil || len(data) > dnsResponseLimit {
-		return nil, errors.New("invalid or oversized DNS-over-HTTPS response")
+	if err != nil {
+		return nil, err
+	}
+
+	if len(data) > dnsResponseLimit {
+		return nil, networkFailure("oversized DNS-over-HTTPS response")
 	}
 
 	ageValue := response.Header.Get("Age")
@@ -252,7 +261,7 @@ func (gateway *Gateway) dialDNSUpstream(ctx context.Context, protocol, address s
 	select {
 	case gateway.sockets <- struct{}{}:
 	default:
-		return nil, errors.New("gateway socket limit")
+		return nil, errSocketLimit
 	}
 
 	// Only administrator-configured upstreams reach this path. Their host-side

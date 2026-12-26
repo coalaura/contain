@@ -159,7 +159,7 @@ func oauthPublicError(err error) string {
 		return failure.Error()
 	}
 
-	if errors.Is(err, errNetworkDenied) {
+	if errors.Is(err, errNetworkDenied) || errors.Is(err, errDNSNoAddresses) {
 		return "host OAuth refresh denied by network policy (including refresh DNS)"
 	}
 

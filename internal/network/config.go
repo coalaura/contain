@@ -7,6 +7,15 @@ import (
 	"strings"
 )
 
+const (
+	denyClosed      = networkDenial("network mode is closed")
+	denyDestination = networkDenial("invalid destination")
+	denyUDP443      = networkDenial("UDP port 443 requires open mode")
+	denyInterfaces  = networkDenial("host interface check failed")
+)
+
+type networkDenial string
+
 type Config struct {
 	Mode          string              `yaml:"mode"`
 	Default       string              `yaml:"default"`
@@ -32,37 +41,67 @@ type networkPolicy struct {
 	local         networkLocalAccess
 }
 
-func (policy *networkPolicy) permits(address netip.Addr) bool {
+func (reason networkDenial) Error() string {
+	return string(reason)
+}
+
+func (reason networkDenial) Is(target error) bool {
+	return target == errNetworkDenied
+}
+
+func (policy *networkPolicy) checkAddress(address netip.Addr) error {
 	address = address.Unmap()
-	if policy.mode == "closed" || !address.IsValid() {
-		return false
+
+	if policy.mode == "closed" {
+		return denyClosed
 	}
 
-	if !policy.permitsLocal(address) {
-		return false
+	if !address.IsValid() {
+		return denyDestination
+	}
+
+	err := policy.checkLocal(address)
+	if err != nil {
+		return err
 	}
 
 	if policy.mode == "open" {
-		return true
+		return nil
 	}
 
 	for _, prefix := range policy.deny {
 		if prefix.Contains(address) {
-			return false
+			return networkDenial("explicit IP/CIDR deny rule")
 		}
 	}
 
 	if policy.defaultAllow {
-		return true
+		return nil
 	}
 
 	for _, prefix := range policy.allow {
 		if prefix.Contains(address) {
-			return true
+			return nil
 		}
 	}
 
-	return policy.dns != nil && policy.dns.permits(address)
+	if policy.dns != nil && policy.dns.permits(address) {
+		return nil
+	}
+
+	return networkDenial("default deny: no IP/CIDR allow rule or active DNS grant")
+}
+
+func (policy *networkPolicy) checkForward(destination netip.AddrPort, udp bool) error {
+	if destination.Addr() == publishAddress {
+		return networkDenial("reserved for published port replies")
+	}
+
+	if udp && destination.Port() == 443 && policy.mode != "open" {
+		return denyUDP443
+	}
+
+	return policy.checkAddress(destination.Addr())
 }
 
 func (config Config) Validate() error {

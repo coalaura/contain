@@ -66,7 +66,7 @@ func (gateway *Gateway) routeHTTPS(guest, upstream net.Conn, destination netip.A
 
 	buffered, hostname, err := readNetworkClientHello(guest)
 	if err != nil {
-		gateway.record(networkEvent{protocol: "TLS", action: "ERROR", destination: destination, reason: "ClientHello inspection failed"})
+		gateway.logTLSFailure(destination, err, "ClientHello inspection failed")
 
 		return
 	}
@@ -86,6 +86,8 @@ func (gateway *Gateway) routeHTTPS(guest, upstream net.Conn, destination netip.A
 
 	_, err = upstream.Write(buffered)
 	if err != nil {
+		gateway.logTLSFailure(destination, err, "upstream ClientHello write failed")
+
 		return
 	}
 
