@@ -227,13 +227,20 @@ func reconcile(binary string, desired []byte, existing bool) error {
 
 		// Logout resolves the integration even for an exact credential ID.
 		// A removed custom provider may no longer be configured in the guest.
-		provider, err := json.Marshal(entry.IntegrationID)
+		config, err := json.Marshal(map[string]any{
+			"provider": map[string]any{
+				entry.IntegrationID: map[string]any{
+					"options": struct{}{},
+				},
+			},
+		})
+
 		if err != nil {
 			return err
 		}
 
 		command := authCommand(binary, "logout", "--", entry.IntegrationID, entry.ID)
-		command.Env = append(command.Environ(), `OPENCODE_CONFIG_CONTENT={"provider":{`+string(provider)+`:{"options":{}}}}`)
+		command.Env = append(command.Environ(), "OPENCODE_CONFIG_CONTENT="+string(config))
 
 		err = command.Run()
 		if err != nil {
