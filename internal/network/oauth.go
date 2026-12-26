@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"strings"
 	"time"
 )
@@ -16,6 +15,7 @@ type oauthFailure string
 
 type oauthCredential struct {
 	auth   networkAuth
+	store  *oauthStore
 	gate   chan struct{}
 	loaded bool
 }
@@ -43,7 +43,7 @@ func (failure oauthFailure) Error() string {
 	return string(failure)
 }
 
-func (credential *oauthCredential) authorization(ctx context.Context, store *oauthStore, name string, gateway *Gateway) (networkAuth, error) {
+func (credential *oauthCredential) authorization(ctx context.Context, name string, gateway *Gateway) (networkAuth, error) {
 	select {
 	case credential.gate <- struct{}{}:
 		defer func() {
@@ -76,7 +76,7 @@ func (credential *oauthCredential) authorization(ctx context.Context, store *oau
 		return networkAuth{}, backoff.failure
 	}
 
-	auth, err := store.authorization(ctx, name, gateway)
+	auth, err := credential.store.authorization(ctx, name, gateway)
 	if err != nil {
 		// Refresh uses this session's DNS grants and sockets. Keep backoff
 		// local even when a transport error hides the cancellation cause.
@@ -105,64 +105,7 @@ func oauthFresh(auth networkAuth) bool {
 }
 
 func validOAuthAuth(auth networkAuth) bool {
-	return auth.Type == "oauth" && validOAuthToken(auth.Refresh) && (auth.Access == "" || validOAuthToken(auth.Access)) && auth.Expires >= 0 && (auth.AccountID == "" || validOAuthToken(auth.AccountID))
-}
-
-func validOAuthToken(value string) bool {
-	if len(value) == 0 || len(value) > 16384 {
-		return false
-	}
-
-	for index := range len(value) {
-		if value[index] < 33 || value[index] > 126 {
-			return false
-		}
-	}
-
-	return true
-}
-
-func oauthDestination(name, identity string, request *http.Request, direct bool) bool {
-	// Exact decoded paths only: credentials never authorize other provider APIs or redirects.
-	if request.URL.RawPath != "" {
-		return false
-	}
-
-	if direct {
-		if identity != "api.openai.com" {
-			return false
-		}
-
-		return request.Method == http.MethodPost && request.URL.Path == "/v1/responses" || request.Method == http.MethodGet && request.URL.Path == "/v1/models"
-	}
-
-	if request.Method != http.MethodPost {
-		return false
-	}
-
-	switch name {
-	case "openai":
-		return identity == "chatgpt.com" && (request.URL.Path == "/backend-api/codex/responses" || request.URL.Path == "/backend-api/codex/responses/compact")
-	case "anthropic":
-		return identity == "api.anthropic.com" && (request.URL.Path == "/v1/messages" || request.URL.Path == "/v1/messages/count_tokens")
-	default:
-		return false
-	}
-}
-
-func addOAuthBeta(headers http.Header, required string) {
-	values := headers.Values("Anthropic-Beta")
-
-	for _, value := range values {
-		for item := range strings.SplitSeq(value, ",") {
-			if strings.TrimSpace(item) == required {
-				return
-			}
-		}
-	}
-
-	values = append(values, required)
-	headers.Set("Anthropic-Beta", strings.Join(values, ","))
+	return auth.Type == "oauth" && validCredentialToken(auth.Refresh) && (auth.Access == "" || validCredentialToken(auth.Access)) && auth.Expires >= 0 && (auth.AccountID == "" || validCredentialToken(auth.AccountID))
 }
 
 func oauthAccountID(token string) string {
@@ -198,7 +141,7 @@ func oauthAccountID(token string) string {
 	}
 
 	// This is an account selector from the host's token, never proof of upstream identity.
-	if !validOAuthToken(account) {
+	if !validCredentialToken(account) {
 		return ""
 	}
 

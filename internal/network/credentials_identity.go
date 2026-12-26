@@ -3,31 +3,39 @@ package network
 import (
 	"crypto/sha256"
 	"encoding/json"
+
+	"github.com/coalaura/contain/internal/opencode"
 )
 
 type credentialIdentity struct {
-	Keys          map[string]string
-	Accounts      map[string]string
-	Imports       json.RawMessage
-	Placeholder   string
-	Configuration string
+	Keys      map[string]string
+	AccountID string
+	ClientID  string
+	Source    string
+	OpenCode  opencode.Guest
 }
 
 func (credentials *Credentials) CompatibilityKey() ([32]byte, error) {
-	accounts := make(map[string]string, len(credentials.oauth))
-
-	for name, credential := range credentials.oauth {
-		accounts[name] = credential.auth.AccountID
-	}
-
 	// Refresh/access tokens rotate while a VM is running. Compare policy and
 	// known account identities, never transient tokens or guest placeholders alone.
 	identity := credentialIdentity{
-		Keys:          credentials.keys,
-		Accounts:      accounts,
-		Imports:       credentials.imports,
-		Placeholder:   credentials.placeholder,
-		Configuration: credentials.configuration,
+		Keys:     make(map[string]string, len(credentials.providers)),
+		OpenCode: credentials.OpenCode,
+	}
+
+	for index := range credentials.providers {
+		provider := &credentials.providers[index]
+		if provider.oauth == nil {
+			identity.Keys[provider.name] = provider.key
+
+			continue
+		}
+
+		store := provider.oauth.store
+
+		identity.AccountID = provider.oauth.auth.AccountID
+		identity.ClientID = store.accounts[provider.name].clientID
+		identity.Source = store.source
 	}
 
 	encoded, err := json.Marshal(identity)

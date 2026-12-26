@@ -9,6 +9,11 @@ import (
 )
 
 func ValidateShares(dataDirectory, imageDirectory string, directories, snapshots []string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+
 	auth, err := networkAuthPath()
 	if err != nil {
 		return err
@@ -21,6 +26,17 @@ func ValidateShares(dataDirectory, imageDirectory string, directories, snapshots
 		filepath.Join(dataDirectory, "network", "auth"),
 		filepath.Join(dataDirectory, "network", "auth", "tokens.json"),
 		auth,
+		filepath.Join(home, ".claude.json"),
+	}
+
+	protected = appendClientStores(protected, filepath.Join(home, ".codex"), "CODEX_HOME", "auth.json")
+	protected = appendClientStores(protected, filepath.Join(home, ".claude"), "CLAUDE_CONFIG_DIR", ".credentials.json", ".claude.json")
+	protected = appendClientStores(protected, filepath.Join(home, ".pi", "agent"), "PI_CODING_AGENT_DIR", "auth.json", "models.json")
+
+	defaultDirectory := filepath.Join(home, ".local", "share", "opencode")
+	if filepath.Dir(auth) != defaultDirectory {
+		protected = append(protected, filepath.Join(defaultDirectory, "auth.json"))
+		protected = appendDatabasePaths(protected, filepath.Join(defaultDirectory, "opencode.db"))
 	}
 
 	defaultDatabase := filepath.Join(filepath.Dir(auth), "opencode.db")
@@ -31,36 +47,56 @@ func ValidateShares(dataDirectory, imageDirectory string, directories, snapshots
 		protected = appendDatabasePaths(protected, database)
 	}
 
-	for _, filename := range protected {
+	for index, filename := range protected {
 		private, pathErr := canonicalNetworkPath(filename)
 		if pathErr != nil {
 			return pathErr
 		}
 
-		for _, directory := range directories {
-			mounted, mountErr := canonicalNetworkPath(directory)
-			if mountErr != nil {
-				return mountErr
-			}
+		protected[index] = private
+	}
 
+	for _, directory := range directories {
+		mounted, mountErr := canonicalNetworkPath(directory)
+		if mountErr != nil {
+			return mountErr
+		}
+
+		for _, private := range protected {
 			if networkPathsContain(mounted, private) || networkPathsContain(private, mounted) {
 				return fmt.Errorf("mount %q exposes host-only image data, network credentials or CA material", directory)
 			}
 		}
+	}
 
-		for _, snapshot := range snapshots {
-			source, sourceErr := canonicalNetworkPath(snapshot)
-			if sourceErr != nil {
-				return sourceErr
-			}
+	for _, snapshot := range snapshots {
+		source, sourceErr := canonicalNetworkPath(snapshot)
+		if sourceErr != nil {
+			return sourceErr
+		}
 
-			if networkPathsContain(private, source) || networkPathsContain(source, private) || sameNetworkFile(filename, snapshot) {
+		for _, private := range protected {
+			if networkPathsContain(private, source) || networkPathsContain(source, private) || sameNetworkFile(private, snapshot) {
 				return fmt.Errorf("snapshot %q exposes host-only image data, network credentials or CA material", snapshot)
 			}
 		}
 	}
 
 	return nil
+}
+
+func appendClientStores(paths []string, directory, variable string, filenames ...string) []string {
+	override := os.Getenv(variable)
+
+	for _, filename := range filenames {
+		paths = append(paths, filepath.Join(directory, filename))
+
+		if override != "" && override != directory {
+			paths = append(paths, filepath.Join(override, filename))
+		}
+	}
+
+	return paths
 }
 
 func appendDatabasePaths(paths []string, database string) []string {

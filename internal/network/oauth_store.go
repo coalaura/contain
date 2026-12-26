@@ -27,12 +27,7 @@ type oauthRotation struct {
 	Auth     networkAuth `json:"auth"`
 }
 
-func (store *oauthStore) loadCredentials() (map[string]networkAuth, error) {
-	filename, err := networkAuthPath()
-	if err != nil {
-		return nil, err
-	}
-
+func (store *oauthStore) loadOpenCode(selection CredentialSelection) (map[string]networkAuth, error) {
 	content, exists := os.LookupEnv("OPENCODE_AUTH_CONTENT")
 	if exists {
 		if len(content) > 1024*1024 {
@@ -40,15 +35,20 @@ func (store *oauthStore) loadCredentials() (map[string]networkAuth, error) {
 		}
 
 		store.source = "OPENCODE_AUTH_CONTENT"
-		err = json.Unmarshal([]byte(content), &store.environment)
 
+		err := json.Unmarshal([]byte(content), &store.environment)
 		if err != nil || store.environment == nil {
 			return nil, errors.New("invalid host OpenCode credential JSON")
 		}
 	} else {
+		filename, err := networkAuthPath()
+		if err != nil {
+			return nil, err
+		}
+
 		store.source = openCodeDatabasePath(filename)
 
-		stored, err := store.loadDatabase()
+		stored, err := store.loadDatabase(selection)
 		if err != nil || stored != nil {
 			return stored, err
 		}
@@ -64,6 +64,12 @@ func (store *oauthStore) loadCredentials() (map[string]networkAuth, error) {
 	stored := make(map[string]networkAuth, len(entries))
 
 	for name, entry := range entries {
+		if !selection.AllOpenCode && selection.Providers[name] != "opencode" {
+			delete(store.environment, name)
+
+			continue
+		}
+
 		var auth networkAuth
 
 		err = json.Unmarshal(entry, &auth)
@@ -105,6 +111,10 @@ func (store *oauthStore) prepare(dataDirectory string) error {
 }
 
 func (store *oauthStore) authorization(ctx context.Context, name string, gateway *Gateway) (networkAuth, error) {
+	if name != "openai" {
+		return networkAuth{}, errors.New("unsupported OAuth provider")
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
@@ -143,12 +153,12 @@ func (store *oauthStore) authorization(ctx context.Context, name string, gateway
 		auth = rotation.Auth
 	}
 
-	if name == "openai" && account.clientID == "" && auth.AccountID == "" {
+	if account.clientID == "" && auth.AccountID == "" {
 		auth.AccountID = oauthAccountID(auth.Access)
 	}
 
 	if !oauthFresh(auth) {
-		auth, err = gateway.refreshOAuth(ctx, name, account.clientID, auth)
+		auth, err = gateway.refreshOpenAI(ctx, account.clientID, auth)
 		if err != nil {
 			return networkAuth{}, err
 		}

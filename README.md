@@ -10,7 +10,7 @@ Contain boots an Alpine VM, shares your current directory and runs a shell or co
 
 - **Familiar workflow:** interactive terminals, resizing, startup commands and guest exit status propagation.
 - **Controlled access:** read-only mounts, one-way snapshots, deny-by-default networking and localhost port publishing.
-- **Host-managed credentials:** let guest tools use OpenCode credentials without copying secrets into the VM.
+- **Host-managed credentials:** use selected providers from OpenCode or host environment variables without copying secrets into the VM.
 - **Concurrent sessions:** invocations targeting the same persistent image share one VM and writable system disk, with independent mounts, processes, terminals and networks. The last session triggers bounded VM shutdown.
 
 **Contents:** [Install](#installation-and-quick-start) | [CLI](#cli-usage-and-examples) | [Configuration](#configuration) | [File sharing](#workspaces-mounts-and-snapshots) | [Networking](#networking-and-port-publishing) | [Credentials](#credential-integration) | [Images](#image-management) | [Sessions and logs](#session-lifecycle-and-logging) | [Security](#security-boundaries-and-limitations) | [Build](#building-from-source)
@@ -261,15 +261,30 @@ TCP, UDP and ICMP echo are supported. Fragmentation, IP options/IPv6 extension h
 
 ## Credential integration
 
-Set `machine.network.credentials: opencode` in isolated/open mode to use host API keys or supported OAuth logins. Guests receive non-secret placeholders; the host supplies real credentials only to approved HTTPS requests. Keep the provider's domain allowed in deny-by-default sessions.
+Credentials are disabled by default (`machine.network.credentials: none` or empty). In `isolated` or `open` mode, set `credentials: opencode` to use all host OpenCode providers, or select each provider and its source:
 
-Built-in API-key providers are OpenAI, OpenRouter, Anthropic, Groq, Mistral and DeepSeek. OpenAI/ChatGPT and Anthropic OAuth are also supported. Use a Responses-compatible model for ChatGPT. OpenCode V2's "Sign in with ChatGPT" uses `api.openai.com`; legacy Codex sign-ins use `chatgpt.com`. Anthropic OAuth remains subject to provider scopes, subscription eligibility and client restrictions; Contain does not impersonate Claude Code or translate incompatible protocols.
+```yaml
+machine:
+  network:
+    credentials:
+      openai: opencode
+      anthropic: env
+      openrouter: env
+```
+
+The map loads only the named providers. Each entry uses exactly one source; a missing or invalid selection fails startup. `closed` mode loads no credentials. Keep the provider's domain allowed in deny-by-default sessions. Any guest process can use an approved endpoint, but only the host proxy receives the real credentials. OpenCode is the only guest client configured automatically.
+
+**Migrating from Anthropic OAuth:** Contain no longer accepts or refreshes Anthropic subscription credentials. Use an Anthropic API key in host OpenCode, or set `ANTHROPIC_API_KEY` on the host and select `anthropic: env`. If you keep the subscription login in OpenCode, replace `credentials: opencode` with a map that omits Anthropic or selects `env` for it.
 
 ### Sources and custom providers
 
-Host `OPENCODE_AUTH_CONTENT` takes precedence. Otherwise Contain reads the active account for each provider from OpenCode V2's SQLite database at `$XDG_DATA_HOME/opencode/opencode.db` (default `~/.local/share/opencode/opencode.db`). Set `OPENCODE_DB` for a different database; relative paths resolve inside the OpenCode data directory. Check the path with `opencode debug paths db`.
+`env` reads API keys from the host process. The supported names are `openai` (`OPENAI_API_KEY`), `anthropic` (`ANTHROPIC_API_KEY`), `openrouter` (`OPENROUTER_API_KEY`), `groq` (`GROQ_API_KEY`), `mistral` (`MISTRAL_API_KEY`) and `deepseek` (`DEEPSEEK_API_KEY`). An env-only map skips the OpenCode store.
 
-Contain falls back to `auth.json` in that directory only if the default database or its V2 credential table is absent. Signing out of V2 leaves any old `auth.json` entries inactive. Malformed entries, unsupported authentication methods and API-key providers without a supported handler or base URL fail startup.
+For `opencode`, host `OPENCODE_AUTH_CONTENT` takes precedence. Otherwise Contain reads the active account for each selected provider from OpenCode V2's SQLite database at `$XDG_DATA_HOME/opencode/opencode.db` (default `~/.local/share/opencode/opencode.db`). Set `OPENCODE_DB` for a different database; relative paths resolve inside the OpenCode data directory. Check the path with `opencode debug paths db`.
+
+Contain falls back to `auth.json` in that directory only if the default database or its V2 credential table is absent. Signing out of V2 leaves any old `auth.json` entries inactive. Selected entries with unsupported authentication methods or missing custom base URLs fail startup.
+
+OpenAI OAuth requires a Responses-compatible model. OpenCode V2's "Sign in with ChatGPT" uses `api.openai.com`; legacy Codex sign-ins use `chatgpt.com`.
 
 For another API-key provider, set `providers.<id>.settings.baseURL` in host OpenCode configuration, using the same ID as its auth entry. Contain also accepts the V1 `provider.<id>.options.baseURL` spelling.
 
@@ -281,7 +296,7 @@ For another API-key provider, set `providers.<id>.settings.baseURL` in host Open
 }
 ```
 
-Configuration loads from `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`), then the current directory; `opencode.jsonc` overrides `opencode.json` in each location. `OPENCODE_CONFIG` is read last. Comments and trailing commas are accepted. Base URLs require HTTPS, a domain name, port 443 and no credentials, query or fragment. Custom providers use Bearer auth for **all operations beneath the configured base path**; choose that scope carefully.
+Only host configuration can set credential destinations. Move any project-local base URLs to `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`), where `opencode.jsonc` overrides `opencode.json`. An absolute host `OPENCODE_CONFIG` path is read last. Files must resolve outside the workspace. Comments and trailing commas are accepted. Built-in destinations are fixed. Custom base URLs require HTTPS, a domain name, port 443 and no credentials, query or fragment. Custom providers use Bearer auth for **all operations beneath the configured base path**; choose that scope carefully.
 
 ### Guest credentials
 
@@ -308,7 +323,6 @@ Built-in providers reject other operations with HTTP 403, including file access,
 | DeepSeek                              | `/chat/completions`, `/v1/chat/completions`                            | `/models`, `/v1/models` |
 | ChatGPT token sharing (`api.openai.com`) | `/v1/responses`                                                     | `/v1/models`            |
 | Legacy Codex OAuth (`chatgpt.com`)    | `/backend-api/codex/responses`, `/backend-api/codex/responses/compact` | None                    |
-| Anthropic OAuth (`api.anthropic.com`) | `/v1/messages`, `/v1/messages/count_tokens`                            | None                    |
 
 </details>
 
@@ -318,7 +332,7 @@ Credential integration intercepts HTTPS for loaded providers, validates upstream
 
 Only the public per-image CA certificate is installed in the guest trust store and exposed through `NODE_EXTRA_CA_CERTS`. Its signing key stays on the host at the image's `network/ca/` directory. Guest tools with separate trust stores may need configuration.
 
-OAuth refresh happens on the host under the same destination policy. Allow inference domains plus `auth.openai.com` for OpenAI or `console.anthropic.com` for Anthropic. Failed refreshes fail the request; proxied requests are not replayed. Rotated tokens are saved in private `~/.local/contain/network/auth` before updating SQLite or `auth.json`. SQLite updates require the same account to remain active with its original credential value. Environment-supplied rotations survive restarts for the same original value without modifying the parent environment.
+OpenAI OAuth refresh happens on the host under the same destination policy. Allow the inference domain plus `auth.openai.com`. Failed refreshes fail the request; proxied requests are not replayed. Rotated tokens are saved in private `~/.local/contain/network/auth` before updating SQLite or `auth.json`. SQLite updates require the same account to remain active with its original credential value. Rotations for `OPENCODE_AUTH_CONTENT` survive restarts for the same original value without modifying the parent environment.
 
 This rotation state is shared across images. Keep it private and persistent. Host OpenCode does not share Contain's refresh lock: avoid concurrent refreshes and restart Contain after changing accounts. Persistent `lock` files are not indicators of an active session.
 
@@ -404,7 +418,7 @@ Each log retains a current `.log` and previous `.1.log`, rotating at `logs.max_s
 - **Host files:** the workspace is writable by default. `--readonly` protects only that mount, not the guest disk or other mounts. Temporary disks do not undo writes to host shares; `--plain` omits session-local host mounts.
 - **Session isolation:** persistent sessions have separate mount, PID, IPC, UTS and network namespaces, with private `/workspace`, `/projects`, `/tmp`, `/run`, `/proc` and PTYs. `XDG_RUNTIME_DIR` points to `/run/user/0` (mode `0700`) in the private `/run`.
 - **Shared image:** sessions share the kernel, CPU, memory and writable system disk. Installed tools and persistent changes are immediately visible across sessions. Home directories, `~/.local/state`, `/var/tmp` and filesystem sockets in shared directories remain shared unless covered by an explicit mount. Device and capability restrictions cannot protect sessions from changes to shared system files. Use one image only for sessions in the same trust domain.
-- **Secrets:** known credential, token-rotation, CA and managed-image paths (including containing directories) cannot be shared. These checks are not a general secret scanner. Audit shared files and remove credentials from old disks. Guest console output is logged and may contain secrets printed by tools.
+- **Secrets:** mounts and snapshots cannot expose known OpenCode, Codex, Claude Code or Pi credential stores, token-rotation files, CA keys or managed images, including their containing directories. Checks apply even when credentials are disabled and include `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `PI_CODING_AGENT_DIR` overrides. Audit other shared files and remove credentials from old disks. Guest console output is logged and may contain secrets printed by tools.
 - **Network authority:** allowed destinations, proxies, tunnels, host services and LAN access are capabilities available to guest code. Rules do not inspect content or prevent access to other services on an allowed IP. Publishing on wildcard addresses exposes services beyond localhost.
 - **Credential authority:** keys and tokens stay on the host, but every guest process can use permitted operations and consume account quota. Custom-provider base paths grant broader access than built-in endpoint lists. Same-user host processes, OpenVMM and approved credential providers remain trusted.
 - **Maintenance:** image creation and recovery bypass normal-session network policy. Filesystem repair cannot guarantee application-level consistency.

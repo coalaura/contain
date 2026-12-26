@@ -1,7 +1,6 @@
 package network
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -20,12 +19,6 @@ const (
 	openAIResource     = "https://api.openai.com/v1"
 )
 
-type oauthRefreshRequest struct {
-	GrantType    string `json:"grant_type"`
-	ClientID     string `json:"client_id"`
-	RefreshToken string `json:"refresh_token"`
-}
-
 type oauthRefreshResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
@@ -34,10 +27,9 @@ type oauthRefreshResponse struct {
 	TokenType    string `json:"token_type"`
 }
 
-func (gateway *Gateway) refreshOAuth(ctx context.Context, name, clientID string, auth networkAuth) (networkAuth, error) {
+func (gateway *Gateway) refreshOpenAI(ctx context.Context, clientID string, auth networkAuth) (networkAuth, error) {
 	host := "auth.openai.com"
 	endpoint := "https://auth.openai.com/oauth/token"
-	contentType := "application/x-www-form-urlencoded"
 
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
@@ -50,30 +42,6 @@ func (gateway *Gateway) refreshOAuth(ctx context.Context, name, clientID string,
 
 		form.Set("client_id", clientID)
 		form.Set("resource", openAIResource)
-	}
-
-	var body io.Reader = strings.NewReader(form.Encode())
-
-	if name == "anthropic" {
-		host = "console.anthropic.com"
-		endpoint = "https://console.anthropic.com/v1/oauth/token"
-		contentType = "application/json"
-
-		payload := oauthRefreshRequest{
-			GrantType: "refresh_token",
-			// Public OAuth client ID from opencode-anthropic-auth@0.0.13/index.mjs; refresh tokens must belong to this client.
-			ClientID:     "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
-			RefreshToken: auth.Refresh,
-		}
-
-		encoded, err := json.Marshal(payload)
-		if err != nil {
-			return networkAuth{}, errors.New("encode host OAuth refresh")
-		}
-
-		body = bytes.NewReader(encoded)
-	} else if name != "openai" {
-		return networkAuth{}, errors.New("unsupported OAuth provider")
 	}
 
 	transport := &http.Transport{
@@ -97,12 +65,12 @@ func (gateway *Gateway) refreshOAuth(ctx context.Context, name, clientID string,
 
 	defer transport.CloseIdleConnections()
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return networkAuth{}, errors.New("create host OAuth refresh")
 	}
 
-	request.Header.Set("Content-Type", contentType)
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Accept", "application/json")
 
 	// RoundTrip never follows a redirect and never retries this POST with its refresh token.
@@ -121,7 +89,7 @@ func (gateway *Gateway) refreshOAuth(ctx context.Context, name, clientID string,
 		return networkAuth{}, errors.New("host OAuth refresh rejected; sign in again on the host if credentials were revoked")
 	}
 
-	return decodeOAuthRefresh(response.Body, name == "openai" && clientID == "", auth)
+	return decodeOAuthRefresh(response.Body, clientID == "", auth)
 }
 
 func (gateway *Gateway) dialOAuth(ctx context.Context, host string) (net.Conn, error) {
@@ -170,12 +138,12 @@ func decodeOAuthRefresh(reader io.Reader, codex bool, previous networkAuth) (net
 		return networkAuth{}, errors.New("invalid or oversized host OAuth refresh response")
 	}
 
-	if !validOAuthToken(response.AccessToken) || response.ExpiresIn < 120 || response.ExpiresIn > 365*24*60*60 || (response.TokenType != "" && !strings.EqualFold(response.TokenType, "Bearer")) {
+	if !validCredentialToken(response.AccessToken) || response.ExpiresIn < 120 || response.ExpiresIn > 365*24*60*60 || (response.TokenType != "" && !strings.EqualFold(response.TokenType, "Bearer")) {
 		return networkAuth{}, errors.New("invalid host OAuth refresh fields")
 	}
 
 	if response.RefreshToken != "" {
-		if !validOAuthToken(response.RefreshToken) {
+		if !validCredentialToken(response.RefreshToken) {
 			return networkAuth{}, errors.New("invalid rotated OAuth refresh token")
 		}
 

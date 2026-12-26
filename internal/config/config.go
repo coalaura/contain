@@ -206,7 +206,7 @@ func (c *Config) Store(paths *Paths) error {
 			"$.machine.network.default":        {yaml.HeadComment(" action for unmatched IPs and DNS names in isolated mode: allow or deny")},
 			"$.machine.network.allow":          {yaml.HeadComment(" IP addresses, CIDRs or exact domain names allowed in isolated mode")},
 			"$.machine.network.deny":           {yaml.HeadComment(" IP addresses, CIDRs or exact domain names blocked in isolated mode; overrides allow")},
-			"$.machine.network.credentials":    {yaml.HeadComment(" none (or empty), or opencode to inject host credentials in isolated mode")},
+			"$.machine.network.credentials":    {yaml.HeadComment(" none (default), opencode, or a provider map such as {openai: opencode, anthropic: env} in isolated/open mode")},
 			"$.machine.network.allow_loopback": {yaml.HeadComment(" allow host addresses, including loopback; still subject to network rules")},
 			"$.machine.network.allow_lan":      {yaml.HeadComment(" allow private and directly connected networks; still subject to network rules")},
 			"$.machine.network.ports":          {yaml.HeadComment(" requested by each session: '[HOST_IP:]HOST:GUEST[/tcp|udp]'; default host 127.0.0.1, protocol tcp", " use --publish for different host bindings in concurrent sessions")},

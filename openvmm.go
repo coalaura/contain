@@ -202,18 +202,12 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		publicCA = authority.PublicCertificate()
 	}
 
-	adapter := ""
-
-	if config.Machine.Network.InspectHTTPS() {
-		adapter = config.Machine.Network.Credentials
-	}
-
 	var credentials *network.Credentials
 
 	if imageOwner != nil {
 		credentials = imageOwner.credentials
 	} else {
-		credentials, err = network.LoadCredentials(adapter, paths.DataDirectory)
+		credentials, err = config.Machine.Network.LoadCredentials(paths.DataDirectory)
 		if err != nil {
 			return err
 		}
@@ -288,7 +282,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		result = errors.Join(result, staging.cleanup(), helper.cleanup())
 	}()
 
-	helper.directory, err = prepareGuestHelper(config.Machine.Directory, publicCA, credentials.Imports(), cacheMaintained, guestMounts)
+	helper.directory, err = prepareGuestHelper(config.Machine.Directory, publicCA, credentials.OpenCode.Imports, cacheMaintained, guestMounts)
 	if err != nil {
 		return err
 	}
@@ -546,15 +540,15 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		}
 	}
 
-	if adapter == "opencode" {
+	if config.Machine.Network.InspectHTTPS() {
 		if channelClosed(session.requested) {
 			return nil
 		}
 
-		command := "export OPENCODE_AUTH_CONTENT=" + shellQuote(credentials.Placeholder())
+		command := "export OPENCODE_AUTH_CONTENT=" + shellQuote(credentials.OpenCode.Auth)
 
-		if credentials.Configuration() != "" {
-			command += " OPENCODE_CONFIG_CONTENT=" + shellQuote(credentials.Configuration())
+		if credentials.OpenCode.Configuration != "" {
+			command += " OPENCODE_CONFIG_CONTENT=" + shellQuote(credentials.OpenCode.Configuration)
 		}
 
 		err = con.runShell(startupCtx, command)

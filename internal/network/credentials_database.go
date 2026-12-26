@@ -24,6 +24,7 @@ const (
 		WITH ranked AS (
 			SELECT id, row_number() OVER (PARTITION BY integration_id ` + openCodeAccountOrder + `) AS position
 			FROM credential WHERE integration_id IS NOT NULL AND integration_id NOT GLOB 'identity:*'
+				AND (? OR integration_id IN (SELECT key FROM json_each(?) WHERE value = 'opencode'))
 		)
 		SELECT integration_id, id, CASE WHEN length(CAST(value AS BLOB)) <= 1048576 THEN CAST(value AS BLOB) END
 		FROM credential JOIN ranked USING (id) WHERE position = 1`
@@ -48,7 +49,7 @@ type openCodeMetadata struct {
 
 var errOpenCodeDatabase = errors.New("read host OpenCode credential database; check SQLite access and OpenCode version")
 
-func (store *oauthStore) loadDatabase() (map[string]networkAuth, error) {
+func (store *oauthStore) loadDatabase(selection CredentialSelection) (map[string]networkAuth, error) {
 	explicit := os.Getenv("OPENCODE_DB") != ""
 
 	if store.source == ":memory:" {
@@ -83,7 +84,13 @@ func (store *oauthStore) loadDatabase() (map[string]networkAuth, error) {
 		return nil, nil
 	}
 
-	rows, err := database.Query(openCodeAccounts)
+	// Filter before ranking or reading credential values, including the size limit.
+	sources, err := json.Marshal(selection.Providers)
+	if err != nil {
+		return nil, err
+	}
+
+	rows, err := database.Query(openCodeAccounts, selection.AllOpenCode, string(sources))
 	if err != nil {
 		return nil, errOpenCodeDatabase
 	}
@@ -247,7 +254,7 @@ func decodeOpenCodeValue(name, id string, raw []byte) (networkAuth, openCodeAcco
 		account.method = "chatgpt-token-sharing"
 
 		account.clientID = value.Metadata.ClientID
-		if !validOAuthToken(account.clientID) {
+		if !validCredentialToken(account.clientID) {
 			return networkAuth{}, openCodeAccount{}, errors.New("invalid OpenCode ChatGPT client ID; reconnect on the host")
 		}
 	default:

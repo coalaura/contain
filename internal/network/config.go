@@ -8,14 +8,14 @@ import (
 )
 
 type Config struct {
-	Mode          string   `yaml:"mode"`
-	Default       string   `yaml:"default"`
-	Allow         []string `yaml:"allow"`
-	Deny          []string `yaml:"deny"`
-	Credentials   string   `yaml:"credentials,omitempty"`
-	AllowLoopback bool     `yaml:"allow_loopback"`
-	AllowLAN      bool     `yaml:"allow_lan"`
-	Ports         []string `yaml:"ports"`
+	Mode          string              `yaml:"mode"`
+	Default       string              `yaml:"default"`
+	Allow         []string            `yaml:"allow"`
+	Deny          []string            `yaml:"deny"`
+	Credentials   CredentialSelection `yaml:"credentials"`
+	AllowLoopback bool                `yaml:"allow_loopback"`
+	AllowLAN      bool                `yaml:"allow_lan"`
+	Ports         []string            `yaml:"ports"`
 }
 
 type networkPolicy struct {
@@ -76,11 +76,11 @@ func (config Config) Validate() error {
 }
 
 func (config Config) InspectHTTPS() bool {
-	return (config.Mode == "isolated" || config.Mode == "open") && config.Credentials == "opencode"
+	return (config.Mode == "isolated" || config.Mode == "open") && (config.Credentials.AllOpenCode || len(config.Credentials.Providers) != 0)
 }
 
 func DefaultConfig() Config {
-	return Config{Mode: "isolated", Default: "deny", Allow: []string{}, Deny: []string{}, Credentials: "none", Ports: []string{}}
+	return Config{Mode: "isolated", Default: "deny", Allow: []string{}, Deny: []string{}, Ports: []string{}}
 }
 
 func compileNetworkPolicy(config Config) (*networkPolicy, error) {
@@ -92,8 +92,9 @@ func compileNetworkPolicy(config Config) (*networkPolicy, error) {
 		return nil, errors.New("machine.network.default must be allow or deny")
 	}
 
-	if config.Credentials != "" && config.Credentials != "none" && config.Credentials != "opencode" {
-		return nil, errors.New("machine.network.credentials must be none, opencode or empty")
+	err := config.Credentials.validate()
+	if err != nil {
+		return nil, err
 	}
 
 	allow, allowDomains, err := networkRules(config.Allow)

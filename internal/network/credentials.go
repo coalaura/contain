@@ -1,28 +1,14 @@
 package network
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 
 	"github.com/coalaura/contain/internal/opencode"
 )
-
-type networkProvider struct {
-	name     string
-	host     string
-	header   string
-	bearer   bool
-	basePath string
-	generic  bool
-}
 
 type networkAuth struct {
 	Type      string `json:"type"`
@@ -34,350 +20,123 @@ type networkAuth struct {
 }
 
 type Credentials struct {
-	keys          map[string]string
-	providers     []networkProvider
-	placeholder   string
-	imports       []byte
-	oauth         map[string]*oauthCredential
-	store         *oauthStore
-	configuration string
+	providers []networkProvider
+	OpenCode  opencode.Guest
 }
 
-type credentialGuestConfiguration struct {
-	Provider map[string]credentialGuestProvider `json:"provider"`
-}
+func (config Config) LoadCredentials(dataDirectory string) (*Credentials, error) {
+	selection := config.Credentials
 
-type credentialGuestProvider struct {
-	Options credentialGuestOptions `json:"options"`
-}
-
-type credentialGuestOptions struct {
-	BaseURL   string `json:"baseURL,omitempty"`
-	Transport string `json:"transport,omitempty"`
-}
-
-var errCredentialEndpoint = errors.New("host API credentials only authorize approved provider endpoints")
-
-var networkProviders = []networkProvider{
-	{name: "openai", host: "api.openai.com", header: "Authorization", bearer: true},
-	{name: "openrouter", host: "openrouter.ai", header: "Authorization", bearer: true},
-	{name: "anthropic", host: "api.anthropic.com", header: "X-Api-Key"},
-	{name: "groq", host: "api.groq.com", header: "Authorization", bearer: true},
-	{name: "mistral", host: "api.mistral.ai", header: "Authorization", bearer: true},
-	{name: "deepseek", host: "api.deepseek.com", header: "Authorization", bearer: true},
-}
-
-func (credentials *Credentials) Placeholder() string {
-	return credentials.placeholder
-}
-
-func (credentials *Credentials) Imports() []byte {
-	return credentials.imports
-}
-
-func (credentials *Credentials) Configuration() string {
-	return credentials.configuration
-}
-
-func (credentials *Credentials) intercepts(hostname []byte) bool {
-	if credentials == nil || len(hostname) == 0 {
-		return false
+	err := selection.validate()
+	if err != nil {
+		return nil, err
 	}
 
-	for index := range credentials.providers {
-		provider := &credentials.providers[index]
-		configured := credentials.keys[provider.name] != "" || credentials.oauth[provider.name] != nil
-
-		if configured && bytes.EqualFold(hostname, []byte(provider.host)) {
-			return true
-		}
-	}
-
-	return credentials.oauth["openai"] != nil && !credentials.tokenSharing() && bytes.EqualFold(hostname, []byte("chatgpt.com"))
-}
-
-func (credentials *Credentials) tokenSharing() bool {
-	return credentials.store != nil && credentials.store.accounts["openai"].clientID != ""
-}
-
-func (credentials *Credentials) inject(request *http.Request, identity string, gateway *Gateway) error {
-	if credentials == nil {
-		return nil
-	}
-
-	for name, credential := range credentials.oauth {
-		direct := name == "openai" && credentials.tokenSharing()
-
-		if !oauthDestination(name, identity, request, direct) {
-			if direct && identity == "api.openai.com" {
-				return errCredentialEndpoint
-			}
-
-			if name == "openai" && !direct && (identity == "api.openai.com" || identity == "chatgpt.com" && strings.HasPrefix(request.URL.Path, "/backend-api/codex/")) {
-				return oauthFailure("OpenAI OAuth requires a supported ChatGPT Codex Responses endpoint")
-			}
-
-			if name == "anthropic" && identity == "api.anthropic.com" {
-				return oauthFailure("Anthropic OAuth supports POST /v1/messages and /v1/messages/count_tokens only")
-			}
-
-			continue
-		}
-
-		auth, err := credential.authorization(request.Context(), credentials.store, name, gateway)
-		if err != nil {
-			return err
-		}
-
-		request.Header.Del("X-Api-Key")
-		request.Header.Set("Authorization", "Bearer "+auth.Access)
-
-		if name == "openai" {
-			request.Header.Del("ChatGPT-Account-Id")
-
-			if !direct && auth.AccountID != "" {
-				request.Header.Set("ChatGPT-Account-Id", auth.AccountID)
-			}
-		} else {
-			addOAuthBeta(request.Header, "oauth-2025-04-20")
-		}
-
-		return nil
-	}
-
-	var (
-		selected    *networkProvider
-		matchedHost bool
-	)
-
-	for index := range credentials.providers {
-		provider := &credentials.providers[index]
-		key := credentials.keys[provider.name]
-
-		if key == "" || identity != provider.host {
-			continue
-		}
-
-		matchedHost = true
-
-		if !provider.permits(request) {
-			continue
-		}
-
-		// Ambiguous destinations must never pick a credential by map iteration order.
-		if selected != nil {
-			return errCredentialEndpoint
-		}
-
-		selected = provider
-	}
-
-	if selected == nil {
-		if matchedHost {
-			return errCredentialEndpoint
-		}
-
-		return nil
-	}
-
-	key := credentials.keys[selected.name]
-
-	if selected.bearer {
-		key = "Bearer " + key
-	}
-
-	request.Header.Set(selected.header, key)
-
-	return nil
-}
-
-func LoadCredentials(adapter, dataDirectory string) (*Credentials, error) {
-	credentials := &Credentials{
-		placeholder: "{}",
-		oauth:       make(map[string]*oauthCredential, 2),
-	}
-
-	if adapter == "" || adapter == "none" {
-		return credentials, nil
+	if !config.InspectHTTPS() {
+		return &Credentials{}, nil
 	}
 
 	store := new(oauthStore)
 
-	stored, err := store.loadCredentials()
+	stored, err := selection.load(store)
 	if err != nil {
 		return nil, err
 	}
 
-	placeholders := make(map[string]networkAuth, len(stored))
-	imports := make([]opencode.Entry, 0, len(stored))
-	configuration := credentialGuestConfiguration{Provider: make(map[string]credentialGuestProvider)}
+	credentials := &Credentials{providers: make([]networkProvider, 0, len(stored))}
+	accounts := make([]opencode.Account, 0, len(stored))
 
-	credentials.keys = make(map[string]string, len(stored))
-	credentials.providers = make([]networkProvider, 0, len(stored))
-
-	var baseURLs map[string]string
+	baseURLs, err := loadOpenCodeBaseURLs(stored)
+	if err != nil {
+		return nil, err
+	}
 
 	for name, auth := range stored {
-		var provider networkProvider
-
-		account := store.accounts[name]
-
-		if name == "openai" {
-			// The proxy cannot forward WebSocket upgrades.
-			configuration.Provider[name] = credentialGuestProvider{Options: credentialGuestOptions{Transport: "http"}}
+		if !validProviderName(name) {
+			return nil, errors.New("invalid host credential provider name")
 		}
 
-		for index := range networkProviders {
-			if networkProviders[index].name == name {
-				provider = networkProviders[index]
+		baseURL := baseURLs[name]
 
-				break
-			}
-		}
-
-		if auth.Type == "oauth" {
-			if name != "openai" && name != "anthropic" {
-				return nil, fmt.Errorf("OpenCode provider %q: OAuth is unsupported", name)
-			}
-
-			if !validOAuthAuth(auth) {
-				return nil, fmt.Errorf("OpenCode provider %q: invalid OAuth credentials; log in again on the host", name)
-			}
-
-			credentials.oauth[name] = &oauthCredential{auth: auth, gate: make(chan struct{}, 1)}
-			credentials.providers = append(credentials.providers, provider)
-
-			if account.method == "" {
-				account.method = "oauth"
-
-				if name == "openai" {
-					account.method = "chatgpt-browser"
-				}
-			}
-
-			if account.id == "" {
-				account.id = auth.AccountID
-			}
-
-			entry := opencode.Placeholder(name, account.id, account.method)
-			imports = append(imports, entry)
-
-			// V1 only knows Codex OAuth. Token sharing uses the normal API endpoint.
-			if account.clientID != "" {
-				placeholders[name] = networkAuth{Type: "api", Key: opencode.Token}
-			} else {
-				placeholders[name] = networkAuth{Type: "oauth", Access: opencode.Token, Refresh: opencode.Token, Expires: entry.Value.Expires}
-			}
-
-			continue
-		}
-
-		if auth.Type != "api" {
-			return nil, fmt.Errorf("OpenCode provider %q: unsupported credential type", name)
-		}
-
-		if auth.Key == "" || len(auth.Key) > 16384 || strings.ContainsAny(auth.Key, "\r\n\x00") {
-			return nil, fmt.Errorf("OpenCode provider %q: invalid API key", name)
-		}
-
-		if provider.name == "" {
-			if baseURLs == nil {
-				baseURLs, err = loadOpenCodeBaseURLs()
-				if err != nil {
-					return nil, err
-				}
-			}
-
-			provider, err = genericNetworkProvider(name, baseURLs[name])
-			if err != nil {
-				return nil, err
-			}
-
-			configuration.Provider[name] = credentialGuestProvider{Options: credentialGuestOptions{BaseURL: baseURLs[name]}}
+		provider, err := authorizeProvider(name, auth, baseURL, store)
+		if err != nil {
+			return nil, err
 		}
 
 		credentials.providers = append(credentials.providers, provider)
-		credentials.keys[name] = auth.Key
 
-		placeholders[name] = networkAuth{Type: "api", Key: opencode.Token}
-		imports = append(imports, opencode.Placeholder(name, account.id, ""))
+		account := store.accounts[name]
+		if provider.oauth != nil && account.method == "" {
+			account.method = "chatgpt-browser"
+			account.id = auth.AccountID
+		}
+
+		accounts = append(accounts, opencode.Account{Provider: name, ID: account.id, Method: account.method, BaseURL: baseURL})
 	}
 
-	slices.SortFunc(imports, func(left, right opencode.Entry) int {
-		return strings.Compare(left.IntegrationID, right.IntegrationID)
-	})
-
-	credentials.imports, err = json.Marshal(imports)
-	if err != nil {
-		return nil, err
-	}
-
-	encoded, err := json.Marshal(placeholders)
-	if err != nil {
-		return nil, err
-	}
-
-	credentials.placeholder = string(encoded)
-
-	if len(credentials.oauth) > 0 {
+	if stored["openai"].Type == "oauth" {
 		err = store.prepare(dataDirectory)
 		if err != nil {
 			return nil, err
 		}
-
-		credentials.store = store
 	}
 
-	if len(configuration.Provider) > 0 {
-		encoded, err = json.Marshal(configuration)
-		if err != nil {
-			return nil, err
-		}
-
-		credentials.configuration = string(encoded)
+	credentials.OpenCode, err = opencode.Configure(accounts)
+	if err != nil {
+		return nil, err
 	}
 
 	return credentials, nil
 }
 
-func apiCredentialDestination(name string, request *http.Request) bool {
-	// Do not normalize paths: encoded aliases and neighboring APIs must not inherit host authority.
-	if request.URL.RawPath != "" {
+func (selection CredentialSelection) load(store *oauthStore) (map[string]networkAuth, error) {
+	var stored map[string]networkAuth
+
+	if selection.usesOpenCode() {
+		var err error
+
+		stored, err = store.loadOpenCode(selection)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		stored = make(map[string]networkAuth, len(selection.Providers))
+	}
+
+	for name, source := range selection.Providers {
+		if source == "opencode" {
+			if _, found := stored[name]; !found {
+				return nil, fmt.Errorf("OpenCode provider %q: no host credential found", name)
+			}
+
+			continue
+		}
+
+		variable := networkProviders[name].environment
+
+		key := os.Getenv(variable)
+		if key == "" {
+			return nil, fmt.Errorf("provider %q requires host %s", name, variable)
+		}
+
+		stored[name] = networkAuth{Type: "api", Key: key}
+	}
+
+	return stored, nil
+}
+
+func validCredentialToken(value string) bool {
+	if len(value) == 0 || len(value) > 16384 {
 		return false
 	}
 
-	endpoint := request.URL.Path
-
-	switch request.Method {
-	case http.MethodGet:
-		switch name {
-		case "openai", "anthropic", "mistral":
-			return endpoint == "/v1/models"
-		case "openrouter":
-			return endpoint == "/api/v1/models"
-		case "groq":
-			return endpoint == "/openai/v1/models"
-		case "deepseek":
-			return endpoint == "/models" || endpoint == "/v1/models"
-		}
-	case http.MethodPost:
-		switch name {
-		case "openai":
-			return endpoint == "/v1/chat/completions" || endpoint == "/v1/responses" || endpoint == "/v1/responses/compact"
-		case "openrouter":
-			return endpoint == "/api/v1/chat/completions" || endpoint == "/api/v1/responses"
-		case "anthropic":
-			return endpoint == "/v1/messages" || endpoint == "/v1/messages/count_tokens"
-		case "groq":
-			return endpoint == "/openai/v1/chat/completions"
-		case "mistral":
-			return endpoint == "/v1/chat/completions" || endpoint == "/v1/fim/completions"
-		case "deepseek":
-			return endpoint == "/chat/completions" || endpoint == "/v1/chat/completions"
+	for index := range len(value) {
+		if value[index] < 33 || value[index] > 126 {
+			return false
 		}
 	}
 
-	return false
+	return true
 }
 
 func networkAuthPath() (string, error) {

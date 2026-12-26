@@ -9,8 +9,8 @@ import (
 )
 
 type openCodeProviderConfiguration struct {
-	Provider  map[string]openCodeProvider `json:"provider"`
-	Providers map[string]openCodeProvider `json:"providers"`
+	Provider  map[string]json.RawMessage `json:"provider"`
+	Providers map[string]json.RawMessage `json:"providers"`
 }
 
 type openCodeProvider struct {
@@ -22,9 +22,35 @@ type openCodeProviderOptions struct {
 	BaseURL *string `json:"baseURL"`
 }
 
-func loadOpenCodeBaseURLs() (map[string]string, error) {
+func (provider *openCodeProvider) decode(raw json.RawMessage) error {
+	if raw == nil {
+		return nil
+	}
+
+	return json.Unmarshal(raw, provider)
+}
+
+func loadOpenCodeBaseURLs(stored map[string]networkAuth) (map[string]string, error) {
+	var baseURLs map[string]string
+
+	for name, auth := range stored {
+		if _, builtin := networkProviders[name]; builtin || auth.Type != "api" {
+			continue
+		}
+
+		if baseURLs == nil {
+			baseURLs = make(map[string]string, len(stored))
+		}
+
+		baseURLs[name] = ""
+	}
+
+	if baseURLs == nil {
+		return nil, nil
+	}
+
 	directory := os.Getenv("XDG_CONFIG_HOME")
-	if directory == "" {
+	if !filepath.IsAbs(directory) {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return nil, err
@@ -33,7 +59,7 @@ func loadOpenCodeBaseURLs() (map[string]string, error) {
 		directory = filepath.Join(home, ".config")
 	}
 
-	workingDirectory, err := os.Getwd()
+	workspace, err := canonicalNetworkPath(".")
 	if err != nil {
 		return nil, err
 	}
@@ -41,14 +67,10 @@ func loadOpenCodeBaseURLs() (map[string]string, error) {
 	paths := []string{
 		filepath.Join(directory, "opencode", "opencode.json"),
 		filepath.Join(directory, "opencode", "opencode.jsonc"),
-		filepath.Join(workingDirectory, "opencode.json"),
-		filepath.Join(workingDirectory, "opencode.jsonc"),
 	}
 
-	baseURLs := make(map[string]string)
-
 	for _, filename := range paths {
-		err = mergeOpenCodeBaseURLs(baseURLs, filename, false)
+		err = mergeOpenCodeBaseURLs(baseURLs, filename, workspace, false)
 		if err != nil {
 			return nil, err
 		}
@@ -56,7 +78,7 @@ func loadOpenCodeBaseURLs() (map[string]string, error) {
 
 	filename := os.Getenv("OPENCODE_CONFIG")
 	if filename != "" {
-		err = mergeOpenCodeBaseURLs(baseURLs, filename, true)
+		err = mergeOpenCodeBaseURLs(baseURLs, filename, workspace, true)
 		if err != nil {
 			return nil, err
 		}
@@ -65,8 +87,18 @@ func loadOpenCodeBaseURLs() (map[string]string, error) {
 	return baseURLs, nil
 }
 
-func mergeOpenCodeBaseURLs(baseURLs map[string]string, filename string, required bool) error {
-	data, err := readNetworkFile(filename, 1024*1024)
+func mergeOpenCodeBaseURLs(baseURLs map[string]string, filename, workspace string, required bool) error {
+	// A relative override or a symlink into the checkout gives the project control of the destination.
+	if !filepath.IsAbs(filename) || networkPathsContain(workspace, filename) {
+		return errors.New("custom provider destinations require absolute host OpenCode config paths outside the workspace")
+	}
+
+	resolved, err := canonicalNetworkPath(filename)
+	if err != nil || networkPathsContain(workspace, resolved) {
+		return errors.New("cannot resolve a trusted host OpenCode config outside the workspace")
+	}
+
+	data, err := readNetworkFile(resolved, 1024*1024)
 	if !required && errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -88,15 +120,23 @@ func mergeOpenCodeBaseURLs(baseURLs map[string]string, filename string, required
 		return fmt.Errorf("invalid host OpenCode config %q", filename)
 	}
 
-	for name, provider := range config.Provider {
-		if provider.Options.BaseURL != nil {
-			baseURLs[name] = *provider.Options.BaseURL
-		}
-	}
+	for name := range baseURLs {
+		var (
+			legacy  openCodeProvider
+			current openCodeProvider
+		)
 
-	for name, provider := range config.Providers {
-		if provider.Settings.BaseURL != nil {
-			baseURLs[name] = *provider.Settings.BaseURL
+		legacyErr := legacy.decode(config.Provider[name])
+		currentErr := current.decode(config.Providers[name])
+
+		if legacyErr != nil || currentErr != nil {
+			return fmt.Errorf("invalid host OpenCode config %q", filename)
+		}
+
+		if current.Settings.BaseURL != nil {
+			baseURLs[name] = *current.Settings.BaseURL
+		} else if legacy.Options.BaseURL != nil {
+			baseURLs[name] = *legacy.Options.BaseURL
 		}
 	}
 
