@@ -130,6 +130,13 @@ func (provider *networkProvider) permits(request *http.Request) bool {
 
 func (provider *networkProvider) inject(request *http.Request, gateway *Gateway) error {
 	if provider.oauth == nil {
+		// Anthropic clients can send X-Api-Key even on OpenRouter's Bearer endpoint.
+		if provider.header == "X-Api-Key" {
+			request.Header.Del("Authorization")
+		} else if !provider.generic {
+			request.Header.Del("X-Api-Key")
+		}
+
 		request.Header.Set(provider.header, provider.key)
 
 		return nil
@@ -218,7 +225,7 @@ func apiCredentialDestination(name string, request *http.Request) bool {
 		case "openai", "anthropic", "mistral":
 			return endpoint == "/v1/models"
 		case "openrouter":
-			return endpoint == "/api/v1/models"
+			return endpoint == "/api/v1/models" || endpoint == "/api/v1/models/user"
 		case "groq":
 			return endpoint == "/openai/v1/models"
 		case "deepseek":
@@ -229,7 +236,7 @@ func apiCredentialDestination(name string, request *http.Request) bool {
 		case "openai":
 			return endpoint == "/v1/chat/completions" || endpoint == "/v1/responses" || endpoint == "/v1/responses/compact"
 		case "openrouter":
-			return endpoint == "/api/v1/chat/completions" || endpoint == "/api/v1/responses"
+			return endpoint == "/api/v1/chat/completions" || endpoint == "/api/v1/responses" || endpoint == "/api/v1/messages"
 		case "anthropic":
 			return endpoint == "/v1/messages" || endpoint == "/v1/messages/count_tokens"
 		case "groq":

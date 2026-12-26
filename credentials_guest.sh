@@ -1,39 +1,32 @@
 # Sourced once by the login shell, before starting the broker or temporary command.
 # Only built-in API key variable names follow the synthetic token.
-if type -P opencode >/dev/null; then
-	if ! /run/contain-resize --opencode-timeout </run/contain-guest/auth-import.json; then
-		printf '%s\n' 'Guest OpenCode credential import failed; continuing without reconciliation.' >&2
-	fi
+__contain_opencode() {
+	local content failed=0
+	/run/contain-resize --opencode-timeout </run/contain-guest/auth-import.json || failed=1
 
-	export OPENCODE_AUTH_CONTENT="$(</run/contain-guest/auth.json)"
+	content=$(</run/contain-guest/auth.json) && export OPENCODE_AUTH_CONTENT="$content" || failed=1
 	if [[ -f /run/contain-guest/config.json ]]; then
-		export OPENCODE_CONFIG_CONTENT="$(</run/contain-guest/config.json)"
-	fi
-fi
-
-__contain_codex_login() (
-	# CODEX_API_KEY only covers non-interactive commands. Seed the file login
-	# without replacing a guest account, a symlink or an existing config.
-	directory=${CODEX_HOME:-$HOME/.codex}
-	if [[ -e $directory/auth.json || -L $directory/auth.json ]]; then
-		return 0
+		content=$(</run/contain-guest/config.json) && export OPENCODE_CONFIG_CONTENT="$content" || failed=1
 	fi
 
-	umask 077
-	set -C
-	mkdir -p -- "$directory" && printf '{"auth_mode":"apikey","OPENAI_API_KEY":"%s"}\n' "$1" >"$directory/auth.json"
-)
+	return "$failed"
+}
+
+__contain_codex() {
+	# CODEX_API_KEY only covers non-interactive commands.
+	export CODEX_CA_CERTIFICATE="${CODEX_CA_CERTIFICATE:-/usr/local/share/ca-certificates/contain.crt}" || return 1
+	/run/contain-resize --codex "${CODEX_HOME:-$HOME/.codex}"
+}
 
 __contain_api_keys() {
-	local variable pi=false
+	local variable key pi=false failed=0
 	if type -P pi >/dev/null; then
 		pi=true
 	fi
 
 	for variable in "${@:2}"; do
 		if [[ $variable == OPENAI_API_KEY ]] && type -P codex >/dev/null; then
-			__contain_codex_login "$1" || printf '%s\n' 'Guest Codex credential setup failed.' >&2
-			export CODEX_CA_CERTIFICATE="${CODEX_CA_CERTIFICATE:-/usr/local/share/ca-certificates/contain.crt}"
+			__contain_codex >/dev/null || printf '%s\n' 'CONTAIN_CREDENTIAL_ERROR:codex'
 		fi
 
 		if [[ -v $variable ]]; then
@@ -41,10 +34,23 @@ __contain_api_keys() {
 		fi
 
 		if [[ $pi == true ]] || { [[ $variable == ANTHROPIC_API_KEY ]] && type -P claude >/dev/null; }; then
-			export "$variable=$1"
+			key=$1
+			# Pi treats OpenAI credentials without sk- as ChatGPT sign-ins.
+			if [[ $variable == OPENAI_API_KEY ]]; then
+				key=sk-$1
+			fi
+
+			export "$variable=$key" || failed=1
 		fi
 	done
+
+	return "$failed"
 }
 
-__contain_api_keys "$@"
-unset -f __contain_api_keys __contain_codex_login
+# Only fixed failure markers may reach the startup console.
+if type -P opencode >/dev/null; then
+	__contain_opencode >/dev/null 2>&1 || printf '%s\n' 'CONTAIN_CREDENTIAL_ERROR:opencode'
+fi
+
+__contain_api_keys "$@" 2>/dev/null || printf '%s\n' 'CONTAIN_CREDENTIAL_ERROR:environment'
+unset -f __contain_api_keys __contain_codex __contain_opencode

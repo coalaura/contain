@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/json"
 	"strings"
@@ -94,4 +95,27 @@ func prepareGuestCredentials(accounts []network.CredentialAccount) (guestCredent
 	err := guest.configureOpenCode(accounts)
 
 	return guest, err
+}
+
+func warnGuestCredentials(output []byte) {
+	for line := range bytes.Lines(output) {
+		var message string
+
+		switch string(bytes.TrimSpace(line)) {
+		case "CONTAIN_CREDENTIAL_ERROR:opencode":
+			message = "Guest OpenCode credential setup failed."
+		case "CONTAIN_CREDENTIAL_ERROR:codex":
+			message = "Guest Codex credential setup failed."
+		case "CONTAIN_CREDENTIAL_ERROR:environment":
+			message = "Could not set a guest API key environment variable."
+		default:
+			continue
+		}
+
+		log.Warnln(message)
+
+		if imageOwner != nil {
+			imageOwner.startupStep("Warning: " + message + "\n")
+		}
+	}
 }

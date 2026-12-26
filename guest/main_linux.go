@@ -19,6 +19,15 @@ import (
 
 func main() {
 	arguments := os.Args[1:]
+	if len(arguments) == 2 && arguments[0] == "--codex" {
+		err := provisionCodex(arguments[1])
+		if err != nil {
+			os.Exit(1)
+		}
+
+		return
+	}
+
 	if len(arguments) == 1 && arguments[0] == "--opencode-timeout" {
 		err := provisionWithTimeout()
 		if err != nil {

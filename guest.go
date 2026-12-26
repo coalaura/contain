@@ -58,9 +58,13 @@ func initializeGuestNetwork(ctx context.Context, con *console, credentials guest
 		}
 	}
 
-	err := con.runShell(ctx, command)
+	output, err := con.runShellOutput(ctx, command)
 	if err != nil {
 		return fmt.Errorf("initialize guest networking: %w", err)
+	}
+
+	if credentials.command != "" {
+		warnGuestCredentials(output)
 	}
 
 	return nil

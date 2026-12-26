@@ -305,7 +305,7 @@ Only host configuration can set credential destinations. Move any project-local 
 
 ### Guest credentials
 
-Contain checks the guest login shell's `PATH` once at boot. Install clients yourself, then close all sessions and restart the image to pick up changes. Joining a running image reuses its setup. A missing client or failed OpenCode import does not block the others.
+Contain checks the guest login shell's `PATH` once at boot. Install clients yourself, then close all sessions and restart the image to pick up changes. Joining a running image reuses its setup. Contain skips missing clients silently. If setup fails, startup shows a warning, continues with the other clients and retries on the next boot.
 
 | Guest client | Automatically configured credentials |
 | --- | --- |
@@ -314,7 +314,7 @@ Contain checks the guest login shell's `PATH` once at boot. Install clients your
 | Claude Code (`claude`) | Anthropic API key |
 | Pi (`pi`) | OpenAI, Anthropic, OpenRouter, Groq, Mistral and DeepSeek API keys |
 
-**Codex CLI:** Use the default file credential store. Contain creates a placeholder login in `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`) only if the file is absent. This supports interactive sessions and `codex exec` without replacing existing logins or editing `config.toml`. The placeholder can remain on disk after disabling integration and has no value outside the proxy. Contain sets `CODEX_CA_CERTIFICATE` to the public image CA unless already configured. WebSocket upgrades are blocked; Codex must support HTTP fallback for the Responses API.
+**Codex CLI:** Use the default file credential store. Contain creates a placeholder login atomically in `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`), leaving existing files and symlinks untouched. A custom `CODEX_HOME` must support Linux `O_TMPFILE` and hard links, as the guest's ext4 disk does. This supports interactive sessions and `codex exec` without editing `config.toml`. The placeholder can remain on disk after disabling integration and has no value outside the proxy. Contain sets `CODEX_CA_CERTIFICATE` to the public image CA unless already configured. WebSocket upgrades are blocked; Codex must support HTTP fallback for the Responses API.
 
 **Claude Code and Pi:** Contain sets the corresponding API key variables listed above to placeholders, leaving existing guest variables and credential files alone. Claude Code may ask you to approve `ANTHROPIC_API_KEY` on first use. Pi can use a saved login in preference to an environment variable. Choose a compatible provider and model, for example `pi --provider openai --model gpt-5.4`. Only OpenCode receives automatic setup for custom providers and OAuth.
 
@@ -336,7 +336,7 @@ Built-in providers reject other operations with HTTP 403, including file access,
 | Provider                              | POST paths                                                             | GET paths               |
 | ------------------------------------- | ---------------------------------------------------------------------- | ----------------------- |
 | OpenAI API key                        | `/v1/chat/completions`, `/v1/responses`, `/v1/responses/compact`       | `/v1/models`            |
-| OpenRouter                            | `/api/v1/chat/completions`, `/api/v1/responses`                        | `/api/v1/models`        |
+| OpenRouter                            | `/api/v1/chat/completions`, `/api/v1/responses`, `/api/v1/messages`    | `/api/v1/models`, `/api/v1/models/user` |
 | Anthropic API key                     | `/v1/messages`, `/v1/messages/count_tokens`                            | `/v1/models`            |
 | Groq                                  | `/openai/v1/chat/completions`                                          | `/openai/v1/models`     |
 | Mistral                               | `/v1/chat/completions`, `/v1/fim/completions`                          | `/v1/models`            |
