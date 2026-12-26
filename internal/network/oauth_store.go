@@ -66,17 +66,19 @@ func (journal *oauthJournal) reserve(rotation oauthRotation, saved *oauthRotatio
 		for index := range journal.Logins {
 			entry := &journal.Logins[index]
 
-			// A login that began without an account ID still needs its
-			// original identity if it is selected again.
-			if !entry.Written || entry.Login != "" {
+			if !entry.Written || entry.Source != rotation.Source || entry.ID != rotation.ID || entry.Auth.AccountID != rotation.Auth.AccountID {
 				continue
 			}
 
-			if entry.Source == rotation.Source && entry.ID == rotation.ID && entry.Auth.AccountID == rotation.Auth.AccountID {
-				saved = entry
-
-				break
+			// Keep the original login identity unless the same SQLite row
+			// has a new refresh token and its account is still unresolved.
+			if entry.Login != "" && (entry.ID == "" || entry.Auth.AccountID != "") {
+				continue
 			}
+
+			saved = entry
+
+			break
 		}
 	}
 
