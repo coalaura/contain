@@ -60,35 +60,35 @@ func guestBoot(machine *appconfig.Machine) (machineBoot, error) {
 	return boot, nil
 }
 
-func (owner *imageSupervisor) runVM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) error {
+func (owner *imageSupervisor) runVM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) (*sessionlog.Writer, error) {
 	if channelClosed(session.requested) {
-		return nil
+		return nil, nil
 	}
 
 	cacheMaintained, err := cleanStartup(ctx, temporary)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	sessionID := owner.vm.ID
 
 	output, err := sessionlog.New(paths.LogsDirectory, "contain-"+sessionID+".log", config.Logs.MaxBytes())
 	if err != nil {
-		return fmt.Errorf("create session log: %w", err)
+		return nil, fmt.Errorf("create session log: %w", err)
 	}
 
 	log.Subf("Session log: %s\n", output.Name())
 
 	networkOutput, err := sessionlog.New(paths.LogsDirectory, "contain-network-"+sessionID+".log", config.Logs.MaxBytes())
 	if err != nil {
-		return errors.Join(fmt.Errorf("create network log: %w", err), output.Close())
+		return nil, errors.Join(fmt.Errorf("create network log: %w", err), output.Close())
 	}
 
 	log.Subf("Network log: %s\n", networkOutput.Name())
 
 	healthOutput, err := sessionlog.New(paths.LogsDirectory, "contain-health-"+sessionID+".log", config.Logs.MaxBytes())
 	if err != nil {
-		return errors.Join(fmt.Errorf("create health log: %w", err), output.Close(), networkOutput.Close())
+		return nil, errors.Join(fmt.Errorf("create health log: %w", err), output.Close(), networkOutput.Close())
 	}
 
 	log.Subf("Health log: %s\n", healthOutput.Name())
@@ -116,11 +116,17 @@ func (owner *imageSupervisor) runVM(ctx context.Context, mounts []mount.Mount, s
 
 	session.events.setOutput(nil)
 
-	closeErr := output.Close()
-	networkCloseErr := networkOutput.Close()
-	healthCloseErr := healthOutput.Close()
+	// Gateway admission is sealed. Only registered sessions that passed boot
+	// can still log a disconnect. Otherwise report close errors to the last client.
+	owner.mutex.Lock()
+	pending := len(owner.sessions) != 0 && channelClosed(owner.boot)
+	owner.mutex.Unlock()
 
-	return errors.Join(err, closeErr, networkCloseErr, healthCloseErr)
+	if pending {
+		return networkOutput, errors.Join(err, output.Close(), healthOutput.Close())
+	}
+
+	return nil, errors.Join(err, output.Close(), networkOutput.Close(), healthOutput.Close())
 }
 
 func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.Writer, logger *slog.Logger, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary, cacheMaintained bool) (result error) {

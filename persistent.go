@@ -840,7 +840,7 @@ func (owner *imageSupervisor) run(ctx context.Context, mounts []mount.Mount, sna
 		defer timer.Stop()
 	}
 
-	result := owner.runVM(ctx, mounts, snapshots, command, temporary)
+	networkOutput, result := owner.runVM(ctx, mounts, snapshots, command, temporary)
 
 	// Retire both endpoints before releasing ownership so old listeners
 	// cannot unlink the next supervisor's sockets.
@@ -871,6 +871,10 @@ func (owner *imageSupervisor) run(ctx context.Context, mounts []mount.Mount, sna
 	case <-completed:
 	case <-time.After(sessionShutdownGrace):
 		result = errors.Join(result, errors.New("session transports did not close after VM shutdown"))
+	}
+
+	if networkOutput != nil {
+		result = errors.Join(result, networkOutput.Close())
 	}
 
 	// Management waits for VM cleanup. Only the command frontend should
