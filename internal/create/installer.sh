@@ -87,18 +87,18 @@ phase 'network configured'
 mount -t ext4 "$target_disk" /mnt
 phase 'target mounted'
 
-mkdir -p /mnt/etc/apk/keys /mnt/etc/mkinitfs /mnt/dev /mnt/proc /mnt/sys /mnt/tmp
+mkdir -p /mnt/etc/apk/keys /mnt/dev /mnt/proc /mnt/sys /mnt/tmp
 chmod 1777 /mnt/tmp
 cp /etc/apk/keys/* /mnt/etc/apk/keys/
 cp /etc/apk/repositories /mnt/etc/apk/repositories
 cp /etc/resolv.conf /mnt/etc/resolv.conf
-printf 'features="base ext4 nvme virtio"\n' > /mnt/etc/mkinitfs/mkinitfs.conf
+/contain-boot.sh /mnt
 
 mount --bind /dev /mnt/dev
 mount --bind /proc /mnt/proc
 mount --bind /sys /mnt/sys
 
-apk --root /mnt --initdb --no-cache add alpine-base @KERNEL_PACKAGE@ bash ca-certificates iproute2
+apk --root /mnt --initdb --no-cache add alpine-base @KERNEL_PACKAGE@ bash ca-certificates iproute2 pigz
 phase 'packages installed'
 
 mkdir -p /mnt/usr/local/share/ca-certificates
@@ -106,7 +106,7 @@ cp /contain.crt /mnt/usr/local/share/ca-certificates/contain.crt
 chroot /mnt update-ca-certificates
 
 chroot /mnt /bin/sh -eu <<'CONFIGURE'
-for service in devfs dmesg mdev hwdrivers; do
+for service in devfs dmesg mdev; do
 	rc-update add "$service" sysinit
 done
 

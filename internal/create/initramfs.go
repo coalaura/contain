@@ -19,6 +19,9 @@ type initramfsEntry struct {
 //go:embed installer.sh
 var installerScript string
 
+//go:embed boot.sh
+var bootScript string
+
 //go:embed tools.sh
 var toolsScript string
 
@@ -41,7 +44,10 @@ func appendInitramfs(path string, files []initramfsEntry) error {
 
 	// Linux unpacks concatenated initramfs archives, exposing our rdinit directly
 	// alongside Alpine's existing tools, keys and early drivers.
-	compressed := gzip.NewWriter(output)
+	compressed, err := gzip.NewWriterLevel(output, gzip.NoCompression)
+	if err != nil {
+		return err
+	}
 
 	for _, entry := range files {
 		err = writeInitramfsEntry(compressed, entry.name, entry.mode, entry.body)
@@ -85,9 +91,10 @@ func installerFiles(repository, marker string, install Installation, publicCA []
 	script = strings.ReplaceAll(script, "@KERNEL@", install.Kernel)
 	script = strings.ReplaceAll(script, "@KERNEL_PACKAGE@", packageName)
 
-	files := make([]initramfsEntry, 0, 4)
+	files := make([]initramfsEntry, 0, 5)
 	files = append(files, initramfsEntry{name: "contain.crt", mode: 0100644, body: string(publicCA)})
 	files = append(files, initramfsEntry{name: "contain-install.sh", mode: 0100755, body: script})
+	files = append(files, initramfsEntry{name: "contain-boot.sh", mode: 0100755, body: strings.ReplaceAll(bootScript, "\r\n", "\n")})
 	files = append(files, initramfsEntry{name: "etc/apk/repositories", mode: 0100644, body: repositories})
 
 	if install.Tools || len(install.Agents) > 0 {

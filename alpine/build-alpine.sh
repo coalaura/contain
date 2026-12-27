@@ -143,11 +143,10 @@ PROC_BOUND=1
 SYS_BOUND=1
 
 # Turn minirootfs into a bootable Alpine installation and install the VM kernel.
+"${SUDO[@]}" sh "$(dirname "$0")/../internal/create/boot.sh" "$MNT"
 "${SUDO[@]}" chroot "$MNT" /bin/sh -eux <<'EOF_CHROOT'
 apk update
-mkdir -p /etc/mkinitfs
-printf 'features="base ext4 nvme virtio"\n' > /etc/mkinitfs/mkinitfs.conf
-apk add --no-cache alpine-base linux-lts bash ca-certificates iproute2
+apk add --no-cache alpine-base linux-lts bash ca-certificates iproute2 pigz
 sed -i 's|^\(root:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:\).*|\1/bin/bash|' /etc/passwd
 
 cat > /root/.bashrc <<'BASHRC'
@@ -176,7 +175,6 @@ add_service() {
 add_service devfs sysinit
 add_service dmesg sysinit
 add_service mdev sysinit
-add_service hwdrivers sysinit
 
 add_service modules boot
 add_service sysctl boot
