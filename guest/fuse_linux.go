@@ -21,9 +21,12 @@ const (
 )
 
 func mountFuse(share *sessionwire.Mount, target string, flags uintptr, relays map[int]string) error {
-	exec.Command("modprobe", "fuse").Run()
-
 	device, err := os.OpenFile("/dev/fuse", os.O_RDWR, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		exec.Command("modprobe", "fuse").Run()
+		device, err = os.OpenFile("/dev/fuse", os.O_RDWR, 0)
+	}
+
 	if err != nil {
 		return err
 	}

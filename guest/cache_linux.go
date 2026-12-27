@@ -13,15 +13,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func runCacheHelper(serving bool) error {
-	if !serving {
-		return startGuestService("--serve-cache")
-	}
-
+func runCacheHelper(maintained bool) error {
 	ready := os.NewFile(3, "ready")
 	defer ready.Close()
 
-	err := serveCache(ready)
+	err := serveCache(ready, maintained)
 	if err != nil {
 		fmt.Fprintln(ready, err)
 	}
@@ -29,22 +25,20 @@ func runCacheHelper(serving bool) error {
 	return err
 }
 
-func serveCache(ready *os.File) error {
+func serveCache(ready *os.File, maintained bool) error {
 	file, err := os.Open("/run/contain-cache.json")
 	if err != nil {
 		return err
 	}
 
-	startup := cache.StartupConfig{Config: cache.DefaultConfig()}
+	config := cache.DefaultConfig()
 
-	err = json.NewDecoder(file).Decode(&startup)
+	err = json.NewDecoder(file).Decode(&config)
 	file.Close()
 
 	if err != nil {
 		return err
 	}
-
-	config := startup.Config
 
 	err = config.Validate()
 	if err != nil {
@@ -103,7 +97,7 @@ func serveCache(ready *os.File) error {
 
 	defer logger.Close()
 
-	if !startup.Maintained {
+	if !maintained {
 		maintainCaches(config, logger, cache.GuestStartup)
 	}
 

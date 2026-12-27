@@ -30,11 +30,6 @@ type Config struct {
 	Types    Types  `yaml:"types"`
 }
 
-type StartupConfig struct {
-	Config
-	Maintained bool
-}
-
 type Store struct {
 	Name   string
 	Path   string

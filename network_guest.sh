@@ -18,12 +18,30 @@ command -v update-ca-certificates >/dev/null && command -v ip >/dev/null || {
 	exit 1
 }
 
-step='install public CA'
-mkdir -p /usr/local/share/ca-certificates
-cp /run/contain-guest/contain.crt /usr/local/share/ca-certificates/contain.crt
+step='check guest trust store'
+source_ca=/run/contain-guest/contain.crt
+installed_ca=/usr/local/share/ca-certificates/contain.crt
+bundle=/etc/ssl/certs/ca-certificates.crt
+linked_ca=/etc/ssl/certs/ca-cert-contain.pem
 
-step='update guest trust store'
-update-ca-certificates
+trust_current() {
+	[[ -s "$bundle" && "$linked_ca" -ef "$installed_ca" ]] || return 1
+	cmp -s "$source_ca" "$installed_ca" || return 1
+
+	# A failed update can leave the new source in place but the old bundle.
+	local certificate
+	certificate=$(< "$source_ca") || return 1
+	[[ $'\n'$(< "$bundle")$'\n' == *$'\n'"$certificate"$'\n'* ]]
+}
+
+if ! trust_current; then
+	step='install public CA'
+	mkdir -p /usr/local/share/ca-certificates
+	cp "$source_ca" "$installed_ca"
+
+	step='update guest trust store'
+	update-ca-certificates
+fi
 
 step='configure guest DNS'
 printf '%s\n' "$gateway_dns" > /etc/resolv.conf

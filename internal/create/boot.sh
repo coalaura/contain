@@ -23,7 +23,7 @@ cat > "$target/etc/mkinitfs/contain-init" <<'INIT'
 # Accelerate only the plain local root lookup. Alpine still probes the
 # filesystem, mounts root and handles recovery and switch_root.
 nlplug-findfs() {
-	local disk= storage filesystem
+	local disk= storage filesystem console
 	if [ "$#" = 3 ] && [ "$1" = -p ] && [ "$2" = /sbin/mdev ]; then
 		case "$3" in
 			/dev/nvme0n1) disk=nvme ;;
@@ -36,7 +36,10 @@ nlplug-findfs() {
 		storage=$!
 		modprobe -qb ext4 &
 		filesystem=$!
-		modprobe -qab virtio_pci virtio_console virtiofs
+		modprobe -qab virtio_pci virtio_console &
+		console=$!
+		modprobe -qb virtiofs
+		wait "$console"
 		wait "$storage"
 		wait "$filesystem"
 
@@ -51,19 +54,29 @@ nlplug-findfs() {
 . /usr/share/mkinitfs/initramfs-init
 INIT
 
-# Run one complete coldplug scan. mdev is already listening for devices
-# exposed by these drivers, so hwdrivers' second scan is redundant.
+# Overlap driver discovery with mdev's device node scan. Enable hotplug
+# first so devices exposed by either scan get their normal mdev rules.
 cat > "$target/etc/conf.d/mdev" <<'MDEV'
-start_post() {
+start_pre() {
 	get_bootparam noautodetect && return 0
 
 	local rule='^\$MODALIAS=\.\*[[:space:]].*@modprobe .*"\$MODALIAS"$'
-	if [ "$(cat /proc/sys/kernel/hotplug)" != /sbin/mdev ] || ! grep -q "$rule" /etc/mdev.conf; then
+	grep -q "$rule" /etc/mdev.conf || return 0
+	echo /sbin/mdev > /proc/sys/kernel/hotplug || return 0
+
+	find /sys/devices -name modalias -type f -print0 | xargs -0 sort -u | xargs -n 8 -P 4 modprobe -b -a 2>/dev/null &
+	contain_drivers=$!
+}
+
+start_post() {
+	if [ -z "${contain_drivers:-}" ]; then
+		get_bootparam noautodetect && return 0
 		rc-service -D hwdrivers start
 		return $?
 	fi
 
-	find /sys/devices -name modalias -type f -print0 | xargs -0 sort -u | xargs modprobe -b -a 2>/dev/null
+	# Some modaliases have no matching module.
+	wait "$contain_drivers" || :
 	if [ -e /dev/fb0 ] && [ ! -e /sys/module/fbcon ]; then
 		modprobe -b -q fbcon
 	fi

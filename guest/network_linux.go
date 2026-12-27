@@ -222,7 +222,10 @@ func serveGuestNetwork(ready *os.File) error {
 }
 
 func connectGuestVSOCK(port uint32, blocking bool) (*os.File, error) {
-	exec.Command("modprobe", "vmw_vsock_virtio_transport").Run()
+	err := unix.Access("/sys/module/vmw_vsock_virtio_transport", unix.F_OK)
+	if err != nil {
+		exec.Command("modprobe", "vmw_vsock_virtio_transport").Run()
+	}
 
 	descriptor, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
 	if err != nil {
@@ -264,9 +267,12 @@ func connectGuestVSOCK(port uint32, blocking bool) (*os.File, error) {
 }
 
 func openGuestTUN() (*os.File, error) {
-	exec.Command("modprobe", "tun").Run()
-
 	descriptor, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		exec.Command("modprobe", "tun").Run()
+		descriptor, err = unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	}
+
 	if err != nil {
 		return nil, err
 	}

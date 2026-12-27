@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	appconfig "github.com/coalaura/contain/internal/config"
@@ -280,7 +281,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		}
 	}
 
-	helper.directory, err = prepareGuestHelper(config.Machine.Directory, publicCA, guestAuth, cacheMaintained, guestMounts)
+	helper.directory, err = prepareGuestHelper(config.Machine.Directory, publicCA, guestAuth, guestMounts)
 	if err != nil {
 		return err
 	}
@@ -434,6 +435,20 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		return startupResult(ctx, startupCtx, err)
 	}
 
+	// Temporary guests write only to their overlay, so the locked base image
+	// can be inspected during boot. Join the reader before releasing the disk.
+	var inspection sync.WaitGroup
+
+	if temporary && config.Machine.Cache.Enabled {
+		inspectCtx, cancel := context.WithCancel(startupCtx)
+		defer inspection.Wait()
+		defer cancel()
+
+		inspection.Go(func() {
+			cacheMaintained = inspectTemporaryCaches(inspectCtx)
+		})
+	}
+
 	con, err := ConnectConsole(consoleCtx, sockets.console, output)
 	if err != nil {
 		return startupError(ctx, exited, &processErr, err)
@@ -529,21 +544,16 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		return nil
 	}
 
-	stopHealth := startGuestHealth(startupCtx, con, sockets.health, logger)
-	defer stopHealth()
+	logStartupStep(timer, "Starting guest services...")
 
-	if config.Machine.Cache.Enabled {
-		if cacheMaintained {
-			logStartupStep(timer, "Starting guest cache maintenance...")
-		} else {
-			logStartupStep(timer, "Maintaining guest caches...")
-		}
+	inspection.Wait()
 
-		err = con.runShell(startupCtx, guestResizeCommand+" --cache")
-		if err != nil {
-			return fmt.Errorf("initialize guest cache maintenance: %w", err)
-		}
+	stopHealth, err := startGuestServices(startupCtx, con, sockets.health, logger, cacheMaintained)
+	if err != nil {
+		return err
 	}
+
+	defer stopHealth()
 
 	if gateway != nil {
 		err = gateway.WaitReady(startupCtx)
@@ -559,7 +569,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	}
 
 	if imageOwner != nil {
-		broker, err := startSessionBroker(startupCtx, con, sockets.sessions)
+		broker, err := connectSessionBroker(startupCtx, con, sockets.sessions)
 		if err != nil {
 			return err
 		}

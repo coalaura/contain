@@ -147,6 +147,8 @@ SYS_BOUND=1
 "${SUDO[@]}" chroot "$MNT" /bin/sh -eux <<'EOF_CHROOT'
 apk update
 apk add --no-cache alpine-base linux-lts bash ca-certificates iproute2 pigz
+printf '\nrc_parallel="YES"\n' >> /etc/rc.conf
+sed -i '/^tty[1-6]::respawn:/d' /etc/inittab
 sed -i 's|^\(root:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:\).*|\1/bin/bash|' /etc/passwd
 
 cat > /root/.bashrc <<'BASHRC'

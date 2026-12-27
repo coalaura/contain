@@ -307,20 +307,19 @@ func InitializeGuest(ctx context.Context, con *console, login appconfig.Login, m
 func initializeGuestMounts(ctx context.Context, con *console, mounts []mount.Mount) error {
 	directory := "/"
 
-	if imageOwner == nil {
-		err := con.runShell(ctx, guestResizeCommand+" --mounts")
-		if err != nil {
-			return fmt.Errorf("prepare guest mounts: %w", err)
-		}
-	}
-
 	if len(mounts) > 0 {
 		directory = mounts[0].GuestPath
 	}
 
-	err := con.runShell(ctx, "cd "+shellQuote(directory))
+	command := "cd " + shellQuote(directory)
+
+	if imageOwner == nil {
+		command = guestResizeCommand + " --mounts && " + command
+	}
+
+	err := con.runShell(ctx, command)
 	if err != nil {
-		return fmt.Errorf("change guest directory to %s: %w", directory, err)
+		return fmt.Errorf("prepare guest mounts and change directory to %s: %w", directory, err)
 	}
 
 	return nil

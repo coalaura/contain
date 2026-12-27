@@ -11,11 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func runHealthHelper(serving bool) error {
-	if !serving {
-		return startGuestService("--serve-health")
-	}
-
+func runHealthHelper() error {
 	ready := os.NewFile(3, "ready")
 	defer ready.Close()
 

@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/coalaura/contain/internal/cache"
 	"github.com/coalaura/contain/internal/sessionwire"
 )
 
@@ -70,8 +69,8 @@ func initializeGuestNetwork(ctx context.Context, con *console, credentials guest
 	return nil
 }
 
-func prepareGuestHelper(imageDirectory string, publicCA []byte, credentials guestCredentials, cacheMaintained bool, mounts []sessionwire.Mount) (string, error) {
-	cacheConfig, err := json.Marshal(cache.StartupConfig{Config: config.Machine.Cache, Maintained: cacheMaintained})
+func prepareGuestHelper(imageDirectory string, publicCA []byte, credentials guestCredentials, mounts []sessionwire.Mount) (string, error) {
+	cacheConfig, err := json.Marshal(config.Machine.Cache)
 	if err != nil {
 		return "", fmt.Errorf("encode cache policy: %w", err)
 	}

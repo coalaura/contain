@@ -348,8 +348,6 @@ func (broker *guestBroker) forwardInput(child *guestSession) {
 
 func runSessionHelper(arguments []string) error {
 	switch arguments[0] {
-	case "--sessions":
-		return startGuestService("--session-broker")
 	case "--session-broker":
 		return serveSessionBroker()
 	case "--session-init":
@@ -364,6 +362,15 @@ func runSessionHelper(arguments []string) error {
 }
 
 func serveSessionBroker() error {
+	directories := [...]string{"/root/.config", "/root/.local"}
+
+	for _, directory := range directories {
+		err := os.MkdirAll(directory, 0755)
+		if err != nil {
+			return err
+		}
+	}
+
 	err := cleanGuestTemporary()
 	if err != nil {
 		return err

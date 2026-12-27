@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -74,8 +76,18 @@ func main() {
 		return
 	}
 
-	if len(arguments) == 1 && (arguments[0] == "--cache" || arguments[0] == "--serve-cache") {
-		err := runCacheHelper(arguments[0] == "--serve-cache")
+	if len(arguments) > 0 && arguments[0] == "--services" {
+		err := startGuestServices(arguments[1:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		return
+	}
+
+	if len(arguments) > 0 && arguments[0] == "--serve-cache" {
+		err := runCacheHelper(slices.Contains(arguments, "--maintained"))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -94,8 +106,8 @@ func main() {
 		return
 	}
 
-	if len(arguments) == 1 && (arguments[0] == "--health" || arguments[0] == "--serve-health") {
-		err := runHealthHelper(arguments[0] == "--serve-health")
+	if len(arguments) == 1 && arguments[0] == "--serve-health" {
+		err := runHealthHelper()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 
@@ -153,6 +165,43 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// Each child has its own readiness pipe. The host cannot submit sessions
+// until all required services, including startup eviction, have succeeded.
+func startGuestServices(services []string) error {
+	var (
+		group     sync.WaitGroup
+		cacheErr  error
+		brokerErr error
+	)
+
+	if slices.Contains(services, "health") {
+		group.Go(func() {
+			err := startGuestService("--serve-health")
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "CONTAIN_HEALTH_ERROR:", err)
+			}
+		})
+	}
+
+	if slices.Contains(services, "cache") {
+		group.Go(func() {
+			if slices.Contains(services, "maintained") {
+				cacheErr = startGuestService("--serve-cache", "--maintained")
+			} else {
+				cacheErr = startGuestService("--serve-cache")
+			}
+		})
+	}
+
+	if slices.Contains(services, "sessions") {
+		brokerErr = startGuestService("--session-broker")
+	}
+
+	group.Wait()
+
+	return errors.Join(cacheErr, brokerErr)
 }
 
 func provisionWithTimeout() error {

@@ -9,12 +9,7 @@ import (
 	"github.com/coalaura/contain/internal/sessionwire"
 )
 
-func startSessionBroker(ctx context.Context, con *console, address string) (*console, error) {
-	err := con.runShell(ctx, "mkdir -p /root/.config /root/.local && modprobe virtiofs && /run/contain-resize --sessions")
-	if err != nil {
-		return nil, fmt.Errorf("start guest session broker: %w", err)
-	}
-
+func connectSessionBroker(ctx context.Context, con *console, address string) (*console, error) {
 	control, err := ConnectConsole(ctx, address, io.Discard)
 	if err != nil {
 		return nil, fmt.Errorf("connect to guest session broker: %w", err)

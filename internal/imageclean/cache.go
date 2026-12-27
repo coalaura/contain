@@ -237,7 +237,7 @@ func (cleanup *cacheCleaner) measure(filename string, info fs.FileInfo) (cache.S
 	return state, nil
 }
 
-func (cleanup *cacheCleaner) maintain(config cache.Config, capacity uint64) ([]cache.Result, error) {
+func (cleanup *cacheCleaner) maintain(config cache.Config, capacity uint64, mode cache.Mode) ([]cache.Result, error) {
 	stores := config.Stores()
 	results := make([]cache.Result, 0, len(stores))
 
@@ -257,12 +257,16 @@ func (cleanup *cacheCleaner) maintain(config cache.Config, capacity uint64) ([]c
 			continue
 		}
 
-		result, err := cache.CleanRoot(root, store, capacity, cache.Offline)
+		result, err := cache.CleanRoot(root, store, capacity, mode)
 		if err != nil {
 			return nil, fmt.Errorf("%s cache: %w", store.Name, err)
 		}
 
 		results = append(results, result)
+	}
+
+	if mode == cache.Inspect {
+		return results, cleanup.ctx.Err()
 	}
 
 	err := cleanup.apply()
@@ -276,6 +280,17 @@ func (cleanup *cacheCleaner) maintain(config cache.Config, capacity uint64) ([]c
 // Caches applies startup cache policies while the caller exclusively owns the offline image.
 // A scan below the limits never opens a writer or changes the filesystem's clean state.
 func Caches(ctx context.Context, disk *os.File, config cache.Config) ([]cache.Result, error) {
+	return scanCaches(ctx, disk, config, cache.Offline)
+}
+
+// InspectCaches never changes the base image. Any error, including an overage,
+// requires the guest to apply its normal startup policy in the writable overlay.
+func InspectCaches(ctx context.Context, disk *os.File, config cache.Config) error {
+	_, err := scanCaches(ctx, disk, config, cache.Inspect)
+	return err
+}
+
+func scanCaches(ctx context.Context, disk *os.File, config cache.Config, mode cache.Mode) ([]cache.Result, error) {
 	diskLayout, err := readLayout(disk, true)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrCacheFallback, err)
@@ -300,7 +315,7 @@ func Caches(ctx context.Context, disk *os.File, config cache.Config) ([]cache.Re
 		layout:     diskLayout,
 	}
 
-	results, err := cleanup.maintain(config, dataBlocks*blockSize)
+	results, err := cleanup.maintain(config, dataBlocks*blockSize, mode)
 
 	if cleanup.filesystem != nil {
 		err = errors.Join(err, cleanup.filesystem.Close())

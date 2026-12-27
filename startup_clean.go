@@ -31,6 +31,17 @@ func validateStartupClean(directories []string, mounts []mount.Mount) error {
 	return nil
 }
 
+func inspectTemporaryCaches(ctx context.Context) bool {
+	disk, err := os.Open(config.Machine.Disk)
+	if err != nil {
+		return false
+	}
+
+	defer disk.Close()
+
+	return imageclean.InspectCaches(ctx, disk, config.Machine.Cache) == nil
+}
+
 func cleanStartup(ctx context.Context, temporary bool) (bool, error) {
 	if temporary || len(config.Machine.Clean) == 0 && !config.Machine.Cache.Enabled {
 		return false, nil

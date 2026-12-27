@@ -13,6 +13,7 @@ const (
 	Runtime Mode = iota
 	GuestStartup
 	Offline
+	Inspect
 )
 
 type Mode uint8
@@ -78,6 +79,10 @@ func clean(root Root, store Store, capacity uint64, mode Mode, now time.Time) (R
 	result.After = result.Before
 	if result.Before <= maximum {
 		return result, nil
+	}
+
+	if mode == Inspect {
+		return result, errors.New("cache exceeds startup budget")
 	}
 
 	slices.SortFunc(entries, compareCandidates)
