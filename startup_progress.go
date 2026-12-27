@@ -25,12 +25,12 @@ func (owner *imageSupervisor) startupStep(message string) {
 	owner.progress = make(chan struct{})
 }
 
-func (owner *imageSupervisor) waitForBoot(ctx context.Context, client *imageSession) error {
-	if channelClosed(owner.boot) {
+func (owner *imageSupervisor) waitForStartup(ctx context.Context, client *imageSession, hotplug <-chan struct{}) error {
+	if channelClosed(owner.boot) || channelClosed(hotplug) {
 		return nil
 	}
 
-	for index := 0; ; {
+	for {
 		if channelClosed(client.stop) {
 			return context.Canceled
 		}
@@ -48,9 +48,9 @@ func (owner *imageSupervisor) waitForBoot(ctx context.Context, client *imageSess
 		changed := owner.progress
 		message := ""
 
-		if index < len(owner.startup) {
-			message = owner.startup[index]
-			index++
+		if client.startupIndex < len(owner.startup) {
+			message = owner.startup[client.startupIndex]
+			client.startupIndex++
 		}
 
 		owner.mutex.Unlock()
@@ -68,6 +68,8 @@ func (owner *imageSupervisor) waitForBoot(ctx context.Context, client *imageSess
 
 		select {
 		case <-changed:
+		case <-hotplug:
+			return nil
 		case <-owner.boot:
 			return nil
 		case <-client.stop:

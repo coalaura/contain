@@ -116,10 +116,10 @@ func (owner *imageSupervisor) runVM(ctx context.Context, mounts []mount.Mount, s
 
 	session.events.setOutput(nil)
 
-	// Gateway admission is sealed. Only registered sessions that passed boot
-	// can still log a disconnect. Otherwise report close errors to the last client.
+	// Gateway admission is sealed. Sessions admitted during boot can still
+	// log a disconnect even if the guest broker never started.
 	owner.mutex.Lock()
-	pending := len(owner.sessions) != 0 && channelClosed(owner.boot)
+	pending := len(owner.sessions) != 0 && (channelClosed(owner.hotplug) || channelClosed(owner.boot))
 	owner.mutex.Unlock()
 
 	if pending {
@@ -412,6 +412,12 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	err = client.CallContext(startupCtx, "CreateVM", vmrpc.Bytes(1, configuration))
 	if err != nil {
 		return startupResult(ctx, startupCtx, fmt.Errorf("create OpenVMM VM: %w", err))
+	}
+
+	// Validated joins can now use the removable ports. Don't hold up ResumeVM
+	// waiting for a frontend: later joins can still hotplug during guest boot.
+	if imageOwner != nil && imageOwner.fuse == nil {
+		close(imageOwner.hotplug)
 	}
 
 	// Only dynamically added devices can be removed. Attach while paused so

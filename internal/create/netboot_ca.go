@@ -79,10 +79,7 @@ func appendTrustBundle(initrd string, bundle io.Reader, size int64) error {
 
 	defer output.Close()
 
-	compressed, err := gzip.NewWriterLevel(output, gzip.NoCompression)
-	if err != nil {
-		return err
-	}
+	compressed := gzip.NewWriter(output)
 
 	directories := [...]string{"etc/ssl", "etc/ssl/certs"}
 

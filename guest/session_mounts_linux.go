@@ -6,7 +6,6 @@ import (
 	"os"
 	"path"
 	"strings"
-	"time"
 
 	"github.com/coalaura/contain/internal/pathutil"
 	"github.com/coalaura/contain/internal/sessionwire"
@@ -328,16 +327,12 @@ func mountSessionShare(share *sessionwire.Mount, relays map[int]string) error {
 		return mountFuse(share, target.Name(), flags, relays)
 	}
 
-	deadline := time.Now().Add(10 * time.Second)
-
-	for {
+	waitForVirtioFS(func() bool {
 		err = unix.Mount(share.Tag, target.Name(), "virtiofs", flags, "")
-		if err == nil || time.Now().After(deadline) {
-			return err
-		}
+		return err == nil
+	})
 
-		time.Sleep(100 * time.Millisecond)
-	}
+	return err
 }
 
 func detachMount(target string) error {

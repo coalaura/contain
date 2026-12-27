@@ -63,6 +63,7 @@ type imageSupervisor struct {
 	stopped     chan struct{}
 	result      error
 	diskPercent int
+	hotplug     chan struct{}
 	boot        chan struct{}
 	startup     []string
 	progress    chan struct{}
@@ -83,6 +84,7 @@ type imageSession struct {
 	cleanupFailed bool
 	conn          net.Conn
 	output        sessionwire.Writer
+	startupIndex  int
 	events        chan sessionwire.Frame
 	cleaned       chan sessionwire.Frame
 	stop          chan struct{}
@@ -238,7 +240,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 
 	go owner.receive(client)
 
-	err = owner.waitForBoot(session.ctx, client)
+	err = owner.waitForStartup(session.ctx, client, owner.hotplug)
 	if channelClosed(client.stop) && (err == nil || errors.Is(err, context.Canceled)) {
 		owner.exitSession(client, sessionwire.Frame{}, nil)
 
@@ -248,11 +250,6 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 	if err != nil {
 		client.output.Write(sessionwire.Frame{Kind: "error", Error: fmt.Sprintf("image VM startup failed: %v; logs: %s", err, paths.LogsDirectory)})
 
-		return
-	}
-
-	err = client.output.Write(sessionwire.Frame{Kind: "progress", Data: []byte("Preparing guest session...")})
-	if err != nil {
 		return
 	}
 
@@ -389,6 +386,30 @@ func (owner *imageSupervisor) runSession(client *imageSession, request *joinRequ
 
 		client.output.Write(sessionwire.Frame{Kind: "error", Error: err.Error()})
 		client.close(false)
+	}
+
+	err = owner.waitForStartup(session.ctx, client, nil)
+	if err != nil {
+		client.close(false)
+
+		// Once a device is attached, even a disconnected join needs the broker
+		// to detach it before we can remove the device and reuse its port.
+		select {
+		case <-owner.boot:
+		case <-owner.stopped:
+			return event, err
+		case <-session.ctx.Done():
+			return event, err
+		case <-time.After(time.Until(client.stopDeadline)):
+			return event, errors.New("guest not ready for session cleanup; ports quarantined until VM shutdown")
+		}
+	}
+
+	if !channelClosed(client.stop) {
+		err = client.output.Write(sessionwire.Frame{Kind: "progress", Data: []byte("Preparing guest session...")})
+		if err != nil {
+			client.close(false)
+		}
 	}
 
 	if channelClosed(client.stop) {
@@ -691,7 +712,13 @@ func initializeImageSupervisor() error {
 	session.stdout = newSessionOutput(os.Stdout, session)
 	session.stderr = newSessionOutput(os.Stderr, session)
 
-	imageOwner = &imageSupervisor{boot: make(chan struct{}), acceptDone: make(chan struct{}), stopped: make(chan struct{}), sessions: make(map[string]*imageSession, 24)}
+	imageOwner = &imageSupervisor{
+		hotplug:    make(chan struct{}),
+		boot:       make(chan struct{}),
+		acceptDone: make(chan struct{}),
+		stopped:    make(chan struct{}),
+		sessions:   make(map[string]*imageSession, 24),
+	}
 
 	os.Args = append(os.Args[:1], os.Args[2:]...)
 

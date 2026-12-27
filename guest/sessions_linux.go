@@ -22,8 +22,9 @@ import (
 )
 
 const (
-	sessionStopGrace    = 2 * time.Second
-	deviceDetachTimeout = 10 * time.Second
+	sessionStopGrace       = 2 * time.Second
+	deviceDiscoveryTimeout = 10 * time.Second
+	deviceDetachTimeout    = 10 * time.Second
 )
 
 type guestSession struct {
@@ -729,29 +730,30 @@ func detachSessionDevices(mounts []sessionwire.Mount) error {
 }
 
 func removeGuestPCI(tag string) error {
-	// Bootstrap runs directly from the shell, without the broker's shared
-	// cleanup deadline. Allow the same discovery window for late hotplug.
-	deadline := time.Now().Add(deviceDetachTimeout)
+	var (
+		device string
+		err    error
+	)
 
-	for time.Now().Before(deadline) {
-		device, err := findGuestPCI(tag)
-		if err != nil {
-			return fmt.Errorf("resolve guest VirtIO-FS device for tag %q: %w", tag, err)
-		}
+	waitForVirtioFS(func() bool {
+		device, err = findGuestPCI(tag)
+		return device != "" || err != nil
+	})
 
-		if device != "" {
-			err = os.WriteFile(filepath.Join(filepath.Dir(device), "remove"), []byte("1\n"), 0200)
-			if err != nil {
-				return fmt.Errorf("detach VirtIO-FS tag %q: guest requires writable PCI removal via sysfs: %w", tag, err)
-			}
-
-			return nil
-		}
-
-		time.Sleep(100 * time.Millisecond)
+	if err != nil {
+		return fmt.Errorf("resolve guest VirtIO-FS device for tag %q: %w", tag, err)
 	}
 
-	return fmt.Errorf("timed out discovering VirtIO-FS tag %q after %s: use a guest kernel that exposes tag and device entries under /sys/fs/virtiofs", tag, deviceDetachTimeout)
+	if device == "" {
+		return fmt.Errorf("timed out discovering VirtIO-FS tag %q after %s: use a guest kernel that exposes tag and device entries under /sys/fs/virtiofs", tag, deviceDiscoveryTimeout)
+	}
+
+	err = os.WriteFile(filepath.Join(filepath.Dir(device), "remove"), []byte("1\n"), 0200)
+	if err != nil {
+		return fmt.Errorf("detach VirtIO-FS tag %q: guest requires writable PCI removal via sysfs: %w", tag, err)
+	}
+
+	return nil
 }
 
 func findGuestPCI(tag string) (string, error) {

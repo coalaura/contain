@@ -44,10 +44,7 @@ func appendInitramfs(path string, files []initramfsEntry) error {
 
 	// Linux unpacks concatenated initramfs archives, exposing our rdinit directly
 	// alongside Alpine's existing tools, keys and early drivers.
-	compressed, err := gzip.NewWriterLevel(output, gzip.NoCompression)
-	if err != nil {
-		return err
-	}
+	compressed := gzip.NewWriter(output)
 
 	for _, entry := range files {
 		err = writeInitramfsEntry(compressed, entry.name, entry.mode, entry.body)
