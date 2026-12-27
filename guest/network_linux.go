@@ -236,7 +236,17 @@ func connectGuestVSOCK(port uint32, blocking bool) (*os.File, error) {
 	if errors.Is(err, unix.EINPROGRESS) {
 		poll := []unix.PollFd{{Fd: int32(descriptor), Events: unix.POLLOUT}}
 
-		_, err = unix.Poll(poll, 10000)
+		deadline := time.Now().Add(10 * time.Second)
+
+		for {
+			remaining := max(0, time.Until(deadline).Milliseconds())
+
+			_, err = unix.Poll(poll, int(remaining))
+			if !errors.Is(err, unix.EINTR) || remaining == 0 {
+				break
+			}
+		}
+
 		if err == nil {
 			var status int
 

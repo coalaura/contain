@@ -70,6 +70,7 @@ type imageSupervisor struct {
 	rpc         *vmrpc.Client
 	fuse        *fuseServer
 	guest       *sessionwire.Transport
+	firstBus    int
 	ports       [sessionPortCount]bool
 	sessions    map[string]*imageSession
 	temporary   *hostTemporary
@@ -102,7 +103,10 @@ type deadlineWriter struct {
 	deadline time.Time
 }
 
-var imageOwner *imageSupervisor
+var (
+	imageOwner           *imageSupervisor
+	errSupervisorClosing = errors.New("image VM is shutting down")
+)
 
 func (writer deadlineWriter) Write(data []byte) (int, error) {
 	deadline := time.Now().Add(sessionWriteTimeout)
@@ -159,14 +163,26 @@ func (owner *imageSupervisor) accept() {
 		}
 
 		owner.mutex.Lock()
-		full := owner.closing || owner.count >= 24
-		if !full {
+		closing := owner.closing || channelClosed(session.requested)
+		full := owner.count >= sessionPortCount
+
+		if !closing && !full {
 			owner.count++
 		}
 
 		owner.mutex.Unlock()
 
-		if full {
+		if closing || full {
+			// Drain the framed join before replying. Closing between the header
+			// and payload writes otherwise gives the frontend a broken pipe.
+			conn.SetDeadline(time.Now().Add(sessionWriteTimeout))
+
+			_, err = sessionwire.Read(conn)
+			if err == nil {
+				writer := sessionwire.Writer{Output: conn}
+				writer.Write(joinRejection(closing))
+			}
+
 			conn.Close()
 
 			continue
@@ -175,6 +191,14 @@ func (owner *imageSupervisor) accept() {
 		owner.handlers.Add(1)
 		go owner.handle(conn)
 	}
+}
+
+func joinRejection(closing bool) sessionwire.Frame {
+	if closing {
+		return sessionwire.Frame{Kind: "closing", Error: errSupervisorClosing.Error()}
+	}
+
+	return sessionwire.Frame{Kind: "error", Error: "image VM session limit reached"}
 }
 
 func (owner *imageSupervisor) handle(conn net.Conn) {
@@ -219,13 +243,18 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 
 		owner.mutex.Lock()
 
-		if owner.closing || channelClosed(session.requested) {
-			err = errors.New("image VM is shutting down")
-		} else {
+		closing := owner.closing || channelClosed(session.requested)
+		if !closing {
 			owner.sessions[client.id] = client
 		}
 
 		owner.mutex.Unlock()
+
+		if closing {
+			client.output.Write(joinRejection(true))
+
+			return
+		}
 	}
 
 	if err != nil {
@@ -236,7 +265,10 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 
 	conn.SetReadDeadline(time.Time{})
 
-	client.output.Write(sessionwire.Frame{Kind: "accepted", ID: client.id})
+	err = client.output.Write(sessionwire.Frame{Kind: "accepted", ID: client.id})
+	if err != nil {
+		return
+	}
 
 	go owner.receive(client)
 
@@ -591,7 +623,7 @@ func (owner *imageSupervisor) attach(client *imageSession, mounts []mount.Mount)
 		}
 
 		client.ports = append(client.ports, port)
-		client.mounts = append(client.mounts, sessionwire.Mount{Tag: tag, Path: share.GuestPath, Readonly: share.Readonly})
+		client.mounts = append(client.mounts, sessionwire.Mount{Tag: tag, Path: share.GuestPath, Readonly: share.Readonly, PCIBus: owner.firstBus + port})
 	}
 
 	return nil
@@ -974,82 +1006,118 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
+	data, err := json.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+
 	dialer := net.Dialer{Timeout: time.Second}
 
 	conn, err := dialer.DialContext(ctx, "unix", endpoint)
-	if err != nil {
-		// Probe the image lock before launching. A closing or unresponsive owner
-		// cannot be replaced while its VM still owns the image.
+	if err == nil {
+		timer.Step("Joining existing image VM...")
+
+		// Only an explicit pre-admission rejection proves the command cannot
+		// run. Never replay a join on a transport error or missing reply.
+		conn, err = joinImage(conn, data)
+		if !errors.Is(err, errSupervisorClosing) {
+			return conn, err
+		}
+	}
+
+	// Keep discovery serialized until the retiring owner releases the disk.
+	retiring := errors.Is(err, errSupervisorClosing)
+
+	for {
 		imageLock, lockErr := image.Lock(config.Machine.Directory)
-		if lockErr != nil {
+		if lockErr == nil {
+			imageLock.Close()
+
+			break
+		}
+
+		if !retiring || !errors.Is(lockErr, image.ErrBusy) || time.Now().After(deadline) {
 			return nil, fmt.Errorf("image is busy or its supervisor is unavailable: %w; supervisor log: %s; VM logs: %s", lockErr, filepath.Join(directory, "supervisor.log"), paths.LogsDirectory)
 		}
 
-		imageLock.Close()
-
-		executable, executableErr := os.Executable()
-		if executableErr != nil {
-			return nil, executableErr
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
 		}
-
-		command := exec.Command(executable)
-
-		err = configureImageSupervisor(command)
-		if err != nil {
-			return nil, err
-		}
-
-		command.Args = append([]string{executable, imageSupervisorArgument}, os.Args[1:]...)
-
-		output, outputErr := os.OpenFile(filepath.Join(directory, "supervisor.log"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
-		if outputErr != nil {
-			return nil, outputErr
-		}
-
-		command.Stdout = output
-		command.Stderr = output
-
-		timer.Step("Starting image supervisor...")
-
-		err = command.Start()
-		if err != nil {
-			output.Close()
-
-			return nil, err
-		}
-
-		exited := make(chan struct{})
-
-		go func() {
-			command.Wait()
-			close(exited)
-		}()
-
-		output.Close()
-
-		for conn == nil {
-			if ctx.Err() != nil || channelClosed(exited) || time.Now().After(deadline) {
-				return nil, fmt.Errorf("image supervisor did not become available (exited=%t, canceled=%t); supervisor log: %s; VM logs: %s", channelClosed(exited), ctx.Err() != nil, output.Name(), paths.LogsDirectory)
-			}
-
-			time.Sleep(50 * time.Millisecond)
-
-			conn, _ = dialer.DialContext(ctx, "unix", endpoint)
-		}
-	} else {
-		timer.Step("Joining existing image VM...")
 	}
 
-	data, err := json.Marshal(request)
+	timer.Step("Starting image supervisor...")
+
+	conn, err = startImageSupervisor(ctx, endpoint, deadline)
 	if err != nil {
-		conn.Close()
+		return nil, err
+	}
+
+	return joinImage(conn, data)
+}
+
+func startImageSupervisor(ctx context.Context, endpoint string, deadline time.Time) (net.Conn, error) {
+	directory := filepath.Dir(endpoint)
+
+	executable, executableErr := os.Executable()
+	if executableErr != nil {
+		return nil, executableErr
+	}
+
+	command := exec.Command(executable)
+
+	err := configureImageSupervisor(command)
+	if err != nil {
+		return nil, err
+	}
+
+	command.Args = append([]string{executable, imageSupervisorArgument}, os.Args[1:]...)
+
+	output, outputErr := os.OpenFile(filepath.Join(directory, "supervisor.log"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if outputErr != nil {
+		return nil, outputErr
+	}
+
+	command.Stdout = output
+	command.Stderr = output
+
+	err = command.Start()
+	if err != nil {
+		output.Close()
 
 		return nil, err
 	}
 
+	exited := make(chan struct{})
+
+	go func() {
+		command.Wait()
+		close(exited)
+	}()
+
+	output.Close()
+
+	dialer := net.Dialer{Timeout: time.Second}
+
+	for {
+		if ctx.Err() != nil || channelClosed(exited) || time.Now().After(deadline) {
+			return nil, fmt.Errorf("image supervisor did not become available (exited=%t, canceled=%t); supervisor log: %s; VM logs: %s", channelClosed(exited), ctx.Err() != nil, output.Name(), paths.LogsDirectory)
+		}
+
+		time.Sleep(50 * time.Millisecond)
+
+		conn, dialErr := dialer.DialContext(ctx, "unix", endpoint)
+		if dialErr == nil {
+			return conn, nil
+		}
+	}
+}
+
+func joinImage(conn net.Conn, data []byte) (net.Conn, error) {
 	writer := sessionwire.Writer{Output: deadlineWriter{conn: conn}}
 
-	err = writer.Write(sessionwire.Frame{Kind: "join", Data: data})
+	err := writer.Write(sessionwire.Frame{Kind: "join", Data: data})
 	if err != nil {
 		conn.Close()
 
@@ -1060,15 +1128,21 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 	response, err := sessionwire.Read(conn)
 	conn.SetReadDeadline(time.Time{})
 
-	if err == nil && response.Kind != "accepted" {
-		err = fmt.Errorf("join image supervisor: %s", response.Error)
-	}
-
 	if err != nil {
 		conn.Close()
 
 		return nil, err
 	}
 
-	return conn, nil
+	if response.Kind == "accepted" {
+		return conn, nil
+	}
+
+	conn.Close()
+
+	if response.Kind == "closing" {
+		return nil, errSupervisorClosing
+	}
+
+	return nil, fmt.Errorf("join image supervisor: %s", response.Error)
 }

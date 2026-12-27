@@ -160,6 +160,8 @@ if [ -f /contain-tools.sh ]; then
 	chroot /mnt /bin/sh -eu < /contain-tools.sh
 fi
 
+chroot /mnt sha256sum /etc/ssl/certs/ca-certificates.crt > /mnt/etc/ssl/contain-bundle.sha256
+
 phase 'tools complete'
 
 mkdir -p /export

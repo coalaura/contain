@@ -88,16 +88,16 @@ func startGuestServices(ctx context.Context, con *console, address string, logge
 	if config.Machine.Cache.Enabled {
 		command += " cache"
 
-		// Allow the guest to report its own readiness timeout over the console.
-		timeout = cache.StartupTimeout + 10*time.Second
-
 		if skipCacheStartup {
 			command += " skip-cache-startup"
+		} else {
+			// Allow the guest to report its own maintenance timeout over the console.
+			timeout = cache.StartupTimeout + 10*time.Second
 		}
 	}
 
 	if imageOwner != nil {
-		command += " sessions"
+		command += fmt.Sprintf(" sessions %d", imageOwner.firstBus)
 	}
 
 	output, err := con.runShellOutputTimeout(ctx, command, timeout)

@@ -196,8 +196,15 @@ func startGuestServices(services []string) error {
 		})
 	}
 
-	if slices.Contains(services, "sessions") {
-		brokerErr = startGuestService("--session-broker")
+	index := slices.Index(services, "sessions")
+	if index >= 0 {
+		firstBus := "0"
+
+		if index+1 < len(services) {
+			firstBus = services[index+1]
+		}
+
+		brokerErr = startGuestService("--session-broker", firstBus)
 	}
 
 	group.Wait()
@@ -273,7 +280,7 @@ func launchGuestService(input io.Reader, device *os.File, arguments ...string) (
 
 	timeout := 20 * time.Second
 
-	if len(arguments) > 0 && arguments[0] == "--serve-cache" {
+	if len(arguments) > 0 && arguments[0] == "--serve-cache" && !slices.Contains(arguments, "--skip-cache-startup") {
 		timeout = cache.StartupTimeout
 	}
 

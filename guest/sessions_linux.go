@@ -349,19 +349,41 @@ func (broker *guestBroker) forwardInput(child *guestSession) {
 func runSessionHelper(arguments []string) error {
 	switch arguments[0] {
 	case "--session-broker":
-		return serveSessionBroker()
+		if len(arguments) == 1 {
+			return serveSessionBroker(0)
+		}
+
+		firstBus, err := strconv.ParseUint(arguments[1], 10, 8)
+		if err != nil {
+			return err
+		}
+
+		return serveSessionBroker(int(firstBus))
 	case "--session-init":
 		return sessionInit()
 	case "--session-exec":
 		return sessionExec(arguments[1:])
 	case "--session-detach":
-		return removeGuestPCI(arguments[1])
+		if len(arguments) < 2 {
+			return errors.New("missing device tag")
+		}
+
+		if len(arguments) == 2 {
+			return removeGuestPCI(arguments[1], 0)
+		}
+
+		bus, err := strconv.ParseUint(arguments[2], 10, 8)
+		if err != nil {
+			return err
+		}
+
+		return removeGuestPCI(arguments[1], int(bus))
 	default:
 		return errors.New("unknown session helper mode")
 	}
 }
 
-func serveSessionBroker() error {
+func serveSessionBroker(firstBus int) error {
 	directories := [...]string{"/root/.config", "/root/.local"}
 
 	for _, directory := range directories {
@@ -387,6 +409,8 @@ func serveSessionBroker() error {
 	if err != nil {
 		return err
 	}
+
+	manual := claimSessionBuses(firstBus)
 
 	ready := os.NewFile(3, "ready")
 	fmt.Fprintln(ready, "ready")
@@ -421,6 +445,13 @@ func serveSessionBroker() error {
 		err = broker.output.Receive(frame)
 		if err != nil {
 			return err
+		}
+
+		for index := range frame.Mounts {
+			share := &frame.Mounts[index]
+			if share.PCIBus < 0 || share.PCIBus >= len(manual) || !manual[share.PCIBus] {
+				share.PCIBus = 0
+			}
 		}
 
 		switch frame.Kind {
@@ -708,7 +739,7 @@ func detachSessionDevices(mounts []sessionwire.Mount) error {
 			continue
 		}
 
-		command := exec.CommandContext(ctx, "/proc/self/exe", "--session-detach", mounts[index].Tag)
+		command := exec.CommandContext(ctx, "/proc/self/exe", "--session-detach", mounts[index].Tag, strconv.Itoa(mounts[index].PCIBus))
 		command.Stderr = os.Stderr
 
 		err := command.Start()
@@ -736,13 +767,13 @@ func detachSessionDevices(mounts []sessionwire.Mount) error {
 	return nil
 }
 
-func removeGuestPCI(tag string) error {
+func removeGuestPCI(tag string, bus int) error {
 	var (
 		device string
 		err    error
 	)
 
-	waitForVirtioFS(func() bool {
+	waitForVirtioFS(bus, func() bool {
 		device, err = findGuestPCI(tag)
 		return device != "" || err != nil
 	})

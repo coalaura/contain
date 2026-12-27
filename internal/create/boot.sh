@@ -57,9 +57,21 @@ INIT
 # Overlap driver discovery with mdev's device node scan. Enable hotplug
 # first so devices exposed by either scan get their normal mdev rules.
 cat > "$target/etc/conf.d/mdev" <<'MDEV'
+# Alpine's mdev coldplug walks the entire device tree looking for USB
+# hubs. Only skip that particular search when there is no USB bus.
+find() {
+	if [ "$#" = 3 ] && [ "$1" = /sys/devices ] && [ "$2" = -name ] && [ "$3" = 'usb[0-9]*' ] && [ ! -d /sys/bus/usb ]; then
+		return 0
+	fi
+	command find "$@"
+}
+
 contain_probe() (
 	set -o pipefail
-	find /sys/devices -name modalias -type f -print0 | xargs -0 sort -u | xargs -r -n 8 -P 4 sh -c '
+	# Use sysfs device indexes instead of descending through every attribute.
+	for path in /sys/bus/*/devices/*/modalias /sys/class/*/*/modalias /sys/devices/system/*/modalias; do
+		[ ! -f "$path" ] || printf '%s\0' "$path"
+	done | xargs -0 -r sort -u | xargs -r -n 8 -P 4 sh -c '
 		errors=$(LC_ALL=C modprobe -b -a "$@" 2>&1) && exit 0
 		# Unmatched aliases and drivers declining a device (e.g. fjes)
 		# are normal. Retry other failures through hwdrivers.

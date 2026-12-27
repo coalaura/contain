@@ -15,7 +15,7 @@ import (
 	"github.com/coalaura/contain/internal/vmrpc"
 )
 
-const sessionPortCount = 24
+const sessionPortCount = sessionwire.SessionPorts
 
 type vmSockets struct {
 	rpc      string
@@ -131,6 +131,10 @@ func vmConfig(guest machineBoot, sockets vmSockets, bootstrap []*bootstrapShare,
 				root = append(root, rpcPort("fs"+strconv.Itoa(index), 7, rpcShare(share.Tag, share.HostPath, share.Readonly))...)
 			}
 		} else {
+			// Each root port gets one bus starting at 1. Disk, both consoles,
+			// vsock and any bootstrap shares precede the session ports.
+			imageOwner.firstBus = 5 + len(bootstrap)
+
 			for index := range sessionPortCount {
 				root = append(root, rpcHotplugPort("session"+strconv.Itoa(index))...)
 			}

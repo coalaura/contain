@@ -11,6 +11,7 @@ import (
 
 const (
 	MaxFrame         = 1 << 20
+	SessionPorts     = 24
 	NetworkPort      = 1024
 	FusePort         = 1025
 	NetworkHandshake = "CONTAIN1"
@@ -25,6 +26,7 @@ type Mount struct {
 	Tag       string
 	Path      string
 	Readonly  bool
+	PCIBus    int    `json:",omitempty"`
 	FuseToken string `json:",omitempty"`
 }
 

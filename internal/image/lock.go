@@ -1,10 +1,13 @@
 package image
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 )
+
+var ErrBusy = errors.New("in use by another contain operation")
 
 func Lock(directory string) (*os.File, error) {
 	name := filepath.Base(directory)
@@ -32,7 +35,7 @@ func Lock(directory string) (*os.File, error) {
 	if !locked {
 		file.Close()
 
-		return nil, fmt.Errorf("image %q is in use by another contain operation; stop it before continuing", name)
+		return nil, fmt.Errorf("image %q is %w; stop it before continuing", name, ErrBusy)
 	}
 
 	info, err := file.Stat()

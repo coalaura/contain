@@ -327,7 +327,7 @@ func mountSessionShare(share *sessionwire.Mount, relays map[int]string) error {
 		return mountFuse(share, target.Name(), flags, relays)
 	}
 
-	waitForVirtioFS(func() bool {
+	waitForVirtioFS(share.PCIBus, func() bool {
 		err = unix.Mount(share.Tag, target.Name(), "virtiofs", flags, "")
 		return err == nil
 	})
