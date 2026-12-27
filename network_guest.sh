@@ -23,24 +23,24 @@ source_ca=/run/contain-guest/contain.crt
 installed_ca=/usr/local/share/ca-certificates/contain.crt
 bundle=/etc/ssl/certs/ca-certificates.crt
 linked_ca=/etc/ssl/certs/ca-cert-contain.pem
+checksum=/etc/ssl/contain-bundle.sha256
 
 trust_current() {
-	[[ -s "$bundle" && "$linked_ca" -ef "$installed_ca" ]] || return 1
+	[[ -s "$bundle" && -s "$checksum" && "$linked_ca" -ef "$installed_ca" ]] || return 1
 	cmp -s "$source_ca" "$installed_ca" || return 1
-
-	# A failed update can leave the new source in place but the old bundle.
-	local certificate
-	certificate=$(< "$source_ca") || return 1
-	[[ $'\n'$(< "$bundle")$'\n' == *$'\n'"$certificate"$'\n'* ]]
+	[[ $(sha256sum "$bundle") == "$(< "$checksum")" ]]
 }
 
 if ! trust_current; then
 	step='install public CA'
+	# A failed update must not leave the old bundle marked current for a new CA.
+	rm -f "$checksum"
 	mkdir -p /usr/local/share/ca-certificates
 	cp "$source_ca" "$installed_ca"
 
 	step='update guest trust store'
 	update-ca-certificates
+	sha256sum "$bundle" > "$checksum"
 fi
 
 step='configure guest DNS'

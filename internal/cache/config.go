@@ -10,6 +10,8 @@ import (
 	"github.com/coalaura/contain/internal/pathutil"
 )
 
+const StartupTimeout = 5 * time.Minute
+
 type Size string
 
 type Policy struct {

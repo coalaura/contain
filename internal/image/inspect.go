@@ -1,7 +1,6 @@
 package image
 
 import (
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"errors"
@@ -33,18 +32,28 @@ func HasNVMe(initrd string) (bool, error) {
 
 	// Read one byte past the limit to distinguish it from a clean gzip EOF.
 	limited := &io.LimitedReader{R: archive, N: 64<<20 + 1}
-	reader := bufio.NewReader(limited)
-	found := false
+	buffer := make([]byte, 32<<10)
+
+	var (
+		overlap int
+		found   bool
+	)
 
 	for {
-		entry, err := reader.ReadSlice(0)
+		count, err := limited.Read(buffer[overlap:])
 
 		if limited.N == 0 {
 			return false, errors.New("uncompressed initramfs exceeds 64 MiB inspection limit")
 		}
 
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
+		if !found {
+			chunk := buffer[:overlap+count]
+			found = bytes.Contains(chunk, []byte("/nvme.ko.gz\x00")) || bytes.Contains(chunk, []byte("/nvme.ko\x00")) || bytes.Contains(chunk, []byte("/nvme.ko.zst\x00"))
+
+			// A filename can straddle two reads. Once found, only gzip's
+			// checksum and the uncompressed size still need verification.
+			overlap = min(len(chunk), len("/nvme.ko.zst\x00")-1)
+			copy(buffer, chunk[len(chunk)-overlap:])
 		}
 
 		if errors.Is(err, io.EOF) {
@@ -53,11 +62,6 @@ func HasNVMe(initrd string) (bool, error) {
 
 		if err != nil {
 			return false, err
-		}
-
-		if bytes.HasSuffix(entry, []byte("/nvme.ko.gz\x00")) || bytes.HasSuffix(entry, []byte("/nvme.ko\x00")) || bytes.HasSuffix(entry, []byte("/nvme.ko.zst\x00")) {
-			// Keep reading until gzip verifies the checksum at EOF.
-			found = true
 		}
 	}
 }

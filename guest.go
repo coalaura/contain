@@ -1,14 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 
+	"github.com/coalaura/contain/internal/cache"
 	"github.com/coalaura/contain/internal/sessionwire"
 )
 
@@ -67,6 +72,56 @@ func initializeGuestNetwork(ctx context.Context, con *console, credentials guest
 	}
 
 	return nil
+}
+
+func startGuestServices(ctx context.Context, con *console, address string, logger *slog.Logger, skipCacheStartup bool) (func(), error) {
+	command := guestResizeCommand + " --services"
+	timeout := 30 * time.Second
+
+	control, err := ConnectConsole(ctx, address, io.Discard)
+	if err != nil {
+		logger.Warn("health_unavailable", "error", err)
+	} else {
+		command += " health"
+	}
+
+	if config.Machine.Cache.Enabled {
+		command += " cache"
+
+		// Allow the guest to report its own readiness timeout over the console.
+		timeout = cache.StartupTimeout + 10*time.Second
+
+		if skipCacheStartup {
+			command += " skip-cache-startup"
+		}
+	}
+
+	if imageOwner != nil {
+		command += " sessions"
+	}
+
+	output, err := con.runShellOutputTimeout(ctx, command, timeout)
+	if err != nil {
+		if control != nil {
+			control.Close()
+		}
+
+		return nil, fmt.Errorf("start guest services: %w", err)
+	}
+
+	if control == nil {
+		return func() {}, nil
+	}
+
+	if bytes.Contains(output, []byte("CONTAIN_HEALTH_ERROR:")) {
+		control.Close()
+
+		logger.Warn("health_unavailable", "error", string(output))
+
+		return func() {}, nil
+	}
+
+	return startGuestHealth(ctx, control, logger), nil
 }
 
 func prepareGuestHelper(imageDirectory string, publicCA []byte, credentials guestCredentials, mounts []sessionwire.Mount) (string, error) {

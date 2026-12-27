@@ -57,6 +57,18 @@ INIT
 # Overlap driver discovery with mdev's device node scan. Enable hotplug
 # first so devices exposed by either scan get their normal mdev rules.
 cat > "$target/etc/conf.d/mdev" <<'MDEV'
+contain_probe() (
+	set -o pipefail
+	find /sys/devices -name modalias -type f -print0 | xargs -0 sort -u | xargs -r -n 8 -P 4 sh -c '
+		errors=$(LC_ALL=C modprobe -b -a "$@" 2>&1) && exit 0
+		# Unmatched aliases and drivers declining a device (e.g. fjes)
+		# are normal. Retry other failures through hwdrivers.
+		[ "$?" = 1 ] && [ -n "$errors" ] || exit 1
+		printf "%s\n" "$errors" | grep -Evq "^modprobe: (WARNING: Module .* not found in directory /lib/modules/.*|ERROR: could not insert .*: No such device)$" && exit 1
+		[ "$?" = 1 ]
+	' sh
+)
+
 start_pre() {
 	get_bootparam noautodetect && return 0
 
@@ -64,19 +76,17 @@ start_pre() {
 	grep -q "$rule" /etc/mdev.conf || return 0
 	echo /sbin/mdev > /proc/sys/kernel/hotplug || return 0
 
-	find /sys/devices -name modalias -type f -print0 | xargs -0 sort -u | xargs -n 8 -P 4 modprobe -b -a 2>/dev/null &
+	contain_probe &
 	contain_drivers=$!
 }
 
 start_post() {
-	if [ -z "${contain_drivers:-}" ]; then
+	if [ -z "${contain_drivers:-}" ] || ! wait "$contain_drivers"; then
 		get_bootparam noautodetect && return 0
 		rc-service -D hwdrivers start
 		return $?
 	fi
 
-	# Some modaliases have no matching module.
-	wait "$contain_drivers" || :
 	if [ -e /dev/fb0 ] && [ ! -e /sys/module/fbcon ]; then
 		modprobe -b -q fbcon
 	fi

@@ -45,18 +45,17 @@ func guestBoot(machine *appconfig.Machine) (machineBoot, error) {
 		return machineBoot{}, fmt.Errorf("inspect initramfs %q for NVMe: %w", machine.Initrd, err)
 	}
 
-	systemUUID, err := image.SystemUUID(machine.Disk)
-	if err != nil {
-		return machineBoot{}, fmt.Errorf("load system UUID: %w", err)
-	}
-
-	boot := machineBoot{systemUUID: systemUUID, legacyBlock: !nvme}
+	boot := machineBoot{legacyBlock: !nvme}
 
 	if boot.legacyBlock {
-		boot.cmdline = "root=/dev/vda rootflags=rw console=hvc0"
+		boot.cmdline = "root=/dev/vda"
 	} else {
-		boot.cmdline = "root=/dev/nvme0n1 rootflags=rw console=hvc0"
+		boot.cmdline = "root=/dev/nvme0n1"
 	}
+
+	// OpenVMM supports type 1 PCI configuration. Avoid probing ECAM for
+	// every hotplug port while keeping ACPI routing and PCI discovery.
+	boot.cmdline += " rootflags=rw console=hvc0 pci=nommconf"
 
 	return boot, nil
 }
@@ -66,7 +65,7 @@ func (owner *imageSupervisor) runVM(ctx context.Context, mounts []mount.Mount, s
 		return nil, nil
 	}
 
-	cacheMaintained, err := cleanStartup(ctx, temporary)
+	skipCacheStartup, err := cleanStartup(ctx, temporary)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +99,7 @@ func (owner *imageSupervisor) runVM(ctx context.Context, mounts []mount.Mount, s
 
 	logger.Info("session_start", "processors", config.Machine.Processors, "memory_gib", config.Machine.Memory)
 
-	err = runOpenVMM(ctx, sessionID, output, networkOutput, logger, mounts, snapshots, command, temporary, cacheMaintained)
+	err = runOpenVMM(ctx, sessionID, output, networkOutput, logger, mounts, snapshots, command, temporary, skipCacheStartup)
 
 	if errors.Is(err, errFuseShutdown) {
 		// The OS releases locks when the supervisor exits, even if a worker is
@@ -130,7 +129,7 @@ func (owner *imageSupervisor) runVM(ctx context.Context, mounts []mount.Mount, s
 	return nil, errors.Join(err, output.Close(), networkOutput.Close(), healthOutput.Close())
 }
 
-func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.Writer, logger *slog.Logger, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary, cacheMaintained bool) (result error) {
+func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.Writer, logger *slog.Logger, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary, skipCacheStartup bool) (result error) {
 	timer := log.NewTimer(time.Millisecond)
 	defer timer.Done()
 
@@ -144,6 +143,20 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	if startupCtx.Err() != nil {
 		return ctx.Err()
 	}
+
+	// Only the initramfs is read in parallel. Join before releasing the
+	// image lock, including on early return from host preparation.
+	var (
+		inspect sync.WaitGroup
+		boot    machineBoot
+		bootErr error
+	)
+
+	inspect.Go(func() {
+		boot, bootErr = guestBoot(&config.Machine)
+	})
+
+	defer inspect.Wait()
 
 	temporaryStorage, err := prepareHostTemporary()
 	if err != nil {
@@ -304,9 +317,15 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		bootstrap = append(bootstrap, &staging)
 	}
 
-	boot, err := guestBoot(&config.Machine)
+	inspect.Wait()
+
+	if bootErr != nil {
+		return bootErr
+	}
+
+	boot.systemUUID, err = image.SystemUUID(config.Machine.Disk)
 	if err != nil {
-		return err
+		return fmt.Errorf("load system UUID: %w", err)
 	}
 
 	var gateway *network.Gateway
@@ -335,8 +354,6 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	processExited := session.processExited
 
 	logStartupStep(timer, "Starting VM...")
-
-	logger.Info("vm_started", "pid", os.Getpid(), "embedded", true)
 
 	exited := make(chan struct{})
 
@@ -435,6 +452,8 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		return startupResult(ctx, startupCtx, err)
 	}
 
+	logger.Info("vm_started", "pid", os.Getpid(), "embedded", true)
+
 	// Temporary guests write only to their overlay, so the locked base image
 	// can be inspected during boot. Join the reader before releasing the disk.
 	var inspection sync.WaitGroup
@@ -445,7 +464,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		defer cancel()
 
 		inspection.Go(func() {
-			cacheMaintained = inspectTemporaryCaches(inspectCtx)
+			skipCacheStartup = inspectTemporaryCaches(inspectCtx)
 		})
 	}
 
@@ -460,7 +479,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	// Authentication and the helper export are needed to bring up the shutdown
 	// channel. Optional initialization starts only after that channel is ready.
-	err = InitializeGuest(consoleCtx, con, config.Machine.Login, mounts)
+	err = InitializeGuest(consoleCtx, con, config.Machine.Login)
 	if err != nil {
 		return startupError(ctx, exited, &processErr, err)
 	}
@@ -548,7 +567,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	inspection.Wait()
 
-	stopHealth, err := startGuestServices(startupCtx, con, sockets.health, logger, cacheMaintained)
+	stopHealth, err := startGuestServices(startupCtx, con, sockets.health, logger, skipCacheStartup)
 	if err != nil {
 		return err
 	}

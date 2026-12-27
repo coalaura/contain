@@ -68,7 +68,7 @@ func cleanStartup(ctx context.Context, temporary bool) (bool, error) {
 		log.Subf("Removed %d entries; freed %s inside the guest.\n", result.Removed, image.FormatSize(result.FreedBytes))
 	}
 
-	maintained := false
+	skipCacheStartup := false
 
 	if config.Machine.Cache.Enabled {
 		logStartupStep(timer, "Maintaining guest caches offline...")
@@ -79,7 +79,7 @@ func cleanStartup(ctx context.Context, temporary bool) (bool, error) {
 		} else if cacheErr != nil {
 			return false, cacheErr
 		} else {
-			maintained = true
+			skipCacheStartup = true
 		}
 
 		for _, result := range results {
@@ -87,5 +87,5 @@ func cleanStartup(ctx context.Context, temporary bool) (bool, error) {
 		}
 	}
 
-	return maintained, disk.Close()
+	return skipCacheStartup, disk.Close()
 }

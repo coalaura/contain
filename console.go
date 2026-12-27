@@ -210,12 +210,7 @@ func ConnectConsole(ctx context.Context, address string, output io.Writer) (*con
 	}
 }
 
-func InitializeGuest(ctx context.Context, con *console, login appconfig.Login, mounts []mount.Mount) error {
-	err := mount.Validate(mounts)
-	if err != nil {
-		return err
-	}
-
+func InitializeGuest(ctx context.Context, con *console, login appconfig.Login) error {
 	if login.Username == "" {
 		login.Username = "root"
 	}
@@ -224,7 +219,7 @@ func InitializeGuest(ctx context.Context, con *console, login appconfig.Login, m
 		return errors.New("invalid guest username")
 	}
 
-	_, err = con.waitSignal(ctx, 90*time.Second, func(prompt *consolePrompt) consoleSignal {
+	_, err := con.waitSignal(ctx, 90*time.Second, func(prompt *consolePrompt) consoleSignal {
 		if prompt.login() {
 			return signalLogin
 		}

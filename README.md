@@ -368,6 +368,8 @@ Host OpenCode does not share Contain's refresh lock: avoid concurrent refreshes 
 
 Images live in `~/.local/contain/images/<name>/`. Select one with `--image NAME` (`-i`), also available on create, resize, repair and clean. Names use ASCII letters/digits, hyphens and underscores, starting with a letter/digit. The old `machine.source` setting is ignored; move existing images into this managed layout.
 
+Updating Contain applies host startup, PCI probing, guest service and CA bundle changes to existing images. Contain still boots older images without an NVMe driver using VirtIO block. It does not migrate the boot files or OpenRC configuration. Create a new image to get the current initramfs, parallel OpenRC startup and parallel driver discovery with `hwdrivers` fallback.
+
 ```sh
 contain create                       # default alpine image, 16 GiB
 contain create --image chat --agents codex,pi

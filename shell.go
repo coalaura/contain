@@ -89,6 +89,10 @@ func (c *console) runShell(ctx context.Context, script string) error {
 }
 
 func (c *console) runShellOutput(ctx context.Context, script string) ([]byte, error) {
+	return c.runShellOutputTimeout(ctx, script, 30*time.Second)
+}
+
+func (c *console) runShellOutputTimeout(ctx context.Context, script string, timeout time.Duration) ([]byte, error) {
 	var id [16]byte
 
 	_, err := rand.Read(id[:])
@@ -111,7 +115,7 @@ func (c *console) runShellOutput(ctx context.Context, script string) ([]byte, er
 		return nil, err
 	}
 
-	status, tail, err := c.waitForStatus(ctx, 30*time.Second, marker)
+	status, tail, err := c.waitForStatus(ctx, timeout, marker)
 
 	_, output, found := bytes.Cut(tail, []byte(beginMarker))
 	if found {

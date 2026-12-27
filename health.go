@@ -2,62 +2,14 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
-	"io"
 	"log/slog"
 	"sync/atomic"
 	"time"
 
 	"github.com/coalaura/contain/internal/health"
 )
-
-func startGuestServices(ctx context.Context, con *console, address string, logger *slog.Logger, cacheMaintained bool) (func(), error) {
-	command := guestResizeCommand + " --services"
-
-	control, err := ConnectConsole(ctx, address, io.Discard)
-	if err != nil {
-		logger.Warn("health_unavailable", "error", err)
-	} else {
-		command += " health"
-	}
-
-	if config.Machine.Cache.Enabled {
-		command += " cache"
-
-		if cacheMaintained {
-			command += " maintained"
-		}
-	}
-
-	if imageOwner != nil {
-		command += " sessions"
-	}
-
-	output, err := con.runShellOutput(ctx, command)
-	if err != nil {
-		if control != nil {
-			control.Close()
-		}
-
-		return nil, fmt.Errorf("start guest services: %w", err)
-	}
-
-	if control == nil {
-		return func() {}, nil
-	}
-
-	if bytes.Contains(output, []byte("CONTAIN_HEALTH_ERROR:")) {
-		control.Close()
-		logger.Warn("health_unavailable", "error", string(output))
-
-		return func() {}, nil
-	}
-
-	return startGuestHealth(ctx, control, logger), nil
-}
 
 func startGuestHealth(ctx context.Context, control *console, logger *slog.Logger) func() {
 	monitorCtx, cancel := context.WithCancel(ctx)

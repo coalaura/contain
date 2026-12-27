@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/coalaura/contain/internal/cache"
 	"github.com/coalaura/contain/internal/opencode"
 	"golang.org/x/sys/unix"
 )
@@ -87,7 +88,7 @@ func main() {
 	}
 
 	if len(arguments) > 0 && arguments[0] == "--serve-cache" {
-		err := runCacheHelper(slices.Contains(arguments, "--maintained"))
+		err := runCacheHelper(slices.Contains(arguments, "--skip-cache-startup"))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -167,8 +168,8 @@ func main() {
 	}
 }
 
-// Each child has its own readiness pipe. The host cannot submit sessions
-// until all required services, including startup eviction, have succeeded.
+// The cache helper reports readiness after any startup pass. Individual
+// eviction failures are logged and do not block sessions.
 func startGuestServices(services []string) error {
 	var (
 		group     sync.WaitGroup
@@ -187,8 +188,8 @@ func startGuestServices(services []string) error {
 
 	if slices.Contains(services, "cache") {
 		group.Go(func() {
-			if slices.Contains(services, "maintained") {
-				cacheErr = startGuestService("--serve-cache", "--maintained")
+			if slices.Contains(services, "skip-cache-startup") {
+				cacheErr = startGuestService("--serve-cache", "--skip-cache-startup")
 			} else {
 				cacheErr = startGuestService("--serve-cache")
 			}
@@ -273,7 +274,7 @@ func launchGuestService(input io.Reader, device *os.File, arguments ...string) (
 	timeout := 20 * time.Second
 
 	if len(arguments) > 0 && arguments[0] == "--serve-cache" {
-		timeout = 5 * time.Minute
+		timeout = cache.StartupTimeout
 	}
 
 	reader.SetReadDeadline(time.Now().Add(timeout))
