@@ -30,7 +30,7 @@ trap 'exit 143' TERM
 
 set --
 if "$tools"; then
-	set -- python3 py3-pip py3-virtualenv py3-setuptools rust cargo gcc g++ cmake openssh sudo tzdata coreutils findutils grep sed gawk diffutils patch file which less tree jq wget openssl gnupg tar gzip bzip2 xz zstd zip unzip lsof iputils bind-tools build-base linux-headers pkgconf perl shellcheck shfmt
+	set -- python3 py3-pip py3-virtualenv py3-setuptools rust cargo lld gcc g++ cmake openssh sudo tzdata coreutils findutils grep sed gawk diffutils patch file which less tree jq wget openssl gnupg tar gzip bzip2 xz zstd zip unzip lsof iputils bind-tools build-base linux-headers pkgconf perl shellcheck shfmt
 fi
 
 if "$tools" || selected opencode; then
@@ -91,9 +91,10 @@ fi
 
 if "$tools"; then
 	ln -sf bun "$HOME/.bun/bin/bunx"
+	ln -sf /usr/bin/lld /usr/bin/rust-lld
 
 	printf '\nVerifying toolchains...\n'
-	for command_name in tap go gofmt pace bun bunx zig builder vet ffwebp rustc cargo; do
+	for command_name in tap go gofmt pace bun bunx zig builder vet ffwebp rustc cargo lld rust-lld; do
 		command -v "$command_name" >/dev/null 2>&1 || fail "expected command is missing after provisioning: $command_name"
 	done
 
@@ -105,6 +106,7 @@ if "$tools"; then
 	python3 --version
 	rustc --version
 	cargo --version
+	rust-lld -flavor gnu --version
 fi
 
 if selected codex; then
