@@ -48,7 +48,7 @@ type guestBroker struct {
 func (broker *guestBroker) start(frame sessionwire.Frame) {
 	broker.mutex.Lock()
 
-	if broker.sessions[frame.ID] != nil || len(broker.sessions) >= 24 {
+	if broker.sessions[frame.ID] != nil || len(broker.sessions) >= sessionwire.MaxSessions {
 		broker.mutex.Unlock()
 
 		broker.output.Write(sessionwire.Frame{Kind: "cleaned", ID: frame.ID, Error: "guest session limit or duplicate ID"})
@@ -416,7 +416,7 @@ func serveSessionBroker(firstBus int) error {
 	fmt.Fprintln(ready, "ready")
 	ready.Close()
 
-	broker := guestBroker{sessions: make(map[string]*guestSession, 24)}
+	broker := guestBroker{sessions: make(map[string]*guestSession, sessionwire.MaxSessions)}
 
 	broker.output = sessionwire.NewTransport(guestDeadlineWriter{file: control}, func(error) {
 		control.Close()
@@ -773,10 +773,14 @@ func removeGuestPCI(tag string, bus int) error {
 		err    error
 	)
 
-	waitForVirtioFS(bus, func() bool {
+	rescanErr := waitForVirtioFS(bus, func() bool {
 		device, err = findGuestPCI(tag)
 		return device != "" || err != nil
 	})
+
+	if rescanErr != nil {
+		return fmt.Errorf("discover VirtIO-FS tag %q: %w", tag, rescanErr)
+	}
 
 	if err != nil {
 		return fmt.Errorf("resolve guest VirtIO-FS device for tag %q: %w", tag, err)

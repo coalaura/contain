@@ -71,7 +71,9 @@ contain_probe() (
 	# Use sysfs device indexes instead of descending through every attribute.
 	for path in /sys/bus/*/devices/*/modalias /sys/class/*/*/modalias /sys/devices/system/*/modalias; do
 		[ ! -f "$path" ] || printf '%s\0' "$path"
-	done | xargs -0 -r sort -u | xargs -r -n 8 -P 4 sh -c '
+	done | xargs -0 -r sort -u | xargs -n 8 -P 4 sh -c '
+		# Without -r, empty discovery runs this once with no aliases.
+		[ "$#" -gt 0 ] || exit 1
 		errors=$(LC_ALL=C modprobe -b -a "$@" 2>&1) && exit 0
 		# Unmatched aliases and drivers declining a device (e.g. fjes)
 		# are normal. Retry other failures through hwdrivers.

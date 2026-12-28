@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -45,8 +46,8 @@ func (server *fuseServer) attach(mounts []mount.Mount) ([]sessionwire.Mount, err
 		return nil, net.ErrClosed
 	}
 
-	if len(mounts) > sessionPortCount-len(server.exports) {
-		return nil, errors.New("too many FUSE shares (maximum 24 per VM)")
+	if len(mounts) > sessionwire.SessionPorts-len(server.exports) {
+		return nil, fmt.Errorf("too many FUSE shares (maximum %d per VM)", sessionwire.SessionPorts)
 	}
 
 	shares := guestShares(mounts)
@@ -78,7 +79,7 @@ func (server *fuseServer) accept() {
 		// Half-open handshakes must not consume active share slots.
 		server.mutex.Lock()
 
-		if server.closed || len(server.pending) >= sessionPortCount {
+		if server.closed || len(server.pending) >= sessionwire.SessionPorts {
 			server.mutex.Unlock()
 
 			conn.Close()
@@ -263,8 +264,8 @@ func startFuseServer(path string, disconnected chan<- string) (*fuseServer, erro
 	server := &fuseServer{
 		listener:     listener,
 		disconnected: disconnected,
-		exports:      make(map[string]*fuseExport, sessionPortCount),
-		pending:      make(map[*net.UnixConn]struct{}, sessionPortCount),
+		exports:      make(map[string]*fuseExport, sessionwire.SessionPorts),
+		pending:      make(map[*net.UnixConn]struct{}, sessionwire.SessionPorts),
 	}
 
 	server.workers.Add(1)

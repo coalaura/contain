@@ -11,6 +11,7 @@ import (
 
 const (
 	MaxFrame         = 1 << 20
+	MaxSessions      = 24
 	SessionPorts     = 24
 	NetworkPort      = 1024
 	FusePort         = 1025

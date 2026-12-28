@@ -71,7 +71,7 @@ type imageSupervisor struct {
 	fuse        *fuseServer
 	guest       *sessionwire.Transport
 	firstBus    int
-	ports       [sessionPortCount]bool
+	ports       [sessionwire.SessionPorts]bool
 	sessions    map[string]*imageSession
 	temporary   *hostTemporary
 	snapshots   []string
@@ -164,7 +164,7 @@ func (owner *imageSupervisor) accept() {
 
 		owner.mutex.Lock()
 		closing := owner.closing || channelClosed(session.requested)
-		full := owner.count >= sessionPortCount
+		full := owner.count >= sessionwire.MaxSessions
 
 		if !closing && !full {
 			owner.count++
@@ -749,7 +749,7 @@ func initializeImageSupervisor() error {
 		boot:       make(chan struct{}),
 		acceptDone: make(chan struct{}),
 		stopped:    make(chan struct{}),
-		sessions:   make(map[string]*imageSession, 24),
+		sessions:   make(map[string]*imageSession, sessionwire.MaxSessions),
 	}
 
 	os.Args = append(os.Args[:1], os.Args[2:]...)
@@ -1029,6 +1029,11 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 	retiring := errors.Is(err, errSupervisorClosing)
 
 	for {
+		err = checkDiscovery(ctx, deadline)
+		if err != nil {
+			return nil, err
+		}
+
 		imageLock, lockErr := image.Lock(config.Machine.Directory)
 		if lockErr == nil {
 			imageLock.Close()
@@ -1036,7 +1041,7 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 			break
 		}
 
-		if !retiring || !errors.Is(lockErr, image.ErrBusy) || time.Now().After(deadline) {
+		if !retiring || !errors.Is(lockErr, image.ErrBusy) {
 			return nil, fmt.Errorf("image is busy or its supervisor is unavailable: %w; supervisor log: %s; VM logs: %s", lockErr, filepath.Join(directory, "supervisor.log"), paths.LogsDirectory)
 		}
 
@@ -1055,6 +1060,19 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 	}
 
 	return joinImage(conn, data)
+}
+
+func checkDiscovery(ctx context.Context, deadline time.Time) error {
+	err := ctx.Err()
+	if err != nil {
+		return err
+	}
+
+	if !time.Now().Before(deadline) {
+		return fmt.Errorf("image supervisor discovery: %w", context.DeadlineExceeded)
+	}
+
+	return nil
 }
 
 func startImageSupervisor(ctx context.Context, endpoint string, deadline time.Time) (net.Conn, error) {
@@ -1082,7 +1100,13 @@ func startImageSupervisor(ctx context.Context, endpoint string, deadline time.Ti
 	command.Stdout = output
 	command.Stderr = output
 
-	err = command.Start()
+	// Discovery may expire while the previous owner releases the disk.
+	// Once started, the supervisor must outlive the requesting frontend.
+	err = checkDiscovery(ctx, deadline)
+	if err == nil {
+		err = command.Start()
+	}
+
 	if err != nil {
 		output.Close()
 

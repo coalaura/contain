@@ -327,12 +327,12 @@ func mountSessionShare(share *sessionwire.Mount, relays map[int]string) error {
 		return mountFuse(share, target.Name(), flags, relays)
 	}
 
-	waitForVirtioFS(share.PCIBus, func() bool {
+	rescanErr := waitForVirtioFS(share.PCIBus, func() bool {
 		err = unix.Mount(share.Tag, target.Name(), "virtiofs", flags, "")
 		return err == nil
 	})
 
-	return err
+	return errors.Join(err, rescanErr)
 }
 
 func detachMount(target string) error {

@@ -304,7 +304,7 @@ func (transport *Transport) take() Frame {
 
 func NewTransport(output io.Writer, fatal func(error)) *Transport {
 	transport := &Transport{
-		queues: make([]*transportQueue, 0, 24),
+		queues: make([]*transportQueue, 0, MaxSessions),
 		wake:   make(chan struct{}, 1),
 		writer: Writer{Output: output},
 		fatal:  fatal,
