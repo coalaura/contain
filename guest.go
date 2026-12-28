@@ -19,7 +19,7 @@ import (
 
 const (
 	guestToolsTag      = "system-tools"
-	guestAgentCommand  = "/run/guest-agent"
+	guestAgentCommand  = "/run/initdc"
 	guestHelperCommand = "mkdir -p /run/contain-guest && mount -t virtiofs -o ro " + guestToolsTag + " /run/contain-guest && cp /run/contain-guest/cache.json /run/contain-cache.json && cp /run/contain-guest/tmp.json /run/contain-tmp.json && cp /run/contain-guest/guest-agent " + guestAgentCommand + " && chmod 700 " + guestAgentCommand
 	guestHelperCleanup = "umount /run/contain-guest && rmdir /run/contain-guest && " + guestAgentCommand + " --session-detach " + guestToolsTag
 )

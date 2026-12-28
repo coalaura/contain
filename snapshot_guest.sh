@@ -81,4 +81,4 @@ done
 
 umount "$staging"
 mounted=no
-/run/guest-agent --session-detach staging
+/run/initdc --session-detach staging

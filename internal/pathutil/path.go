@@ -13,7 +13,7 @@ import (
 
 const (
 	GuestHome       = "/root"
-	GuestTemporary  = "/tmp/.contain-tmp"
+	GuestTemporary  = "/tmp/.session-tmp"
 	TemporaryPrefix = "tmpc-"
 )
 

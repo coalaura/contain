@@ -781,12 +781,7 @@ func machineArgs(machine *appconfig.Machine, address string, boot machineBoot, e
 		return nil, fmt.Errorf("OpenVMM cannot represent console path %q: commas, equals signs and NUL are unsupported", address)
 	}
 
-	systemUUID, err := image.SystemUUID(machine.Disk)
-	if err != nil {
-		return nil, err
-	}
-
-	system := "type=1,manufacturer=" + firmwareVendor + ",product=" + systemProduct + ",version=" + firmwareVersion + ",family=" + systemFamily + ",uuid=" + systemUUID
+	system := "type=1,manufacturer=" + firmwareVendor + ",product=" + systemProduct + ",version=" + firmwareVersion + ",family=" + systemFamily + ",uuid=" + boot.systemUUID
 	disk := "file:" + machine.Disk
 
 	baseArgs := []string{

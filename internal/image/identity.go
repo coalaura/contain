@@ -16,21 +16,12 @@ import (
 func SystemUUID(disk string) (string, error) {
 	path := filepath.Join(filepath.Dir(disk), "system.uuid")
 
-	data, err := os.ReadFile(path)
-	if err == nil {
-		id, err := uuid.ParseBytes(data)
-		if err != nil || id.Version() != 4 || id.Variant() != uuid.RFC4122 {
-			return "", fmt.Errorf("invalid system UUID in %q", path)
-		}
-
-		return id.String(), nil
-	}
-
+	identity, err := readSystemUUID(path)
 	if !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		return identity, err
 	}
 
-	identity := uuid.NewString()
+	identity = uuid.NewString()
 
 	err = pathutil.WriteAtomic(path, ".system.uuid-*", func(file *os.File) error {
 		_, err := file.WriteString(identity)
@@ -43,4 +34,28 @@ func SystemUUID(disk string) (string, error) {
 	}
 
 	return identity, nil
+}
+
+// RecoveryUUID never creates or replaces identity metadata on a damaged image.
+func RecoveryUUID(disk string) string {
+	identity, err := readSystemUUID(filepath.Join(filepath.Dir(disk), "system.uuid"))
+	if err != nil {
+		return uuid.NewString()
+	}
+
+	return identity
+}
+
+func readSystemUUID(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+
+	id, err := uuid.ParseBytes(data)
+	if err != nil || id.Version() != 4 || id.Variant() != uuid.RFC4122 {
+		return "", fmt.Errorf("invalid system UUID in %q", path)
+	}
+
+	return id.String(), nil
 }

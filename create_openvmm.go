@@ -9,6 +9,7 @@ import (
 	"time"
 
 	appconfig "github.com/coalaura/contain/internal/config"
+	"github.com/coalaura/contain/internal/image"
 )
 
 const installTimeout = 20 * time.Minute
@@ -21,7 +22,14 @@ func installAlpine(ctx context.Context, machine *appconfig.Machine, modloop, mar
 
 	defer cleanup()
 
-	args, err := machineArgs(machine, address, machineBoot{cmdline: "console=hvc0 rdinit=/contain-install.sh"}, 10)
+	identity, err := image.SystemUUID(machine.Disk)
+	if err != nil {
+		return err
+	}
+
+	boot := machineBoot{cmdline: "console=hvc0 rdinit=/contain-install.sh", systemUUID: identity}
+
+	args, err := machineArgs(machine, address, boot, 10)
 	if err != nil {
 		return err
 	}

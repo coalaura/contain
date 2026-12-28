@@ -152,7 +152,7 @@ func main() {
 		controlPath = arguments[0]
 		terminalPath = arguments[1]
 	} else if len(arguments) != 0 {
-		fmt.Fprintln(os.Stderr, "usage: guest-agent [control-device terminal-device]")
+		fmt.Fprintln(os.Stderr, "usage: initdc [control-device terminal-device]")
 
 		os.Exit(1)
 	}

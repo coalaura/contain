@@ -490,11 +490,8 @@ func sessionInit() (result error) {
 		return err
 	}
 
-	// Set the process leader's name even if Go scheduled us on another thread.
-	err = os.WriteFile("/proc/self/comm", []byte(sessionInitName), 0)
-	if err != nil {
-		return fmt.Errorf("name session init: %w", err)
-	}
+	// Try to name the process leader even if Go scheduled us on another thread.
+	_ = os.WriteFile("/proc/self/comm", []byte(sessionInitName), 0)
 
 	request, err := sessionwire.Read(os.Stdin)
 	if err != nil {
