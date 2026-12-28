@@ -28,6 +28,37 @@ const (
 	frontendShutdownGrace = sessionShutdownGrace + supervisorShutdownGrace
 )
 
+func (con *console) poweroffAfterBootstrapFailure(ctx context.Context, exited <-chan struct{}) error {
+	shutdown, cancel := context.WithTimeout(ctx, hostShutdownGrace)
+	defer cancel()
+
+	err := con.sendLine(shutdown, "cd /; : > /run/contain-poweroff; sync; poweroff")
+	if err != nil {
+		return fmt.Errorf("request guest poweroff after bootstrap failure: %w", err)
+	}
+
+	// Keep draining the UART, but only VM exit confirms shutdown. The
+	// console can disconnect before poweroff or outlive the VM.
+	drained := make(chan struct{})
+
+	go func() {
+		defer close(drained)
+
+		io.Copy(io.Discard, con.Reader())
+	}()
+
+	select {
+	case <-exited:
+	case <-shutdown.Done():
+		err = fmt.Errorf("wait for guest poweroff after bootstrap failure: %w", shutdown.Err())
+	}
+
+	con.Close()
+	<-drained
+
+	return err
+}
+
 func waitHostShutdown(ctx context.Context, requested, exited <-chan struct{}, ready <-chan *terminal.Resize, output io.Writer, grace time.Duration, requestedAt *time.Time, logger *slog.Logger) error {
 	select {
 	case <-exited:

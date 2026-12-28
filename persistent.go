@@ -28,7 +28,10 @@ import (
 	"github.com/coalaura/contain/internal/vmrpc"
 )
 
-const imageSupervisorArgument = "--contain-image-supervisor"
+const (
+	imageSupervisorArgument = "--contain-image-supervisor"
+	supervisorLogTail       = 4096
+)
 
 type joinRequest struct {
 	Signature   string
@@ -1113,29 +1116,85 @@ func startImageSupervisor(ctx context.Context, endpoint string, deadline time.Ti
 		return nil, err
 	}
 
-	exited := make(chan struct{})
+	exited := make(chan error, 1)
 
 	go func() {
-		command.Wait()
-		close(exited)
+		exited <- command.Wait()
 	}()
 
 	output.Close()
 
+	discovery, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+
 	dialer := net.Dialer{Timeout: time.Second}
+	delay := 5 * time.Millisecond
+
+	retry := time.NewTimer(delay)
+	defer retry.Stop()
 
 	for {
-		if ctx.Err() != nil || channelClosed(exited) || time.Now().After(deadline) {
-			return nil, fmt.Errorf("image supervisor did not become available (exited=%t, canceled=%t); supervisor log: %s; VM logs: %s", channelClosed(exited), ctx.Err() != nil, output.Name(), paths.LogsDirectory)
+		select {
+		case <-discovery.Done():
+			return nil, fmt.Errorf("wait for image supervisor: %w; supervisor log: %s; VM logs: %s", discovery.Err(), output.Name(), paths.LogsDirectory)
+		case exitErr := <-exited:
+			return nil, supervisorStartupError(output.Name(), exitErr)
+		case <-retry.C:
 		}
 
-		time.Sleep(50 * time.Millisecond)
-
-		conn, dialErr := dialer.DialContext(ctx, "unix", endpoint)
+		conn, dialErr := dialer.DialContext(discovery, "unix", endpoint)
 		if dialErr == nil {
 			return conn, nil
 		}
+
+		delay = min(2*delay, 50*time.Millisecond)
+		retry.Reset(delay)
 	}
+}
+
+func supervisorStartupError(path string, exitErr error) error {
+	message := supervisorDiagnostic(path)
+	if message == "" && exitErr != nil {
+		message = exitErr.Error()
+	}
+
+	if message == "" {
+		message = "exited before accepting connections"
+	}
+
+	return fmt.Errorf("image supervisor startup failed: %s; supervisor log: %s; VM logs: %s", message, path, paths.LogsDirectory)
+}
+
+// The supervisor may fail before it opens the session socket. Read only
+// the final diagnostic after Wait, while discovery still owns the log.
+func supervisorDiagnostic(path string) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+
+	defer file.Close()
+
+	info, err := file.Stat()
+	if err != nil {
+		return ""
+	}
+
+	var tail [supervisorLogTail]byte
+
+	count, err := file.ReadAt(tail[:], max(0, info.Size()-supervisorLogTail))
+	if err != nil && !errors.Is(err, io.EOF) {
+		return ""
+	}
+
+	text := strings.TrimSpace(ansiCSI.ReplaceAllString(string(tail[:count]), ""))
+	line := strings.TrimSpace(text[strings.LastIndexByte(text, '\n')+1:])
+
+	if strings.HasPrefix(line, ">") || strings.HasPrefix(line, "->") {
+		return ""
+	}
+
+	return strings.TrimSpace(strings.TrimPrefix(line, "!!"))
 }
 
 func joinImage(conn net.Conn, data []byte) (net.Conn, error) {

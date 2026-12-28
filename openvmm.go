@@ -423,12 +423,24 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	defer con.Close()
 
-	logStartupStep(timer, "Initializing guest...")
+	logStartupStep(timer, "Waiting for guest login...")
 
 	err = loginGuest(consoleCtx, con, config.Machine.Login)
 	if err != nil {
 		return startupError(ctx, exited, &processErr, err)
 	}
+
+	// Until the control channel is ready, only the authenticated shell can
+	// unmount the writable root cleanly if setup fails.
+	controlReady := false
+
+	defer func() {
+		if !controlReady && !temporary && !channelClosed(processExited) && processCtx.Err() == nil {
+			result = errors.Join(result, con.poweroffAfterBootstrapFailure(processCtx, processExited))
+		}
+	}()
+
+	logStartupStep(timer, "Preparing guest helpers...")
 
 	bootstrap, err := listenGuest(sockets.bootstrap)
 	if err != nil {
@@ -446,6 +458,8 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		return startupError(ctx, exited, &processErr, fmt.Errorf("prepare guest helpers and shutdown: %w", err))
 	}
 
+	logStartupStep(timer, "Connecting guest control...")
+
 	control, err := startTerminalResize(consoleCtx, con, sockets.resize, -1)
 	if err != nil {
 		return startupError(ctx, exited, &processErr, err)
@@ -455,6 +469,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	session.setControl(control)
 
+	controlReady = true
 	startupComplete := false
 
 	defer func() {
