@@ -423,9 +423,9 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	defer con.Close()
 
-	logStartupStep(timer, "Waiting for guest login...")
+	logStartupStep(timer, "Waiting for guest login prompt...")
 
-	err = loginGuest(consoleCtx, con, config.Machine.Login)
+	err = loginGuest(consoleCtx, con, config.Machine.Login, timer)
 	if err != nil {
 		return startupError(ctx, exited, &processErr, err)
 	}

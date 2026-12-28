@@ -13,6 +13,7 @@ import (
 
 	appconfig "github.com/coalaura/contain/internal/config"
 	"github.com/coalaura/contain/internal/mount"
+	"github.com/coalaura/plain/minimal"
 )
 
 const (
@@ -210,7 +211,7 @@ func ConnectConsole(ctx context.Context, address string, output io.Writer) (*con
 	}
 }
 
-func loginGuest(ctx context.Context, con *console, login appconfig.Login) error {
+func loginGuest(ctx context.Context, con *console, login appconfig.Login, timer *minimal.Timer) error {
 	if login.Username == "" {
 		login.Username = "root"
 	}
@@ -230,6 +231,8 @@ func loginGuest(ctx context.Context, con *console, login appconfig.Login) error 
 	if err != nil {
 		return fmt.Errorf("wait for guest login prompt (is getty configured on the boot console?): %w", err)
 	}
+
+	logStartupStep(timer, "Authenticating guest...")
 
 	err = con.sendLine(ctx, login.Username)
 	if err != nil {

@@ -843,12 +843,6 @@ func runImageOwner(ctx context.Context, mounts []mount.Mount, snapshots []snapsh
 		return err
 	}
 
-	// Windows locks the current directory, so the supervisor must leave the first session's workspace.
-	err = os.Chdir(config.Machine.Directory)
-	if err != nil {
-		return fmt.Errorf("set image supervisor working directory: %w", err)
-	}
-
 	return imageOwner.run(ctx, nil, snapshots, "", false)
 }
 
@@ -856,6 +850,15 @@ func (owner *imageSupervisor) run(ctx context.Context, mounts []mount.Mount, sna
 	endpoint, err := persistentEndpoint()
 	if err != nil {
 		return err
+	}
+
+	// Windows locks the working directory until process exit, which can
+	// outlast the final session and the image lock. Keep both paths free.
+	if !temporary {
+		err = os.Chdir(filepath.Dir(endpoint))
+		if err != nil {
+			return fmt.Errorf("set image supervisor working directory: %w", err)
+		}
 	}
 
 	// Acquire ownership before touching a stale endpoint. This also serializes
