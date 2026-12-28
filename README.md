@@ -469,6 +469,8 @@ Files in `~/.local/contain/logs/`:
 | `contain-health-<vm>.log`        | JSON lifecycle events and guest memory, CPU, pressure, OOM and top-process diagnostics. Process arguments and environment are excluded. |
 | `contain-terminal-<session>.log` | One persistent session's terminal output.                                                                                               |
 
+On images using the serial console (`ttyS0`), session boots send kernel warnings and more severe messages to the VM log. Use `dmesg` inside the guest to see the full kernel ring buffer.
+
 Health is sampled every 10 seconds independently of guest networking. `health_stale` means no valid sample for 30 seconds; `health_recovered` marks resumed samples. Missing samples alone cannot identify whether the guest, VM, helper or host stalled. Correlate all three logs; memory pressure with rising OOM counts suggests exhaustion, while CPU/I/O pressure helps distinguish contention and storage stalls. Existing images receive diagnostics without rebuilding.
 
 Each log retains a current `.log` and previous `.1.log`, rotating at `logs.max_size_mib`. Create/resize/repair logs use `contain-<command>-<session>.log` with a fixed 10 MiB limit. Completed-session logs remain on disk: rotation limits are **per session, not a global retention policy**.

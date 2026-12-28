@@ -61,7 +61,9 @@ func guestBoot(machine *appconfig.Machine) (machineBoot, error) {
 
 	boot := machineBoot{legacyBlock: !features.NVMe, legacyConsole: !features.UART}
 	root := "/dev/nvme0n1"
-	console := uartConsole
+
+	// Avoid sending every kernel message through the emulated UART during boot.
+	console := uartConsole + " loglevel=5"
 
 	if boot.legacyBlock {
 		root = "/dev/vda"
