@@ -11,14 +11,13 @@ import (
 	"strings"
 )
 
-// devtmpfs survives Alpine's switch_root. Keep only the executable there
-// until login; configuration and credentials arrive over the guest socket.
+// Alpine moves mounted filesystems into the new root before switch_root.
+// Mount /run with OpenRC's defaults so it reuses the same tmpfs at startup.
 const guestStart = `#!/bin/busybox sh
 set -eu
-/bin/busybox mkdir -p /dev
-/bin/busybox mount -t devtmpfs devtmpfs /dev
-/bin/busybox cp /contain-agent /dev/contain-agent
-/bin/busybox umount /dev
+/bin/busybox mkdir -p /run
+/bin/busybox mount -t tmpfs -o mode=0755,nosuid,nodev,nr_inodes=800k,size=20%,strictatime tmpfs /run
+/bin/busybox cp /contain-agent /run/initdc
 exec /init "$@"
 `
 

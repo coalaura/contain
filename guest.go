@@ -20,7 +20,7 @@ import (
 
 const (
 	guestAgentCommand  = "/run/initdc"
-	guestHelperCommand = "mv /dev/contain-agent /run/initdc && chmod 700 /run/initdc && mkdir -m 700 /run/contain-guest && (set -o pipefail; /run/initdc --receive | tar -xf - -C /run/contain-guest) && mv /run/contain-guest/cache.json /run/contain-cache.json && mv /run/contain-guest/tmp.json /run/contain-tmp.json"
+	guestHelperCommand = "mkdir -m 700 /run/contain-guest && (set -o pipefail; /run/initdc --receive | tar -xf - -C /run/contain-guest) && mv /run/contain-guest/cache.json /run/contain-cache.json && mv /run/contain-guest/tmp.json /run/contain-tmp.json"
 	guestHelperCleanup = "rm -rf /run/contain-guest"
 )
 
@@ -105,7 +105,12 @@ func transferGuestData(ctx context.Context, listener *net.UnixListener, files gu
 		cancel()
 	}
 
-	return errors.Join(err, <-done)
+	transferErr := <-done
+	if err != nil && errors.Is(transferErr, net.ErrClosed) {
+		return err
+	}
+
+	return errors.Join(err, transferErr)
 }
 
 func sendGuestData(ctx context.Context, listener *net.UnixListener, stream func(io.Writer) error) error {

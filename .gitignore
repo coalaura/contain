@@ -6,3 +6,4 @@
 contain
 contain.exe
 /bench/
+*.log
