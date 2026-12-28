@@ -9,7 +9,7 @@ import (
 )
 
 func main() {
-	command := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", "guest/resize", "./guest")
+	command := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", "guest/guest-agent", "./guest")
 
 	command.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "GOAMD64=v1", "CGO_ENABLED=0")
 	command.Stdout = os.Stdout

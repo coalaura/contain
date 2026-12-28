@@ -2,7 +2,7 @@
 # Only built-in API key variable names follow the synthetic token.
 __contain_opencode() {
 	local content failed=0
-	/run/contain-resize --opencode-timeout </run/contain-guest/auth-import.json || failed=1
+	/run/guest-agent --opencode-timeout </run/contain-guest/auth-import.json || failed=1
 
 	content=$(</run/contain-guest/auth.json) && export OPENCODE_AUTH_CONTENT="$content" || failed=1
 	if [[ -f /run/contain-guest/config.json ]]; then
@@ -15,7 +15,7 @@ __contain_opencode() {
 __contain_codex() {
 	# CODEX_API_KEY only covers non-interactive commands.
 	export CODEX_CA_CERTIFICATE="${CODEX_CA_CERTIFICATE:-/usr/local/share/ca-certificates/contain.crt}" || return 1
-	/run/contain-resize --codex "${CODEX_HOME:-$HOME/.codex}"
+	/run/guest-agent --codex "${CODEX_HOME:-$HOME/.codex}"
 }
 
 __contain_api_keys() {

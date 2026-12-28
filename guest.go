@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	guestResizeCommand = "/run/contain-resize"
-	guestHelperCommand = "mkdir -p /run/contain-guest && mount -t virtiofs -o ro contain_guest /run/contain-guest && cp /run/contain-guest/cache.json /run/contain-cache.json && cp /run/contain-guest/tmp.json /run/contain-tmp.json && cp /run/contain-guest/resize /run/contain-resize && chmod 700 /run/contain-resize"
-	guestHelperCleanup = "umount /run/contain-guest && rmdir /run/contain-guest && " + guestResizeCommand + " --session-detach contain_guest"
+	guestToolsTag      = "system-tools"
+	guestAgentCommand  = "/run/guest-agent"
+	guestHelperCommand = "mkdir -p /run/contain-guest && mount -t virtiofs -o ro " + guestToolsTag + " /run/contain-guest && cp /run/contain-guest/cache.json /run/contain-cache.json && cp /run/contain-guest/tmp.json /run/contain-tmp.json && cp /run/contain-guest/guest-agent " + guestAgentCommand + " && chmod 700 " + guestAgentCommand
+	guestHelperCleanup = "umount /run/contain-guest && rmdir /run/contain-guest && " + guestAgentCommand + " --session-detach " + guestToolsTag
 )
 
 type guestFile struct {
@@ -37,8 +38,8 @@ var guestSnapshotScript []byte
 
 //go:generate go run ./guest/generate.go
 
-//go:embed guest/resize
-var guestResizeBinary []byte
+//go:embed guest/guest-agent
+var guestAgentBinary []byte
 
 func initializeGuestNetwork(ctx context.Context, con *console, credentials guestCredentials) error {
 	mode := config.Machine.Network.Mode
@@ -58,7 +59,7 @@ func initializeGuestNetwork(ctx context.Context, con *console, credentials guest
 		if mode == "closed" {
 			command += " && ip link set lo up"
 		} else {
-			command += " && " + guestResizeCommand + " --network"
+			command += " && " + guestAgentCommand + " --network"
 		}
 	}
 
@@ -75,7 +76,7 @@ func initializeGuestNetwork(ctx context.Context, con *console, credentials guest
 }
 
 func startGuestServices(ctx context.Context, con *console, address string, logger *slog.Logger, skipCacheStartup bool) (func(), error) {
-	command := guestResizeCommand + " --services"
+	command := guestAgentCommand + " --services"
 	timeout := 30 * time.Second
 
 	control, err := ConnectConsole(ctx, address, io.Discard)
@@ -141,7 +142,7 @@ func prepareGuestHelper(imageDirectory string, publicCA []byte, credentials gues
 	}
 
 	files := [...]guestFile{
-		{name: "resize", content: guestResizeBinary, mode: 0600},
+		{name: "guest-agent", content: guestAgentBinary, mode: 0600},
 		{name: "contain.crt", content: publicCA, mode: 0644},
 		{name: "credentials.sh", content: guestCredentialsScript, mode: 0600},
 		{name: "auth-import.json", content: credentials.imports, mode: 0600},

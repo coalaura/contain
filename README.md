@@ -127,7 +127,7 @@ snapshots: []
 
 The VM selects its filesystem transport at startup. For example, run `contain --fs fuse` or `contain --temporary --fs fuse` with an existing image. To switch a persistent VM, end its sessions and start it again with the new setting. Joining sessions must select the same transport.
 
-The setting applies to the workspace, additional mounts, writable overrides, `/shared` and host-backed `/tmp`. Host edits are visible in the guest, and guest writes to writable mounts update the host. Bootstrap files and snapshot staging still use read-only VirtIO-FS.
+The setting applies to the workspace, additional mounts, writable overrides, `/shared` and host-backed `/tmp`. Host edits are visible in the guest, and guest writes to writable mounts update the host. Bootstrap files (`system-tools`) and snapshot staging (`staging`) use read-only VirtIO-FS shares that detach after setup.
 
 ### Temporary storage
 
@@ -137,7 +137,7 @@ The setting applies to the workspace, additional mounts, writable overrides, `/s
 - `backing: memory` uses tmpfs and requires `size`, for example `size: 2G` or `size: 512MiB`. Sizes are positive whole numbers of bytes, optionally suffixed with `K`, `M`, `G`, `KiB`, `MiB` or `GiB` (binary units). This is a per-session capacity limit, not a reservation; actual usage competes for guest memory.
 - `backing: host` uses a private host directory shared through `machine.filesystem`. Optional `directory` selects its parent, for example `directory: D:/contain-tmp` or `directory: ~/contain-tmp`; it defaults to the image directory. Contain creates and removes only its own subdirectories inside that parent. Host filesystem semantics and performance apply. On Windows, `/tmp` may report mode `0777` even after setting the sticky bit.
 
-`size` is accepted only with `memory`; `directory` only with `host`. Disk-backed modes share the available space on their backing filesystem. Disk-backed session directories are removed after confirmed teardown, with stale directories cleaned at the next VM startup. `/run` and `/dev/shm` retain their separate 256 MiB tmpfs limits.
+`size` is accepted only with `memory`; `directory` only with `host`. Disk-backed modes share the available space on their backing filesystem. Contain creates a randomized `tmpc-` directory for each disk-backed session, removes it after confirmed teardown and cleans stale directories at the next VM startup. `/run` and `/dev/shm` retain their separate 256 MiB tmpfs limits.
 
 These settings also apply to `--temporary`: `guest` then uses the VM's memory-backed disk overlay, whose changes are discarded on exit. Choose `host` for actual disk-backed temporary storage in that mode. Joining an existing image VM requires matching temporary storage settings.
 
@@ -216,7 +216,7 @@ Use full `guest` paths when migrating old `name`/`target` mount entries. Do not 
 
 ## Networking and port publishing
 
-Each persistent session has a Linux network namespace with its own loopback interface, ports, routes and connection state. Two sessions can both listen on `127.0.0.1:8080`; each reaches only its own service there. Each has a separate host gateway and DNS cache, so DNS-based grants stay in the session that requested them. The VM's network policy applies to all sessions. Gateways are ready before commands start and fail closed on disconnect. A failed network relay ends only its session. Plain and temporary sessions also use the gateway policy.
+Each persistent session has a Linux network namespace with its own loopback interface (`lo`), ports, routes and connection state. Unless networking is closed, `net0` is the TUN interface for IPv4 and IPv6. Two sessions can both listen on `127.0.0.1:8080`; each reaches only its own service there. Each has a separate host gateway and DNS cache, so DNS-based grants stay in the session that requested them. The VM's network policy applies to all sessions. Gateways are ready before commands start and fail closed on disconnect. A failed network relay ends only its session. Plain and temporary sessions also use the gateway policy.
 
 | `machine.network.mode` | Behavior                                                                                        |
 | ---------------------- | ----------------------------------------------------------------------------------------------- |
@@ -398,7 +398,7 @@ Creation always includes Bash, CA certificates and `iproute2`. `--tools` adds Py
 
 **Create, resize and repair require an amd64 host, a CGO build of Contain and host/guest internet access. They use unrestricted provisioning/recovery networking, outside normal-session rules.** Resize/repair use an independent recovery environment and need neither session configuration nor working image boot files. List/remove also need no VM or configuration.
 
-On the first normal boot, Contain saves the guest's SMBIOS system UUID in `system.uuid` beside `disk.raw`. Persistent and temporary boots reuse it. When copying an image, include `system.uuid` to keep the same identity or omit it to generate a new one on the copy's first boot. Repair and resize ignore this file.
+SMBIOS reports manufacturer `OEM`, product `W420`, family `Workstation` and version `1.0`. Contain leaves the serial number and SKU unspecified. Contain saves the system UUID in `system.uuid` beside `disk.raw` during installation or on the first boot without that file. Persistent, temporary, repair and resize boots reuse it. When copying an image, include `system.uuid` to keep the same identity or omit it to generate a new one on the copy's first boot.
 
 ### Cleanup and locking
 
@@ -420,7 +420,7 @@ Persistent sessions additionally require mount/PID/IPC/UTS/network namespaces, p
 
 The first invocation starts an ephemeral, detached image supervisor and boots OpenVMM. Subsequent invocations automatically join through owner-restricted IPC. No frontend owns the VM. Workspace, mounts, command, terminal state and published ports are session-local; CPU, memory, kernel/disk, filesystem transport, network and DNS policies, credentials, snapshots and startup cleanup must match the running VM or joining fails.
 
-Ctrl+C goes to the guest application in an interactive terminal. **Ctrl+Alt+X ends only that session**, as do command exit, terminal closure, frontend termination and unrecoverable terminal I/O failure. Redirected stdin EOF alone does not end the session; persistently blocked terminal output is treated as unavailable. Session PID 1 reaps children and kills background processes before filesystems are unmounted.
+Ctrl+C goes to the guest application in an interactive terminal. **Ctrl+Alt+X ends only that session**, as do command exit, terminal closure, frontend termination and unrecoverable terminal I/O failure. Redirected stdin EOF alone does not end the session; persistently blocked terminal output is treated as unavailable. The guest agent runs as `initdc` (PID 1) in each persistent session's PID namespace. It reaps children and kills background processes before filesystems are unmounted. Alpine's own init remains unchanged.
 
 Persistent VMs support up to 24 sessions and 24 live shares in total. Each workspace, additional mount, writable override, `/shared` and host-backed `/tmp` counts separately. VirtIO-FS waits for guest PCI removal before removing the host device and reusing its port. FUSE uses a separate authenticated VSOCK stream per share and closes the session's streams on teardown. An unexpected relay exit ends the affected session with an error identifying the mount. Unconfirmed device or worker cleanup reserves the affected slots until shutdown. Temporary FUSE VMs also support up to 24 live shares.
 
@@ -494,7 +494,7 @@ A killed supervisor, host crash, power loss or unresponsive guest can prevent gr
 
 ## Building from source
 
-Use Go 1.27.4 or newer, Rust 1.97.0, Bun and [builder](https://github.com/coalaura/builder). Native builds currently target Linux and Windows amd64. On a Linux build host, install a C/C++ toolchain, binutils (including objcopy), Clang/libclang, pkg-config and protoc; Windows cross-builds also require MinGW-w64 GCC and binutils. Linux native builds require Zig on PATH, matching builder's version (currently 0.17.1), so OpenVMM's C dependencies and the final Go link use the same GNU sysroot. Generate the guest helper and compile the pinned OpenVMM library before linking Contain:
+Use Go 1.27.4 or newer, Rust 1.97.0, Bun and [builder](https://github.com/coalaura/builder). Native builds currently target Linux and Windows amd64. On a Linux build host, install a C/C++ toolchain, binutils (including objcopy), Clang/libclang, pkg-config and protoc; Windows cross-builds also require MinGW-w64 GCC and binutils. Linux native builds require Zig on PATH, matching builder's version (currently 0.17.1), so OpenVMM's C dependencies and the final Go link use the same GNU sysroot. Generate `guest/guest-agent` and compile the pinned OpenVMM library before linking Contain:
 
 ```sh
 git submodule update --init native/openvmm

@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/coalaura/contain/internal/mount"
+	"github.com/coalaura/contain/internal/pathutil"
 	"github.com/coalaura/contain/internal/sessionlog"
 	"github.com/coalaura/contain/internal/sessionwire"
 )
@@ -30,7 +31,7 @@ func (temporary *hostTemporary) create() (string, error) {
 		return "", errors.New("host temporary storage is unavailable")
 	}
 
-	directory, err := os.MkdirTemp(temporary.directory, "session-")
+	directory, err := os.MkdirTemp(temporary.directory, pathutil.TemporaryPrefix)
 	if err != nil {
 		return "", err
 	}

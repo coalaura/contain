@@ -309,7 +309,7 @@ func initializeGuestMounts(ctx context.Context, con *console, mounts []mount.Mou
 	command := "cd " + shellQuote(directory)
 
 	if imageOwner == nil {
-		command = guestResizeCommand + " --mounts && " + command
+		command = guestAgentCommand + " --mounts && " + command
 	}
 
 	err := con.runShell(ctx, command)

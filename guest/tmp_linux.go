@@ -86,7 +86,7 @@ func prepareGuestTemporary(temporary *sessionwire.Temporary) error {
 	}
 
 	// The private /tmp mount hides all session directories in the broker's /tmp.
-	temporary.Directory, err = os.MkdirTemp(pathutil.GuestTemporary, "session-")
+	temporary.Directory, err = os.MkdirTemp(pathutil.GuestTemporary, pathutil.TemporaryPrefix)
 	if err != nil {
 		return err
 	}

@@ -85,7 +85,7 @@ func startTerminalResize(ctx context.Context, con *console, address string, desc
 		return nil, fmt.Errorf("connect terminal resize channel: %w", err)
 	}
 
-	err = con.runShell(ctx, guestResizeCommand)
+	err = con.runShell(ctx, guestAgentCommand)
 	if err != nil {
 		control.Close()
 

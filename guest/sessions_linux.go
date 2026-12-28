@@ -22,6 +22,7 @@ import (
 )
 
 const (
+	sessionInitName        = "initdc"
 	sessionStopGrace       = 2 * time.Second
 	deviceDiscoveryTimeout = 10 * time.Second
 	deviceDetachTimeout    = 10 * time.Second
@@ -129,7 +130,8 @@ func (broker *guestBroker) launch(child *guestSession, frame sessionwire.Frame, 
 	defer reader.Close()
 	defer output.Close()
 
-	command := exec.Command("/proc/self/exe", "--session-init")
+	command := exec.Command("/proc/self/exe")
+	command.Args[0] = sessionInitName
 	command.Stdin = input
 	command.Stdout = output
 	command.Stderr = os.Stderr
@@ -359,8 +361,6 @@ func runSessionHelper(arguments []string) error {
 		}
 
 		return serveSessionBroker(int(firstBus))
-	case "--session-init":
-		return sessionInit()
 	case "--session-exec":
 		return sessionExec(arguments[1:])
 	case "--session-detach":
@@ -478,11 +478,22 @@ func serveSessionBroker(firstBus int) error {
 }
 
 func sessionInit() (result error) {
+	// Session cleanup signals every other process in the PID namespace.
+	if os.Getpid() != 1 {
+		return errors.New("session init requires PID 1")
+	}
+
 	// Ordinary session processes must not reopen the privileged init's control
 	// pipes or descriptors through /proc, even when running as guest root.
 	err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)
 	if err != nil {
 		return err
+	}
+
+	// Set the process leader's name even if Go scheduled us on another thread.
+	err = os.WriteFile("/proc/self/comm", []byte(sessionInitName), 0)
+	if err != nil {
+		return fmt.Errorf("name session init: %w", err)
 	}
 
 	request, err := sessionwire.Read(os.Stdin)

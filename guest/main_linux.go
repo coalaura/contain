@@ -21,6 +21,16 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 1 && os.Args[0] == sessionInitName {
+		err := sessionInit()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		return
+	}
+
 	arguments := os.Args[1:]
 	if len(arguments) == 2 && arguments[0] == "--codex" {
 		err := provisionCodex(arguments[1])
@@ -142,7 +152,7 @@ func main() {
 		controlPath = arguments[0]
 		terminalPath = arguments[1]
 	} else if len(arguments) != 0 {
-		fmt.Fprintln(os.Stderr, "usage: resize [control-device terminal-device]")
+		fmt.Fprintln(os.Stderr, "usage: guest-agent [control-device terminal-device]")
 
 		os.Exit(1)
 	}

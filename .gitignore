@@ -1,5 +1,5 @@
 /alpine/build
-/guest/resize
+/guest/guest-agent
 /.build
 /internal/openvmm/lib
 /internal/openvmm/link_*.go

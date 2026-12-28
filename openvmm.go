@@ -28,9 +28,8 @@ const (
 	firmwareVendor  = "OEM"
 	firmwareVersion = "1.0"
 	firmwareDate    = "01/01/2024"
-	systemProduct   = "Desktop"
-	systemSerial    = "Default string"
-	systemSKU       = "Default string"
+	systemProduct   = "W420"
+	systemFamily    = "Workstation"
 )
 
 type machineBoot struct {
@@ -276,8 +275,8 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	logStartupStep(timer, "Preparing guest environment...")
 
-	helper := bootstrapShare{tag: "contain_guest"}
-	staging := bootstrapShare{tag: "contain_snapshots"}
+	helper := bootstrapShare{tag: guestToolsTag}
+	staging := bootstrapShare{tag: "staging"}
 
 	// On startup failure, stop the VM before deleting any still-attached exports.
 	defer func() {
@@ -782,12 +781,12 @@ func machineArgs(machine *appconfig.Machine, address string, boot machineBoot, e
 		return nil, fmt.Errorf("OpenVMM cannot represent console path %q: commas, equals signs and NUL are unsupported", address)
 	}
 
-	system := "type=1,manufacturer=" + firmwareVendor + ",product=" + systemProduct + ",version=" + firmwareVersion + ",serial=" + systemSerial + ",sku=" + systemSKU + ",family=" + systemProduct
-
-	if boot.systemUUID != "" {
-		system += ",uuid=" + boot.systemUUID
+	systemUUID, err := image.SystemUUID(machine.Disk)
+	if err != nil {
+		return nil, err
 	}
 
+	system := "type=1,manufacturer=" + firmwareVendor + ",product=" + systemProduct + ",version=" + firmwareVersion + ",family=" + systemFamily + ",uuid=" + systemUUID
 	disk := "file:" + machine.Disk
 
 	baseArgs := []string{

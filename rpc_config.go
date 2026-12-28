@@ -142,7 +142,8 @@ func vmConfig(guest machineBoot, sockets vmSockets, bootstrap []*bootstrapShare,
 	serial := vmrpc.Message(vmrpc.Bytes(3, vmrpc.String(2, sockets.health)), vmrpc.Bytes(3, vmrpc.Message(vmrpc.Number(1, 1), vmrpc.String(2, sockets.resize))))
 	boot := vmrpc.Message(vmrpc.String(1, config.Machine.Kernel), vmrpc.String(2, config.Machine.Initrd), vmrpc.String(3, guest.cmdline))
 	bios := vmrpc.Message(vmrpc.String(1, firmwareVendor), vmrpc.String(2, firmwareVersion), vmrpc.String(3, firmwareDate), vmrpc.Bytes(4, vmrpc.Number(1, 1)))
-	system := vmrpc.Message(vmrpc.String(1, firmwareVendor), vmrpc.String(2, systemProduct), vmrpc.String(3, firmwareVersion), vmrpc.String(4, systemSerial), vmrpc.String(5, systemSKU), vmrpc.String(6, systemProduct), vmrpc.String(7, guest.systemUUID))
+	// OpenVMM rejects empty strings. Leave serial (4) and SKU (5) unset.
+	system := vmrpc.Message(vmrpc.String(1, firmwareVendor), vmrpc.String(2, systemProduct), vmrpc.String(3, firmwareVersion), vmrpc.String(6, systemFamily), vmrpc.String(7, guest.systemUUID))
 
 	// Match CLI Linux direct boot without --hv: disable_vmbus and disable_hv.
 	unenlightened := vmrpc.Message(vmrpc.Number(16, 1), vmrpc.Number(17, 1))

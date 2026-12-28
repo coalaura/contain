@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	guestNetworkName = "tun0"
+	guestNetworkName = "net0"
 	guestNetworkMTU  = 1280
 	guestNetworkFD   = 4 // ExtraFiles after the readiness pipe.
 )

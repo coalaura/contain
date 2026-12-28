@@ -51,7 +51,7 @@ mounted=no
 temporary=
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-mount -t virtiofs -o ro contain_snapshots "$staging"
+mount -t virtiofs -o ro staging "$staging"
 mounted=yes
 index=0
 
@@ -81,4 +81,4 @@ done
 
 umount "$staging"
 mounted=no
-/run/contain-resize --session-detach contain_snapshots
+/run/guest-agent --session-detach staging

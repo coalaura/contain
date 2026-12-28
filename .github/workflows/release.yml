@@ -61,7 +61,7 @@ jobs:
       - name: Build embedded OpenVMM
         run: bun native/build.js ${{ matrix.os }}
 
-      - name: Build guest helper
+      - name: Build guest agent
         uses: coalaura/build@v1
         with:
           os: linux
@@ -69,7 +69,7 @@ jobs:
           optimization: compatible
           generate: false
           package: ./guest
-          output: guest/resize
+          output: guest/guest-agent
 
       - name: Build
         id: build

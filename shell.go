@@ -143,7 +143,7 @@ func (c *console) setupSessionTerminal(ctx context.Context, capabilities session
 	}
 
 	// Temporary sessions have no broker. Use the existing terminal setup round trip.
-	data, err := c.runShellOutput(ctx, guestResizeCommand+" --disk-usage || :; "+script)
+	data, err := c.runShellOutput(ctx, guestAgentCommand+" --disk-usage || :; "+script)
 	if err != nil {
 		return err
 	}
