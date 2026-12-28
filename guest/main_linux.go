@@ -17,6 +17,7 @@ import (
 
 	"github.com/coalaura/contain/internal/cache"
 	"github.com/coalaura/contain/internal/opencode"
+	"github.com/coalaura/contain/internal/sessionwire"
 	"golang.org/x/sys/unix"
 )
 
@@ -32,6 +33,21 @@ func main() {
 	}
 
 	arguments := os.Args[1:]
+	if len(arguments) == 1 && arguments[0] == "--receive" {
+		socket, err := connectGuestVSOCK(sessionwire.BootstrapPort, false)
+		if err == nil {
+			err = sessionwire.ReceiveBootstrap(socket, os.Stdout)
+			socket.Close()
+		}
+
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "receive guest data:", err)
+			os.Exit(1)
+		}
+
+		return
+	}
+
 	if len(arguments) == 2 && arguments[0] == "--codex" {
 		err := provisionCodex(arguments[1])
 		if err != nil {
@@ -146,7 +162,7 @@ func main() {
 	}
 
 	controlPath := "/dev/ttyS1"
-	terminalPath := "/dev/hvc0"
+	terminalPath := "/dev/ttyS0"
 
 	if len(arguments) == 2 {
 		controlPath = arguments[0]
@@ -366,7 +382,7 @@ func serveResize(controlPath, terminalPath string, ready *os.File) error {
 		}
 
 		// Each frame is uint16 columns, uint16 rows, both little-endian.
-		// Zero dimensions request shutdown through PID 1, independently of hvc0.
+		// Zero dimensions request shutdown through PID 1, independently of the console.
 		size := unix.Winsize{
 			Col: binary.LittleEndian.Uint16(frame[0:2]),
 			Row: binary.LittleEndian.Uint16(frame[2:4]),

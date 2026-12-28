@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/coalaura/contain/internal/snapshot"
 )
@@ -15,7 +16,9 @@ func copyGuestSnapshots(ctx context.Context, con *console, snapshots []snapshot.
 		return nil
 	}
 
-	err := con.runShell(ctx, guestSnapshotCommand(snapshots))
+	// The stream has its own idle timeout. Allow time for extraction and
+	// replacement of large trees while still bounding the shell command.
+	_, err := con.runShellOutputTimeout(ctx, guestSnapshotCommand(snapshots), 30*time.Minute)
 	if err != nil {
 		return fmt.Errorf("copy guest snapshots: %w", err)
 	}

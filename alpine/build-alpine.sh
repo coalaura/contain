@@ -206,13 +206,10 @@ EOF_NETWORK
 /dev/nvme0n1 / ext4 rw,relatime 0 0
 EOF_FSTAB
 
-# OpenVMM's virtio console appears as /dev/hvc0. Alpine does not create this
-# getty by default.
 # Let login prompt for the username to avoid getty's 100ms input-flush delay.
-if ! "${SUDO[@]}" grep -q '^hvc0:' "$MNT/etc/inittab"; then
-    echo 'hvc0::respawn:/sbin/getty -n 115200 hvc0' |
-        "${SUDO[@]}" tee -a "$MNT/etc/inittab" >/dev/null
-fi
+"${SUDO[@]}" sed -i '/^ttyS0:/d' "$MNT/etc/inittab"
+echo 'ttyS0::respawn:/sbin/getty -L -n 115200 ttyS0' |
+    "${SUDO[@]}" tee -a "$MNT/etc/inittab" >/dev/null
 
 # Set the console root password without putting it in the chroot command line.
 printf 'root:%s\n' "$ROOT_PASSWORD" | "${SUDO[@]}" chroot "$MNT" chpasswd
@@ -255,4 +252,4 @@ echo "  vmlinuz-virt"
 echo "  initramfs-virt"
 echo
 echo "Default console login: root / $ROOT_PASSWORD"
-echo "OpenVMM kernel args: root=/dev/nvme0n1 rootflags=rw console=hvc0"
+echo "OpenVMM kernel args: root=/dev/nvme0n1 rootflags=rw console=ttyS0,115200"

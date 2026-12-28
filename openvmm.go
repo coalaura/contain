@@ -14,6 +14,7 @@ import (
 	"time"
 
 	appconfig "github.com/coalaura/contain/internal/config"
+	imagecreate "github.com/coalaura/contain/internal/create"
 	"github.com/coalaura/contain/internal/image"
 	"github.com/coalaura/contain/internal/mount"
 	"github.com/coalaura/contain/internal/network"
@@ -23,41 +24,6 @@ import (
 	"github.com/coalaura/contain/internal/snapshot"
 	"github.com/coalaura/contain/internal/vmrpc"
 )
-
-const (
-	firmwareVendor  = "OEM"
-	firmwareVersion = "1.0"
-	firmwareDate    = "01/01/2024"
-	systemProduct   = "W420"
-	systemFamily    = "Workstation"
-)
-
-type machineBoot struct {
-	cmdline     string
-	systemUUID  string
-	legacyBlock bool
-}
-
-func guestBoot(machine *appconfig.Machine) (machineBoot, error) {
-	nvme, err := image.HasNVMe(machine.Initrd)
-	if err != nil {
-		return machineBoot{}, fmt.Errorf("inspect initramfs %q for NVMe: %w", machine.Initrd, err)
-	}
-
-	boot := machineBoot{legacyBlock: !nvme}
-
-	if boot.legacyBlock {
-		boot.cmdline = "root=/dev/vda"
-	} else {
-		boot.cmdline = "root=/dev/nvme0n1"
-	}
-
-	// OpenVMM supports type 1 PCI configuration. Avoid probing ECAM for
-	// every hotplug port while keeping ACPI routing and PCI discovery.
-	boot.cmdline += " rootflags=rw console=hvc0 pci=nommconf"
-
-	return boot, nil
-}
 
 func (owner *imageSupervisor) runVM(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, temporary bool) (*sessionlog.Writer, error) {
 	if channelClosed(session.requested) {
@@ -143,8 +109,8 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		return ctx.Err()
 	}
 
-	// Only the initramfs is read in parallel. Join before releasing the
-	// image lock, including on early return from host preparation.
+	// Overlap boot image preparation with host setup. Join before releasing
+	// the image lock, including on early return from host preparation.
 	var (
 		inspect sync.WaitGroup
 		boot    machineBoot
@@ -153,9 +119,18 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	inspect.Go(func() {
 		boot, bootErr = guestBoot(&config.Machine)
+		if bootErr == nil {
+			boot.initrd, bootErr = imagecreate.GuestInitramfs(config.Machine.Directory, config.Machine.Initrd, guestAgentBinary)
+		}
 	})
 
-	defer inspect.Wait()
+	defer func() {
+		inspect.Wait()
+
+		if boot.initrd != "" {
+			result = errors.Join(result, os.Remove(boot.initrd))
+		}
+	}()
 
 	temporaryStorage, err := prepareHostTemporary()
 	if err != nil {
@@ -275,14 +250,6 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	logStartupStep(timer, "Preparing guest environment...")
 
-	helper := bootstrapShare{tag: guestToolsTag}
-	staging := bootstrapShare{tag: "staging"}
-
-	// On startup failure, stop the VM before deleting any still-attached exports.
-	defer func() {
-		result = errors.Join(result, staging.cleanup(), helper.cleanup())
-	}()
-
 	var guestAuth guestCredentials
 
 	// Shared images can receive regular joins even when started with --plain.
@@ -293,27 +260,13 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		}
 	}
 
-	helper.directory, err = prepareGuestHelper(config.Machine.Directory, publicCA, guestAuth, guestMounts)
+	files, err := prepareGuestHelper(publicCA, guestAuth, guestMounts)
 	if err != nil {
 		return err
 	}
 
 	if startupCtx.Err() != nil {
 		return ctx.Err()
-	}
-
-	bootstrap := make([]*bootstrapShare, 0, 2)
-	bootstrap = append(bootstrap, &helper)
-
-	if len(snapshots) > 0 {
-		logStartupStep(timer, "Preparing snapshots...")
-
-		staging.directory, err = snapshot.Prepare(config.Machine.Directory, snapshots)
-		if err != nil {
-			return err
-		}
-
-		bootstrap = append(bootstrap, &staging)
 	}
 
 	inspect.Wait()
@@ -424,7 +377,12 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		imageOwner.rpc = client
 	}
 
-	configuration := vmConfig(boot, sockets, bootstrap, exports, temporary)
+	layout := resolveMachine(&config.Machine, boot, sockets, exports, temporary)
+	configuration, firstBus := vmConfig(&layout)
+
+	if imageOwner != nil {
+		imageOwner.firstBus = firstBus
+	}
 
 	err = client.CallContext(startupCtx, "CreateVM", vmrpc.Bytes(1, configuration))
 	if err != nil {
@@ -435,15 +393,6 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	// waiting for a frontend: later joins can still hotplug during guest boot.
 	if imageOwner != nil && imageOwner.fuse == nil {
 		close(imageOwner.hotplug)
-	}
-
-	// Only dynamically added devices can be removed. Attach while paused so
-	// Linux discovers both exports during its initial PCI scan.
-	for _, share := range bootstrap {
-		err = client.CallContext(startupCtx, "AddPcieDevice", rpcAddShare(share.tag, share.tag, share.directory, true))
-		if err != nil {
-			return startupResult(ctx, startupCtx, fmt.Errorf("attach %s device: %w", share.tag, err))
-		}
 	}
 
 	err = client.CallContext(startupCtx, "ResumeVM", nil)
@@ -476,11 +425,25 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	logStartupStep(timer, "Initializing guest...")
 
-	// Authentication and the helper export are needed to bring up the shutdown
-	// channel. Optional initialization starts only after that channel is ready.
-	err = InitializeGuest(consoleCtx, con, config.Machine.Login)
+	err = loginGuest(consoleCtx, con, config.Machine.Login)
 	if err != nil {
 		return startupError(ctx, exited, &processErr, err)
+	}
+
+	bootstrap, err := listenGuest(sockets.bootstrap)
+	if err != nil {
+		return fmt.Errorf("listen for guest bootstrap: %w", err)
+	}
+
+	defer bootstrap.Close()
+
+	// Bring up the shutdown channel before optional initialization.
+	err = transferGuestData(consoleCtx, bootstrap, files, nil, func() error {
+		return con.bootstrapGuest(consoleCtx)
+	})
+
+	if err != nil {
+		return startupError(ctx, exited, &processErr, fmt.Errorf("prepare guest helpers and shutdown: %w", err))
 	}
 
 	control, err := startTerminalResize(consoleCtx, con, sockets.resize, -1)
@@ -531,16 +494,16 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	if len(snapshots) > 0 {
 		logStartupStep(timer, "Copying snapshots into guest...")
 
-		err = copyGuestSnapshots(startupCtx, con, snapshots)
+		err = transferGuestData(startupCtx, bootstrap, nil, snapshots, func() error {
+			return copyGuestSnapshots(startupCtx, con, snapshots)
+		})
+
 		if err != nil {
 			return startupError(ctx, exited, &processErr, err)
 		}
-
-		err = staging.release(startupCtx, client)
-		if err != nil {
-			return err
-		}
 	}
+
+	bootstrap.Close()
 
 	if channelClosed(session.requested) {
 		return nil
@@ -553,11 +516,6 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		return err
 	}
 
-	err = helper.release(startupCtx, client)
-	if err != nil {
-		return err
-	}
-
 	if channelClosed(session.requested) {
 		return nil
 	}
@@ -565,6 +523,17 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	logStartupStep(timer, "Starting guest services...")
 
 	inspection.Wait()
+
+	var sessions *net.UnixListener
+
+	if imageOwner != nil {
+		sessions, err = listenGuest(sockets.sessions)
+		if err != nil {
+			return fmt.Errorf("listen for guest session broker: %w", err)
+		}
+
+		defer sessions.Close()
+	}
 
 	stopHealth, err := startGuestServices(startupCtx, con, sockets.health, logger, skipCacheStartup)
 	if err != nil {
@@ -587,12 +556,16 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	}
 
 	if imageOwner != nil {
-		broker, err := connectSessionBroker(startupCtx, con, sockets.sessions)
+		broker, err := acceptGuest(startupCtx, sessions)
 		if err != nil {
-			return err
+			return fmt.Errorf("accept guest session broker: %w", err)
 		}
 
+		sessions.Close()
 		defer broker.Close()
+
+		// Startup cleanup no longer needs the boot console.
+		go io.Copy(io.Discard, con.Reader())
 
 		startupComplete = true
 		timer.Done()
@@ -709,7 +682,7 @@ func waitConsoleShutdown(ctx context.Context, processExited, cleaned, requested 
 	case <-processExited:
 	case <-cleaned:
 	case <-requested:
-		// The host shutdown controller owns the deadline even if hvc0 closes early.
+		// The host shutdown controller owns the deadline even if the console closes early.
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
@@ -794,10 +767,7 @@ func machineArgs(machine *appconfig.Machine, address string, boot machineBoot, e
 		"--cmdline", boot.cmdline,
 		"--pcie-root-complex", "rc0",
 		"--pcie-root-port", "rc0:disk",
-		"--pcie-root-port", "rc0:console",
-		"--com1", "none",
-		"--virtio-console", "listen=" + address,
-		"--virtio-console-pcie-port", "console",
+		"--com1", "listen=" + address,
 		"--guest-shutdown-action", "exit",
 	}
 

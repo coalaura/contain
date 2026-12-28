@@ -210,7 +210,7 @@ func ConnectConsole(ctx context.Context, address string, output io.Writer) (*con
 	}
 }
 
-func InitializeGuest(ctx context.Context, con *console, login appconfig.Login) error {
+func loginGuest(ctx context.Context, con *console, login appconfig.Login) error {
 	if login.Username == "" {
 		login.Username = "root"
 	}
@@ -228,7 +228,7 @@ func InitializeGuest(ctx context.Context, con *console, login appconfig.Login) e
 	})
 
 	if err != nil {
-		return fmt.Errorf("wait for guest login prompt (is getty configured on /dev/hvc0?): %w", err)
+		return fmt.Errorf("wait for guest login prompt (is getty configured on the boot console?): %w", err)
 	}
 
 	err = con.sendLine(ctx, login.Username)
@@ -289,11 +289,6 @@ func InitializeGuest(ctx context.Context, con *console, login appconfig.Login) e
 		if state == signalRejected {
 			return errors.New("guest rejected credentials")
 		}
-	}
-
-	err = con.bootstrapGuest(ctx)
-	if err != nil {
-		return fmt.Errorf("prepare guest helpers and shutdown: %w", err)
 	}
 
 	return nil

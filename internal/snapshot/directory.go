@@ -2,11 +2,11 @@ package snapshot
 
 import (
 	"archive/tar"
-	"errors"
+	"io"
 	"os"
 )
 
-func archiveDirectory(source, destination string) error {
+func archiveDirectory(source string, output io.Writer) error {
 	root, err := os.OpenRoot(source)
 	if err != nil {
 		return err
@@ -14,16 +14,13 @@ func archiveDirectory(source, destination string) error {
 
 	defer root.Close()
 
-	output, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	// An archive preserves symlinks without following them or creating host-side links.
+	archive := tar.NewWriter(output)
+
+	err = archive.AddFS(root.FS())
 	if err != nil {
 		return err
 	}
 
-	// An archive preserves symlinks without following them or creating host-side links.
-	archive := tar.NewWriter(output)
-	err = archive.AddFS(root.FS())
-	archiveErr := archive.Close()
-	closeErr := output.Close()
-
-	return errors.Join(err, archiveErr, closeErr)
+	return archive.Close()
 }

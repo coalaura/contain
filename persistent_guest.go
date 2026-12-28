@@ -1,30 +1,18 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
-	"fmt"
-	"io"
+	"net"
 
 	"github.com/coalaura/contain/internal/sessionwire"
 )
 
-func connectSessionBroker(ctx context.Context, con *console, address string) (*console, error) {
-	control, err := ConnectConsole(ctx, address, io.Discard)
-	if err != nil {
-		return nil, fmt.Errorf("connect to guest session broker: %w", err)
-	}
-
-	// Only take over the boot console once startup cleanup no longer needs it.
-	go io.Copy(io.Discard, con.Reader())
-
-	return control, nil
-}
-
-func runSharedGuest(ctx context.Context, control *console, exited <-chan struct{}, processErr *error) error {
+func runSharedGuest(ctx context.Context, control net.Conn, exited <-chan struct{}, processErr *error) error {
 	transportFailed := make(chan error, 1)
 
-	imageOwner.guest = sessionwire.NewTransport(deadlineWriter{conn: control.conn}, func(failure error) {
+	imageOwner.guest = sessionwire.NewTransport(deadlineWriter{conn: control}, func(failure error) {
 		transportFailed <- failure
 		control.Close()
 		session.requestShutdown()
@@ -35,7 +23,7 @@ func runSharedGuest(ctx context.Context, control *console, exited <-chan struct{
 	guestDone := make(chan error, 1)
 
 	go func() {
-		guestDone <- imageOwner.serveGuest(control.Reader())
+		guestDone <- imageOwner.serveGuest(bufio.NewReader(control))
 	}()
 
 	var err error

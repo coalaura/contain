@@ -836,7 +836,7 @@ func NewService(config Config, dns DNSConfig, ca *Authority, credentials *Creden
 		ca:          ca,
 		credentials: credentials,
 		logger:      newNetworkLogger(output),
-		nextPort:    sessionwire.FusePort,
+		nextPort:    sessionwire.LastReservedPort,
 		gateways:    make(map[*Gateway]struct{}),
 	}
 

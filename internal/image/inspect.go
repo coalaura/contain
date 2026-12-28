@@ -13,19 +13,23 @@ import (
 	"github.com/diskfs/go-diskfs/filesystem/ext4"
 )
 
-// Older Alpine images only included virtio_blk in their boot archive. Look
-// for a NUL-terminated cpio filename, not a reference in modules.order.
-func HasNVMe(initrd string) (bool, error) {
+type BootFeatures struct {
+	NVMe bool
+	UART bool
+}
+
+// Older images use an hvc0 getty and may only include virtio_blk.
+func InspectBoot(initrd string) (BootFeatures, error) {
 	file, err := os.Open(initrd)
 	if err != nil {
-		return false, err
+		return BootFeatures{}, err
 	}
 
 	defer file.Close()
 
 	archive, err := gzip.NewReader(file)
 	if err != nil {
-		return false, err
+		return BootFeatures{}, err
 	}
 
 	defer archive.Close()
@@ -35,33 +39,39 @@ func HasNVMe(initrd string) (bool, error) {
 	buffer := make([]byte, 32<<10)
 
 	var (
-		overlap int
-		found   bool
+		overlap  int
+		features BootFeatures
 	)
 
 	for {
 		count, err := limited.Read(buffer[overlap:])
 
 		if limited.N == 0 {
-			return false, errors.New("uncompressed initramfs exceeds 64 MiB inspection limit")
+			return BootFeatures{}, errors.New("uncompressed initramfs exceeds 64 MiB inspection limit")
 		}
 
-		if !found {
+		if !features.NVMe || !features.UART {
 			chunk := buffer[:overlap+count]
-			found = bytes.Contains(chunk, []byte("/nvme.ko.gz\x00")) || bytes.Contains(chunk, []byte("/nvme.ko\x00")) || bytes.Contains(chunk, []byte("/nvme.ko.zst\x00"))
+
+			// A NUL-terminated filename excludes references in modules.order.
+			if !features.NVMe {
+				features.NVMe = bytes.Contains(chunk, []byte("/nvme.ko.gz\x00")) || bytes.Contains(chunk, []byte("/nvme.ko\x00")) || bytes.Contains(chunk, []byte("/nvme.ko.zst\x00"))
+			}
+
+			features.UART = features.UART || bytes.Contains(chunk, []byte("# contain-getty: ttyS0\n"))
 
 			// A filename can straddle two reads. Once found, only gzip's
 			// checksum and the uncompressed size still need verification.
-			overlap = min(len(chunk), len("/nvme.ko.zst\x00")-1)
+			overlap = min(len(chunk), len("# contain-getty: ttyS0\n")-1)
 			copy(buffer, chunk[len(chunk)-overlap:])
 		}
 
 		if errors.Is(err, io.EOF) {
-			return found, nil
+			return features, nil
 		}
 
 		if err != nil {
-			return false, err
+			return BootFeatures{}, err
 		}
 	}
 }

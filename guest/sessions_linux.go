@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -398,17 +399,12 @@ func serveSessionBroker(firstBus int) error {
 		return err
 	}
 
-	control, err := os.OpenFile("/dev/hvc1", os.O_RDWR|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0)
+	control, err := connectGuestVSOCK(sessionwire.BrokerPort, false)
 	if err != nil {
 		return err
 	}
 
 	defer control.Close()
-
-	err = configureSerial(int(control.Fd()))
-	if err != nil {
-		return err
-	}
 
 	manual := claimSessionBuses(firstBus)
 
@@ -436,8 +432,10 @@ func serveSessionBroker(firstBus int) error {
 		}
 	}()
 
+	reader := bufio.NewReader(control)
+
 	for {
-		frame, readErr := sessionwire.Read(control)
+		frame, readErr := sessionwire.Read(reader)
 		if readErr != nil {
 			return readErr
 		}

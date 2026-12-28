@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/coalaura/contain/internal/health"
-	"golang.org/x/sys/unix"
+	"github.com/coalaura/contain/internal/sessionwire"
 )
 
 func runHealthHelper() error {
@@ -29,17 +29,12 @@ func serveHealth(ready *os.File) error {
 		return err
 	}
 
-	control, err := os.OpenFile("/dev/ttyS0", os.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK, 0)
+	control, err := connectGuestVSOCK(sessionwire.HealthPort, false)
 	if err != nil {
 		return err
 	}
 
 	defer control.Close()
-
-	err = configureSerial(int(control.Fd()))
-	if err != nil {
-		return err
-	}
 
 	collector := healthCollector{
 		sample: health.Sample{

@@ -19,11 +19,12 @@ CONFIG
 
 cat > "$target/etc/mkinitfs/contain-init" <<'INIT'
 #!/bin/sh
+# contain-getty: ttyS0
 
 # Accelerate only the plain local root lookup. Alpine still probes the
 # filesystem, mounts root and handles recovery and switch_root.
 nlplug-findfs() {
-	local disk= storage filesystem console
+	local disk= storage filesystem
 	if [ "$#" = 3 ] && [ "$1" = -p ] && [ "$2" = /sbin/mdev ]; then
 		case "$3" in
 			/dev/nvme0n1) disk=nvme ;;
@@ -36,14 +37,11 @@ nlplug-findfs() {
 		storage=$!
 		modprobe -qb ext4 &
 		filesystem=$!
-		modprobe -qab virtio_pci virtio_console &
-		console=$!
-		modprobe -qb virtiofs
-		wait "$console"
+		modprobe -qb virtio_pci
 		wait "$storage"
 		wait "$filesystem"
 
-		if [ -b "$3" ] && [ -c /dev/hvc0 ] && grep -qw ext4 /proc/filesystems && grep -qw virtiofs /proc/filesystems; then
+		if [ -b "$3" ] && [ -c /dev/ttyS0 ] && grep -qw ext4 /proc/filesystems; then
 			return 0
 		fi
 	fi

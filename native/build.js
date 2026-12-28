@@ -18,7 +18,7 @@ if (typeof target !== "string" || process.argv.length > 4 || (process.argv[3] &&
 const upstream = path.join(root, "native", "openvmm"),
 	build = path.join(root, ".build"),
 	source = path.join(build, `openvmm-${targetOS}-amd64`),
-	patch = path.join(root, "native", "openvmm.patch"),
+	patches = path.join(root, "native", "patches"),
 	destination = path.join(root, "internal", "openvmm");
 
 prepareSource();
@@ -42,8 +42,13 @@ function prepareSource() {
 
 	command(["git", "clone", "--quiet", "--no-checkout", upstream, source], root);
 	command(["git", "-c", `core.symlinks=${process.platform !== "win32"}`, "checkout", "--quiet", "--detach", revision[1]], source);
-	command(["git", "apply", "--check", patch], source);
-	command(["git", "apply", patch], source);
+
+	for (const name of fs.readdirSync(patches).filter(name => name.endsWith(".patch")).sort()) {
+		const patch = path.join(patches, name);
+
+		command(["git", "apply", "--check", patch], source);
+		command(["git", "apply", patch], source);
+	}
 
 	fs.copyFileSync(path.join(root, "native", "lib.rs"), path.join(source, "openvmm", "openvmm", "src", "lib.rs"));
 	fs.copyFileSync(path.join(root, "native", "workspace.rs"), path.join(source, "openvmm", "openvmm", "src", "workspace.rs"));

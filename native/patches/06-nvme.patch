@@ -1,0 +1,14 @@
+diff --git a/vm/devices/storage/nvme/src/workers/admin.rs b/vm/devices/storage/nvme/src/workers/admin.rs
+--- a/vm/devices/storage/nvme/src/workers/admin.rs
++++ b/vm/devices/storage/nvme/src/workers/admin.rs
+@@ -746,7 +746,7 @@
+             nn: MAX_NSID,
+             ieee: [0x74, 0xe2, 0x8c], // Microsoft
+-            fr: (*b"v1.00000").into(),
+-            mn: (*b"MSFT NVMe Accelerator v1.0              ").into(),
+-            sn: (*b"SN: 000001          ").into(),
++            fr: (*b"1.0     ").into(),
++            mn: (*b"Generic NVMe SSD                        ").into(),
++            sn: (*b"NVME000000000001    ").into(),
+             aerl: MAX_ASYNC_EVENT_REQUESTS - 1,
+             elpe: ERROR_LOG_PAGE_ENTRIES - 1,

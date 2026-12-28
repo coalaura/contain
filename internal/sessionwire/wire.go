@@ -15,6 +15,10 @@ const (
 	SessionPorts     = 24
 	NetworkPort      = 1024
 	FusePort         = 1025
+	BootstrapPort    = 1026
+	BrokerPort       = 1027
+	HealthPort       = 1028
+	LastReservedPort = HealthPort
 	NetworkHandshake = "CONTAIN1"
 )
 

@@ -1,0 +1,91 @@
+diff --git a/openvmm/openvmm_entry/src/meshworker.rs b/openvmm/openvmm_entry/src/meshworker.rs
+--- a/openvmm/openvmm_entry/src/meshworker.rs
++++ b/openvmm/openvmm_entry/src/meshworker.rs
+@@ -81,5 +81,7 @@ impl VmmMesh {
+         if let Some(mesh) = self.mesh {
+             mesh.shutdown().await;
+         }
++        drop(self.local_host);
++        self._task.await;
+     }
+ }
+diff --git a/openvmm/openvmm_entry/src/ttrpc/mod.rs b/openvmm/openvmm_entry/src/ttrpc/mod.rs
+--- a/openvmm/openvmm_entry/src/ttrpc/mod.rs
++++ b/openvmm/openvmm_entry/src/ttrpc/mod.rs
+@@ -125,7 +125,7 @@
+ use storvsp_resources::ScsiControllerHandle;
+ use storvsp_resources::ScsiControllerRequest;
+ use storvsp_resources::ScsiDeviceAndPath;
+-use unicycle::FuturesUnordered;
++use futures::stream::FuturesUnordered;
+ use unix_socket::UnixListener;
+ use virtio_resources::VirtioPciDeviceHandle;
+ use vm_manifest_builder::VmManifestBuilder;
+@@ -449,6 +449,7 @@ async fn run(
+             }
+         });
+ 
++        let mut exit_code = 0;
+         let quit = loop {
+             // Take the controller events receiver out of self so it can be
+             // polled in the select without borrowing self.
+@@ -530,9 +531,8 @@ enum Action {
+                 }
+                 Action::ControllerEvent(Some(event)) => {
+                     if let Some(code) = self.handle_controller_event(event) {
+-                        // Like the CLI exit path, do not wait for parked VM
+-                        // workers or in-flight RPCs to finish teardown.
+-                        return Ok(code);
++                        exit_code = code;
++                        break false;
+                     }
+                 }
+                 Action::ControllerEvent(None) => {} // handled above
+@@ -547,6 +547,14 @@ enum Action {
+         };
+ 
++        // Release device RPC senders before waiting for the controller to stop.
++        for task in std::mem::take(&mut self.rpc_tasks) {
++            task.cancel().await;
++        }
++        if let Some(vm) = self.vm.take() {
++            let _ = Arc::try_unwrap(vm).ok().expect("no more VM references");
++        }
++
+         // If the controller is still alive (non-Quit exit), shut it down.
+         if !quit {
+             if let Some(controller) = self.vm_controller.take() {
+                 controller.send(VmControllerRpc::Quit);
+@@ -564,11 +572,6 @@ enum Action {
+-        // Drain any remaining RPCs.
+-        while self.rpc_tasks.next().await.is_some() {}
+-        if let Some(vm) = self.vm.take() {
+-            let _ = Arc::try_unwrap(vm).ok().expect("no more VM references");
+-        }
+         drop(cancel_send);
+         server_task.await?;
+-        Ok(0)
++        Ok(exit_code)
+     }
+ 
+     fn start_rpc<F, R>(
+diff --git a/openvmm/openvmm_entry/src/vm_controller.rs b/openvmm/openvmm_entry/src/vm_controller.rs
+--- a/openvmm/openvmm_entry/src/vm_controller.rs
++++ b/openvmm/openvmm_entry/src/vm_controller.rs
+@@ -298,14 +298,12 @@ enum Event {
+                     let action = action_for(&reason, &self.guest_power_actions);
+                     match action {
+                         GuestPowerAction::Exit(code) => {
+-                            // The VM worker's teardown deadlocks once the guest vCPUs
+-                            // are parked, so don't stop it here; signal the runner to
+-                            // exit instead.
++                            // The runner must release its device RPC senders before
++                            // requesting Quit and joining the controller.
+                             tracing::info!(exit_code = code, "requesting exit on guest halt");
+                             event_send.send(VmControllerEvent::ExitRequested {
+                                 code: i32::from(code),
+                             });
+-                            return;
+                         }
+                         GuestPowerAction::Reset => {
+                             // Reboot the VM in place.

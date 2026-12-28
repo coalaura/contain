@@ -127,7 +127,7 @@ snapshots: []
 
 The VM selects its filesystem transport at startup. For example, run `contain --fs fuse` or `contain --temporary --fs fuse` with an existing image. To switch a persistent VM, end its sessions and start it again with the new setting. Joining sessions must select the same transport.
 
-The setting applies to the workspace, additional mounts, writable overrides, `/shared` and host-backed `/tmp`. Host edits are visible in the guest, and guest writes to writable mounts update the host. Bootstrap files (`system-tools`) and snapshot staging (`staging`) use read-only VirtIO-FS shares that detach after setup.
+The setting applies to the workspace, additional mounts, writable overrides, `/shared` and host-backed `/tmp`. Host edits are visible in the guest, and guest writes to writable mounts update the host. Contain adds its guest agent to a temporary copy of the initramfs and streams configuration and snapshots over VSOCK.
 
 ### Temporary storage
 
@@ -368,7 +368,7 @@ Host OpenCode does not share Contain's refresh lock: avoid concurrent refreshes 
 
 Images live in `~/.local/contain/images/<name>/`. Select one with `--image NAME` (`-i`), also available on create, resize, repair and clean. Names use ASCII letters/digits, hyphens and underscores, starting with a letter/digit. The old `machine.source` setting is ignored; move existing images into this managed layout.
 
-Updating Contain applies host startup, PCI probing, guest service and CA bundle changes to existing images. Contain still boots older images without an NVMe driver using VirtIO block. It does not migrate the boot files or OpenRC configuration. Create a new image to get the current initramfs, parallel OpenRC startup and parallel driver discovery with `hwdrivers` fallback.
+Updating Contain applies host startup, PCI probing, guest service and CA bundle changes to existing images. Contain retains the `hvc0` console for older images and uses VirtIO block if their initramfs lacks NVMe support. It does not migrate the boot files or OpenRC configuration. Create a new image to get the `ttyS0` serial console, current initramfs, parallel OpenRC startup and parallel driver discovery with `hwdrivers` fallback.
 
 ```sh
 contain create                       # default alpine image, 16 GiB
@@ -412,9 +412,9 @@ The image supervisor holds an exclusive image lock for the entire VM lifetime. P
 
 On Linux, run `./setup-deps.sh` then `./build-alpine.sh` from `alpine/`; optionally run `./prepare-vm.sh` to preinstall tools. Move the resulting `alpine/build/` directory into `~/.local/contain/images/<name>/`. Required files are `disk.raw`, `vmlinuz-virt` and `initramfs-virt`; these names are used for every kernel choice.
 
-Persistent and temporary sessions require OpenVMM's ttrpc VM creation and PCIe device add/remove RPCs. The guest needs Bash, an IPv6-capable `ip` and kernel support for TUN, virtio-vsock and VirtIO-FS. Even with `fuse`, bootstrap and snapshot staging use VirtIO-FS. To detach these shares, the guest must expose `tag` and `device` entries under `/sys/fs/virtiofs/*/` and a writable `remove` file on the parent PCI device. Selecting `fuse` also requires guest FUSE support and `/dev/fuse`.
+Persistent and temporary sessions require OpenVMM's ttrpc VM creation RPC. The guest needs Bash, an IPv6-capable `ip` and kernel support for TUN and virtio-vsock. Select `fuse` for guests with FUSE support and `/dev/fuse`, or `virtiofs` for guests with VirtIO-FS support.
 
-Persistent sessions additionally require mount/PID/IPC/UTS/network namespaces, private devpts and recursive `mount_setattr` support. With `virtiofs`, they also require guest PCIe hotplug for live mounts.
+Persistent sessions additionally require mount/PID/IPC/UTS/network namespaces, private devpts and recursive `mount_setattr` support. With `virtiofs`, they also require OpenVMM's PCIe device add/remove RPCs and guest PCIe hotplug for live mounts. The guest must expose `tag` and `device` entries under `/sys/fs/virtiofs/*/` and a writable `remove` file on the parent PCI device.
 
 ## Session lifecycle and logging
 
@@ -490,7 +490,7 @@ Each log retains a current `.log` and previous `.1.log`, rotating at `logs.max_s
 | Windows  | OpenVMM runs inside the console-independent supervisor, so its VM threads end with that process. The supervisor joins a kill-on-close Job. Launchers whose inherited Jobs prohibit breakaway are rejected; use a launcher that permits breakaway. |
 | Linux    | OpenVMM runs inside the supervisor in a separate session, so its VM threads end with that process. Killing the whole login/user cgroup can also kill the supervisor.                                                                              |
 
-A killed supervisor, host crash, power loss or unresponsive guest can prevent graceful shutdown and require `contain repair`. The OS releases process-owned sockets and locks but cannot run filesystem cleanup: helper/snapshot exports and Linux socket directories may remain. Remove known leftovers only after confirming the session and VM have stopped; do not remove image lock files. A killed frontend can leave a surviving terminal in raw mode. These safeguards apply to normal sessions, not provisioning/recovery commands.
+A killed supervisor, host crash, power loss or unresponsive guest can prevent graceful shutdown and require `contain repair`. The OS releases process-owned sockets and locks but cannot run filesystem cleanup: temporary initramfs copies and Linux socket directories may remain. Remove known leftovers only after confirming the session and VM have stopped; do not remove image lock files. A killed frontend can leave a surviving terminal in raw mode. These safeguards apply to normal sessions, not provisioning/recovery commands.
 
 ## Building from source
 
@@ -505,4 +505,4 @@ builder build go linux --cgo --dyn --gnu --compat --no-gen --output contain
 
 For Windows, install the Rust target with `rustup target add x86_64-pc-windows-gnu`, run `bun native/build.js windows`, then `builder build go windows --cgo --compat --no-gen --output contain.exe`. CGO selects the embedded engine without an additional build tag. Non-CGO builds support commands that do not start a VM.
 
-The `native/openvmm` submodule pins the upstream commit. To update it, select a newer passing commit from [OpenVMM CI](https://github.com/microsoft/openvmm/actions/workflows/openvmm-ci.yaml?query=is%3Asuccess+branch%3Amain), check it out in the submodule and stage the updated gitlink. `native/build.js` builds a disposable checkout under `.build/`, checks and applies `native/openvmm.patch`, and adds the bridge sources. It leaves the submodule pristine and fails if the patch no longer applies. `bun native/build.js linux --prepare` checks source preparation without compiling Rust.
+The `native/openvmm` submodule pins the upstream commit. To update it, select a newer passing commit from [OpenVMM CI](https://github.com/microsoft/openvmm/actions/workflows/openvmm-ci.yaml?query=is%3Asuccess+branch%3Amain), check it out in the submodule and stage the updated gitlink. `native/build.js` builds a disposable checkout under `.build/`, checks and applies `native/patches/*.patch` in filename order, and adds the bridge sources. It leaves the submodule pristine and reports the first incompatible patch. `bun native/build.js linux --prepare` checks source preparation without compiling Rust.

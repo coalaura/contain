@@ -131,9 +131,9 @@ iface lo inet loopback
 NETWORK
 
 printf '/dev/nvme0n1 / ext4 rw,relatime 0 0\n' > /etc/fstab
-# Only hvc0 is connected. Let login prompt to avoid getty's input-flush delay.
-sed -i '/^tty[1-6]::respawn:/d' /etc/inittab
-printf '\nhvc0::respawn:/sbin/getty -n 115200 hvc0\n' >> /etc/inittab
+# Let login prompt to avoid getty's input-flush delay.
+sed -i '/^tty[1-6]::respawn:/d; /^ttyS0:/d' /etc/inittab
+printf '\nttyS0::respawn:/sbin/getty -L -n 115200 ttyS0\n' >> /etc/inittab
 printf 'root:alpine\n' | chpasswd
 sed -i 's|^\(root:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:\).*|\1/bin/bash|' /etc/passwd
 

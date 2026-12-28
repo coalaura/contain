@@ -1,0 +1,103 @@
+diff --git a/openvmm/openvmm_core/src/worker/dispatch.rs b/openvmm/openvmm_core/src/worker/dispatch.rs
+--- a/openvmm/openvmm_core/src/worker/dispatch.rs
++++ b/openvmm/openvmm_core/src/worker/dispatch.rs
+@@ -3535,6 +3535,12 @@
+                     |gpa| {
+-                        let tables = acpi_builder.build_acpi_tables_with_pcie_hotplug(
++                        let tables = acpi_builder.build_acpi_tables_with_oem(
+                             gpa,
+                             &pcie_hotplug_slots,
++                            Some(acpi::builder::OemInfo {
++                                oem_id: *b"OEM   ",
++                                oem_tableid: *b"DESKTOP ",
++                                creator_id: *b"OEM ",
++                                ..vmm_core::acpi_builder::OEM_INFO
++                            }),
+                             |dsdt| {
+                                 add_devices_to_dsdt_x64(
+diff --git a/vm/acpi/src/dsdt.rs b/vm/acpi/src/dsdt.rs
+--- a/vm/acpi/src/dsdt.rs
++++ b/vm/acpi/src/dsdt.rs
+@@ -107,4 +107,9 @@ impl Dsdt {
+     }
+
++    pub fn set_oem(&mut self, oem: &crate::builder::OemInfo) {
++        self.description_header.oem_id = oem.oem_id;
++        self.description_header.creator_id = u32::from_le_bytes(oem.creator_id);
++    }
++
+     pub fn to_bytes(&self) -> Vec<u8> {
+         let mut byte_stream = Vec::new();
+diff --git a/vm/acpi/src/ssdt.rs b/vm/acpi/src/ssdt.rs
+--- a/vm/acpi/src/ssdt.rs
++++ b/vm/acpi/src/ssdt.rs
+@@ -111,4 +111,9 @@ impl Ssdt {
+     }
+
++    pub fn set_oem(&mut self, oem: &crate::builder::OemInfo) {
++        self.description_header.oem_id = oem.oem_id;
++        self.description_header.creator_id = u32::from_le_bytes(oem.creator_id);
++    }
++
+     pub fn to_bytes(&self) -> Vec<u8> {
+         let mut byte_stream = Vec::new();
+diff --git a/vmm_core/src/acpi_builder.rs b/vmm_core/src/acpi_builder.rs
+--- a/vmm_core/src/acpi_builder.rs
++++ b/vmm_core/src/acpi_builder.rs
+@@ -290,5 +290,16 @@ pub fn build_pcie_acpi_tables_with_hotplug(
+     slots: &[PcieHotplugSlot],
+ ) -> Result<BuiltPcieAcpiTables, PcieAcpiBuildError> {
++    build_pcie_acpi_tables_with_oem(pcie_host_bridges, slots, None)
++}
++
++fn build_pcie_acpi_tables_with_oem(
++    pcie_host_bridges: &[PcieHostBridge],
++    slots: &[PcieHotplugSlot],
++    oem: Option<acpi::builder::OemInfo>,
++) -> Result<BuiltPcieAcpiTables, PcieAcpiBuildError> {
+     let mut ssdt = Ssdt::new();
++    if let Some(oem) = oem {
++        ssdt.set_oem(&oem);
++    }
+     let mut cedt = Cedt::new();
+     let mut has_cedt_entries = false;
+@@ -1211,5 +1222,21 @@
+         F: FnOnce(&mut dsdt::Dsdt),
+     {
++        self.build_acpi_tables_with_oem(gpa, slots, None, add_devices_to_dsdt)
++    }
++
++    pub fn build_acpi_tables_with_oem<F>(
++        &self,
++        gpa: u64,
++        slots: &[PcieHotplugSlot],
++        oem: Option<acpi::builder::OemInfo>,
++        add_devices_to_dsdt: F,
++    ) -> BuiltAcpiTables
++    where
++        F: FnOnce(&mut dsdt::Dsdt),
++    {
+         let mut dsdt_data = dsdt::Dsdt::new();
++        if let Some(oem) = oem {
++            dsdt_data.set_oem(&oem);
++        }
+         // Name(\_S0, Package(2){0, 0})
+         dsdt_data.add_object(&dsdt::NamedObject::new(
+@@ -1244,3 +1271,3 @@
+-        self.build_acpi_tables_inner(gpa, &dsdt_data.to_bytes(), slots)
++        self.build_acpi_tables_inner(gpa, &dsdt_data.to_bytes(), slots, oem)
+     }
+
+@@ -1251,5 +1278,6 @@
+         slots: &[PcieHotplugSlot],
++        oem: Option<acpi::builder::OemInfo>,
+     ) -> BuiltAcpiTables {
+-        let mut b = acpi::builder::Builder::new(gpa + 0x1000, OEM_INFO);
++        let mut b = acpi::builder::Builder::new(gpa + 0x1000, oem.unwrap_or(OEM_INFO));
+
+         let dsdt = b.append_raw(dsdt);
+@@ -1403,3 +1431,3 @@
+-            let pcie_tables = build_pcie_acpi_tables_with_hotplug(self.pcie_host_bridges, slots)
++            let pcie_tables = build_pcie_acpi_tables_with_oem(self.pcie_host_bridges, slots, oem)
+                 .expect("PCIe ACPI table build should not fail");
+             b.append_raw(&pcie_tables.ssdt);

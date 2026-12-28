@@ -1,34 +1,36 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
-	"os"
-	"path/filepath"
+	"net"
 	"time"
 
 	"github.com/coalaura/contain/internal/cache"
 	"github.com/coalaura/contain/internal/sessionwire"
+	"github.com/coalaura/contain/internal/snapshot"
 )
 
 const (
-	guestToolsTag      = "system-tools"
 	guestAgentCommand  = "/run/initdc"
-	guestHelperCommand = "mkdir -p /run/contain-guest && mount -t virtiofs -o ro " + guestToolsTag + " /run/contain-guest && cp /run/contain-guest/cache.json /run/contain-cache.json && cp /run/contain-guest/tmp.json /run/contain-tmp.json && cp /run/contain-guest/guest-agent " + guestAgentCommand + " && chmod 700 " + guestAgentCommand
-	guestHelperCleanup = "umount /run/contain-guest && rmdir /run/contain-guest && " + guestAgentCommand + " --session-detach " + guestToolsTag
+	guestHelperCommand = "mv /dev/contain-agent /run/initdc && chmod 700 /run/initdc && mkdir -m 700 /run/contain-guest && (set -o pipefail; /run/initdc --receive | tar -xf - -C /run/contain-guest) && mv /run/contain-guest/cache.json /run/contain-cache.json && mv /run/contain-guest/tmp.json /run/contain-tmp.json"
+	guestHelperCleanup = "rm -rf /run/contain-guest"
 )
 
 type guestFile struct {
 	name    string
 	content []byte
-	mode    fs.FileMode
+	mode    int64
 }
+
+type guestFiles []guestFile
 
 //go:embed network_guest.sh
 var guestNetworkScript []byte
@@ -40,6 +42,95 @@ var guestSnapshotScript []byte
 
 //go:embed guest/guest-agent
 var guestAgentBinary []byte
+
+func (files guestFiles) stream(output io.Writer) error {
+	archive := tar.NewWriter(output)
+
+	for _, file := range files {
+		if file.content == nil {
+			continue
+		}
+
+		header := tar.Header{Name: file.name, Size: int64(len(file.content)), Mode: file.mode}
+
+		err := archive.WriteHeader(&header)
+		if err != nil {
+			return err
+		}
+
+		_, err = archive.Write(file.content)
+		if err != nil {
+			return err
+		}
+	}
+
+	return archive.Close()
+}
+
+func transferGuestData(ctx context.Context, listener *net.UnixListener, files guestFiles, snapshots []snapshot.Snapshot, command func() error) error {
+	transfer, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	stop := context.AfterFunc(transfer, func() {
+		listener.Close()
+	})
+
+	defer stop()
+
+	done := make(chan error, 1)
+
+	go func() {
+		if files != nil {
+			done <- sendGuestData(transfer, listener, files.stream)
+
+			return
+		}
+
+		for index := range snapshots {
+			item := &snapshots[index]
+
+			err := sendGuestData(transfer, listener, item.Stream)
+			if err != nil {
+				done <- fmt.Errorf("snapshot %q: %w", item.HostPath, err)
+
+				return
+			}
+		}
+
+		done <- nil
+	}()
+
+	err := command()
+	if err != nil {
+		cancel()
+	}
+
+	return errors.Join(err, <-done)
+}
+
+func sendGuestData(ctx context.Context, listener *net.UnixListener, stream func(io.Writer) error) error {
+	// Each invocation of --receive connects once. Bound the wait separately
+	// from the transfer so large snapshots can keep making progress.
+	err := listener.SetDeadline(time.Now().Add(30 * time.Second))
+	if err != nil {
+		return err
+	}
+
+	socket, err := listener.AcceptUnix()
+	if err != nil {
+		return err
+	}
+
+	defer socket.Close()
+
+	stop := context.AfterFunc(ctx, func() {
+		socket.Close()
+	})
+
+	defer stop()
+
+	return sessionwire.SendBootstrap(socket, stream)
+}
 
 func initializeGuestNetwork(ctx context.Context, con *console, credentials guestCredentials) error {
 	mode := config.Machine.Network.Mode
@@ -79,10 +170,12 @@ func startGuestServices(ctx context.Context, con *console, address string, logge
 	command := guestAgentCommand + " --services"
 	timeout := 30 * time.Second
 
-	control, err := ConnectConsole(ctx, address, io.Discard)
+	listener, err := listenGuest(address)
 	if err != nil {
 		logger.Warn("health_unavailable", "error", err)
 	} else {
+		defer listener.Close()
+
 		command += " health"
 	}
 
@@ -103,21 +196,22 @@ func startGuestServices(ctx context.Context, con *console, address string, logge
 
 	output, err := con.runShellOutputTimeout(ctx, command, timeout)
 	if err != nil {
-		if control != nil {
-			control.Close()
-		}
-
 		return nil, fmt.Errorf("start guest services: %w", err)
 	}
 
-	if control == nil {
+	if listener == nil {
 		return func() {}, nil
 	}
 
 	if bytes.Contains(output, []byte("CONTAIN_HEALTH_ERROR:")) {
-		control.Close()
-
 		logger.Warn("health_unavailable", "error", string(output))
+
+		return func() {}, nil
+	}
+
+	control, err := acceptGuest(ctx, listener)
+	if err != nil {
+		logger.Warn("health_unavailable", "error", err)
 
 		return func() {}, nil
 	}
@@ -125,24 +219,35 @@ func startGuestServices(ctx context.Context, con *console, address string, logge
 	return startGuestHealth(ctx, control, logger), nil
 }
 
-func prepareGuestHelper(imageDirectory string, publicCA []byte, credentials guestCredentials, mounts []sessionwire.Mount) (string, error) {
+func listenGuest(address string) (*net.UnixListener, error) {
+	return net.ListenUnix("unix", &net.UnixAddr{Name: address, Net: "unix"})
+}
+
+func acceptGuest(ctx context.Context, listener *net.UnixListener) (*net.UnixConn, error) {
+	stop := context.AfterFunc(ctx, func() {
+		listener.Close()
+	})
+
+	defer stop()
+
+	// Service readiness follows connect, so the socket should already be queued.
+	listener.SetDeadline(time.Now().Add(5 * time.Second))
+
+	return listener.AcceptUnix()
+}
+
+func prepareGuestHelper(publicCA []byte, credentials guestCredentials, mounts []sessionwire.Mount) (guestFiles, error) {
 	cacheConfig, err := json.Marshal(config.Machine.Cache)
 	if err != nil {
-		return "", fmt.Errorf("encode cache policy: %w", err)
+		return nil, fmt.Errorf("encode cache policy: %w", err)
 	}
 
 	tmpConfig, err := json.Marshal(sessionwire.Frame{Tmp: guestTemporaryPolicy(), Mounts: mounts})
 	if err != nil {
-		return "", fmt.Errorf("encode temporary storage policy: %w", err)
+		return nil, fmt.Errorf("encode temporary storage policy: %w", err)
 	}
 
-	directory, err := os.MkdirTemp(imageDirectory, "contain-guest-*")
-	if err != nil {
-		return "", fmt.Errorf("create guest helper directory: %w", err)
-	}
-
-	files := [...]guestFile{
-		{name: "guest-agent", content: guestAgentBinary, mode: 0600},
+	files := guestFiles{
 		{name: "contain.crt", content: publicCA, mode: 0644},
 		{name: "credentials.sh", content: guestCredentialsScript, mode: 0600},
 		{name: "auth-import.json", content: credentials.imports, mode: 0600},
@@ -155,18 +260,5 @@ func prepareGuestHelper(imageDirectory string, publicCA []byte, credentials gues
 		{name: "tmp.json", content: tmpConfig, mode: 0600},
 	}
 
-	for _, file := range files {
-		if file.content == nil {
-			continue
-		}
-
-		err = os.WriteFile(filepath.Join(directory, file.name), file.content, file.mode)
-		if err != nil {
-			os.RemoveAll(directory)
-
-			return "", fmt.Errorf("write guest helper file %s: %w", file.name, err)
-		}
-	}
-
-	return directory, nil
+	return files, nil
 }

@@ -1,6 +1,7 @@
 package create
 
 import (
+	"bytes"
 	"compress/gzip"
 	_ "embed"
 	"fmt"
@@ -9,6 +10,17 @@ import (
 	"strconv"
 	"strings"
 )
+
+// devtmpfs survives Alpine's switch_root. Keep only the executable there
+// until login; configuration and credentials arrive over the guest socket.
+const guestStart = `#!/bin/busybox sh
+set -eu
+/bin/busybox mkdir -p /dev
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+/bin/busybox cp /contain-agent /dev/contain-agent
+/bin/busybox umount /dev
+exec /init "$@"
+`
 
 type initramfsEntry struct {
 	name string
@@ -24,6 +36,62 @@ var bootScript string
 
 //go:embed tools.sh
 var toolsScript string
+
+func GuestInitramfs(directory, path string, agent []byte) (string, error) {
+	input, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+
+	defer input.Close()
+
+	output, err := os.CreateTemp(directory, "initramfs-*")
+	if err != nil {
+		return "", err
+	}
+
+	err = writeGuestInitramfs(output, input, agent)
+	closeErr := output.Close()
+
+	if err == nil {
+		err = closeErr
+	}
+
+	if err != nil {
+		os.Remove(output.Name())
+
+		return "", err
+	}
+
+	return output.Name(), nil
+}
+
+func writeGuestInitramfs(output, input *os.File, agent []byte) error {
+	size, err := io.Copy(output, input)
+	if err != nil {
+		return err
+	}
+
+	// Linux accepts an aligned, uncompressed newc archive after the gzip stream.
+	var padding [4]byte
+
+	_, err = output.Write(padding[:(-size)&3])
+	if err != nil {
+		return err
+	}
+
+	err = writeInitramfsEntry(output, "contain-start", 0100700, guestStart)
+	if err != nil {
+		return err
+	}
+
+	err = writeInitramfsFile(output, "contain-agent", 0100700, int64(len(agent)), bytes.NewReader(agent))
+	if err != nil {
+		return err
+	}
+
+	return writeInitramfsEntry(output, "TRAILER!!!", 0, "")
+}
 
 func AppendInstaller(path, repository, marker string, install Installation, publicCA []byte) error {
 	files, err := installerFiles(repository, marker, install, publicCA)
@@ -129,9 +197,13 @@ func writeInitramfsFile(output io.Writer, name string, mode uint32, size int64, 
 		return err
 	}
 
-	_, err = io.CopyN(output, data, size)
+	written, err := io.Copy(output, data)
 	if err != nil {
 		return err
+	}
+
+	if written != size {
+		return io.ErrUnexpectedEOF
 	}
 
 	_, err = output.Write(padding[:(-size)&3])

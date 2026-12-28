@@ -11,13 +11,13 @@ import (
 	"github.com/coalaura/contain/internal/health"
 )
 
-func startGuestHealth(ctx context.Context, control *console, logger *slog.Logger) func() {
+func startGuestHealth(ctx context.Context, control consoleConn, logger *slog.Logger) func() {
 	monitorCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 
 	go func() {
 		defer close(done)
-		monitorGuestHealth(monitorCtx, control.conn, logger)
+		monitorGuestHealth(monitorCtx, control, logger)
 	}()
 
 	return func() {

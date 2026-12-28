@@ -137,7 +137,7 @@ func repairDisk(ctx context.Context, directory, disk string, yes bool, output io
 
 	defer cleanup()
 
-	boot := machineBoot{cmdline: "console=hvc0 rdinit=/contain-repair.sh", systemUUID: image.RecoveryUUID(disk)}
+	boot := machineBoot{cmdline: uartConsole + " rdinit=/contain-repair.sh", systemUUID: image.RecoveryUUID(disk)}
 
 	args, err := machineArgs(&machine, address, boot, 4)
 	if err != nil {

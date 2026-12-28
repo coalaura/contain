@@ -1,0 +1,23 @@
+diff --git a/vm/loader/src/smbios.rs b/vm/loader/src/smbios.rs
+--- a/vm/loader/src/smbios.rs
++++ b/vm/loader/src/smbios.rs
+@@ -159,8 +159,5 @@
+             bios_size: 0,
+             characteristics: spec::BIOS_CHARACTERISTICS_PCI_SUPPORTED.into(),
+-            characteristics_ext: [
+-                spec::BIOS_CHARACTERISTICS_EXT1_ACPI,
+-                spec::BIOS_CHARACTERISTICS_EXT2_VM,
+-            ],
++            characteristics_ext: [spec::BIOS_CHARACTERISTICS_EXT1_ACPI, 0],
+             bios_major: tables.bios.major,
+             bios_minor: tables.bios.minor,
+diff --git a/vm/loader/src/smbios/spec.rs b/vm/loader/src/smbios/spec.rs
+--- a/vm/loader/src/smbios/spec.rs
++++ b/vm/loader/src/smbios/spec.rs
+@@ -103,6 +103,4 @@
+ /// Type 0 BIOS characteristics extension byte 1: ACPI supported (bit 0).
+ pub const BIOS_CHARACTERISTICS_EXT1_ACPI: u8 = 1 << 0;
+-/// Type 0 BIOS characteristics extension byte 2: virtual machine (bit 4).
+-pub const BIOS_CHARACTERISTICS_EXT2_VM: u8 = 1 << 4;
+ /// Type 1 wake-up type: power switch.
+ pub const WAKE_UP_TYPE_POWER_SWITCH: u8 = 0x06;

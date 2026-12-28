@@ -1,12 +1,8 @@
-set -eu
+set -euo pipefail
 umask 077
 
 cleanup() {
 	[ -z "$temporary" ] || rm -rf -- "$temporary"
-	if [ "$mounted" = yes ]; then
-		umount "$staging" || return
-	fi
-	rmdir "$staging"
 }
 
 check_destination() {
@@ -46,14 +42,9 @@ check_destination() {
 	done < /proc/self/mountinfo
 }
 
-staging=$(mktemp -d /run/contain-snapshots.XXXXXX)
-mounted=no
 temporary=
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-mount -t virtiofs -o ro staging "$staging"
-mounted=yes
-index=0
 
 while [ "$#" -gt 0 ]; do
 	kind=$1
@@ -65,20 +56,15 @@ while [ "$#" -gt 0 ]; do
 	mkdir -p -- "$parent"
 	if [ "$kind" = directory ]; then
 		temporary=$(mktemp -d "$parent/.contain-snapshot.XXXXXX")
-		tar -xf "$staging/$index" -C "$temporary" --no-same-owner --no-same-permissions
+		/run/initdc --receive | tar -xf - -C "$temporary" --no-same-owner --no-same-permissions
 		# Extract successfully before removing the old tree; never merge stale guest files.
 		rm -rf -- "$target"
 	else
 		# Replace the directory entry, rather than modifying a possibly hard-linked inode.
 		temporary=$(mktemp "$parent/.contain-snapshot.XXXXXX")
-		cat "$staging/$index" > "$temporary"
+		/run/initdc --receive > "$temporary"
 		chmod 600 "$temporary"
 	fi
 	mv -fT -- "$temporary" "$target"
 	temporary=
-	index=$((index + 1))
 done
-
-umount "$staging"
-mounted=no
-/run/initdc --session-detach staging

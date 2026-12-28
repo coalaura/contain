@@ -27,7 +27,7 @@ func installAlpine(ctx context.Context, machine *appconfig.Machine, modloop, mar
 		return err
 	}
 
-	boot := machineBoot{cmdline: "console=hvc0 rdinit=/contain-install.sh", systemUUID: identity}
+	boot := machineBoot{cmdline: uartConsole + " rdinit=/contain-install.sh", systemUUID: identity}
 
 	args, err := machineArgs(machine, address, boot, 10)
 	if err != nil {
