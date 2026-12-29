@@ -207,7 +207,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		}
 	}()
 
-	sockets, err := newVMSockets(service, temporary)
+	sockets, err := newVMSockets(&config.Machine, service, temporary)
 	if err != nil {
 		return err
 	}
@@ -766,41 +766,67 @@ func waitGuestShutdown(ctx context.Context, disconnected <-chan struct{}, fuseDi
 	}
 }
 
-func machineArgs(machine *appconfig.Machine, address string, boot machineBoot, extra int) ([]string, error) {
+func maintenanceArgs(machine *appconfig.Machine, address string, boot machineBoot, exportDirectory, modloop string) ([]string, error) {
+	layout := baseMachine(machine, boot)
+
 	// exec.Command quotes OS arguments. OpenVMM's compound values have no
 	// escaping syntax, so reject delimiters that would change their meaning.
-	if strings.ContainsAny(machine.Disk, ",;\x00") || !balancedBrackets(machine.Disk) {
-		return nil, fmt.Errorf("OpenVMM cannot represent disk path %q: commas, semicolons, NUL and unbalanced brackets are unsupported", machine.Disk)
+	if strings.ContainsAny(layout.disk, ",;\x00") || !balancedBrackets(layout.disk) {
+		return nil, fmt.Errorf("OpenVMM cannot represent disk path %q: commas, semicolons, NUL and unbalanced brackets are unsupported", layout.disk)
 	}
 
 	if strings.ContainsAny(address, ",=\x00") {
 		return nil, fmt.Errorf("OpenVMM cannot represent console path %q: commas, equals signs and NUL are unsupported", address)
 	}
 
-	system := "type=1,manufacturer=" + firmwareVendor + ",product=" + systemProduct + ",version=" + firmwareVersion + ",family=" + systemFamily + ",uuid=" + boot.systemUUID
-	disk := "file:" + machine.Disk
+	if strings.ContainsAny(modloop, ",;\x00") || !balancedBrackets(modloop) {
+		return nil, fmt.Errorf("OpenVMM cannot represent modloop path %q: commas, semicolons, NUL and unbalanced brackets are unsupported", modloop)
+	}
+
+	if strings.ContainsAny(exportDirectory, ",\x00") {
+		return nil, fmt.Errorf("OpenVMM cannot represent export path %q: commas and NUL are unsupported", exportDirectory)
+	}
+
+	system := "type=1,manufacturer=" + firmwareVendor + ",product=" + systemProduct + ",version=" + firmwareVersion + ",family=" + systemFamily + ",uuid=" + layout.boot.systemUUID
+	disk := "file:" + layout.disk
 
 	baseArgs := []string{
-		"--smbios", "type=0,vendor=" + firmwareVendor + ",version=" + firmwareVersion + ",date=" + firmwareDate + ",release=1.0",
+		"--smbios", "type=0,vendor=" + firmwareVendor + ",version=" + firmwareVersion + ",date=" + firmwareDate + ",release=" + firmwareVersion,
 		"--smbios", system,
-		"--processors", strconv.Itoa(machine.Processors),
-		"--memory", fmt.Sprintf("%dG", machine.Memory),
-		"--kernel", machine.Kernel,
-		"--initrd", machine.Initrd,
-		"--cmdline", boot.cmdline,
-		"--pcie-root-complex", "rc0",
-		"--pcie-root-port", "rc0:disk",
-		"--com1", "listen=" + address,
+		"--processors", strconv.FormatUint(layout.processors, 10),
+		"--memory", strconv.FormatUint(layout.memoryMiB, 10) + "M",
+		"--kernel", layout.kernel,
+		"--initrd", layout.boot.initrd,
+		"--cmdline", layout.boot.cmdline,
+		"--pcie-root-complex", pcieRootArgs,
+		"--pcie-root-port", pcieRootName + ":" + diskPort,
+		"--com" + strconv.Itoa(consolePort+1), "listen=" + address,
 		"--guest-shutdown-action", "exit",
 	}
 
-	args := make([]string, 0, len(baseArgs)+4+extra)
+	extra := 8
+
+	if exportDirectory != "" {
+		extra += 4
+	}
+
+	if modloop != "" {
+		extra += 2
+	}
+
+	args := make([]string, 0, len(baseArgs)+extra)
 	args = append(args, baseArgs...)
 
-	if boot.legacyBlock {
-		args = append(args, "--virtio-blk", disk+",pcie_port=disk")
-	} else {
-		args = append(args, "--nvme-pci", "id=disk,pcie_port=disk", "--disk", disk+",on=disk,nsid=1")
+	args = append(args, "--nvme-pci", "id="+diskPort+",pcie_port="+diskPort, "--disk", disk+",on="+diskPort+",nsid="+strconv.Itoa(diskNamespace))
+
+	if exportDirectory != "" {
+		args = append(args, "--pcie-root-port", pcieRootName+":export", "--virtio-fs", "pcie_port=export:contain_export,"+exportDirectory)
+	}
+
+	args = append(args, "--pcie-root-port", pcieRootName+":net", "--virtio-net", "pcie_port=net:consomme")
+
+	if modloop != "" {
+		args = append(args, "--disk", "file:"+modloop+",ro,on="+diskPort+",nsid=2")
 	}
 
 	return args, nil

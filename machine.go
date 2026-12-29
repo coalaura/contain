@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"strconv"
 
 	appconfig "github.com/coalaura/contain/internal/config"
 	"github.com/coalaura/contain/internal/image"
@@ -15,11 +16,20 @@ import (
 
 const (
 	firmwareVendor  = "OEM"
-	firmwareVersion = "1.0"
+	firmwareMajor   = 1
+	firmwareMinor   = 0
 	firmwareDate    = "01/01/2024"
 	systemProduct   = "W420"
 	systemFamily    = "Workstation"
 	uartConsole     = "console=ttyS0,115200"
+	pcieRootName    = "rc0"
+	pcieLastBus     = 255
+	pcieLowMMIO     = 64 << 20
+	pcieHighMMIO    = 1 << 30
+	diskPort        = "disk"
+	diskNamespace   = 1
+	consolePort     = 0
+	resizePort      = 1
 )
 
 type machineBoot struct {
@@ -53,6 +63,11 @@ type machineLayout struct {
 	sessionPorts int
 }
 
+var (
+	firmwareVersion = strconv.Itoa(firmwareMajor) + "." + strconv.Itoa(firmwareMinor)
+	pcieRootArgs    = pcieRootName + ",end_bus=" + strconv.Itoa(pcieLastBus) + ",low_mmio=" + strconv.Itoa(pcieLowMMIO) + ",high_mmio=" + strconv.Itoa(pcieHighMMIO)
+)
+
 func guestBoot(machine *appconfig.Machine) (machineBoot, error) {
 	features, err := image.InspectBoot(machine.Initrd)
 	if err != nil {
@@ -79,7 +94,7 @@ func guestBoot(machine *appconfig.Machine) (machineBoot, error) {
 	return boot, nil
 }
 
-func newVMSockets(service *network.Service, temporary bool) (vmSockets, error) {
+func newVMSockets(machine *appconfig.Machine, service *network.Service, temporary bool) (vmSockets, error) {
 	directory := service.SocketDirectory()
 	sockets := vmSockets{
 		rpc:       filepath.Join(directory, "rpc"),
@@ -94,13 +109,13 @@ func newVMSockets(service *network.Service, temporary bool) (vmSockets, error) {
 		sockets.sessions = service.PortPath(sessionwire.BrokerPort)
 	}
 
-	if config.Machine.Filesystem == "fuse" {
+	if machine.Filesystem == "fuse" {
 		sockets.fuse = service.PortPath(sessionwire.FusePort)
 	}
 
 	var gateway string
 
-	if config.Machine.Network.Mode != "closed" {
+	if machine.Network.Mode != "closed" {
 		port := uint32(math.MaxUint32)
 
 		if temporary {
@@ -114,16 +129,24 @@ func newVMSockets(service *network.Service, temporary bool) (vmSockets, error) {
 	return sockets, err
 }
 
-func resolveMachine(machine *appconfig.Machine, boot machineBoot, sockets vmSockets, mounts []mount.Mount, temporary bool) machineLayout {
-	layout := machineLayout{
+func baseMachine(machine *appconfig.Machine, boot machineBoot) machineLayout {
+	if boot.initrd == "" {
+		boot.initrd = machine.Initrd
+	}
+
+	return machineLayout{
 		boot:       boot,
-		sockets:    sockets,
 		kernel:     machine.Kernel,
 		disk:       machine.Disk,
 		memoryMiB:  uint64(machine.Memory) * 1024,
 		processors: uint64(machine.Processors),
-		temporary:  temporary,
 	}
+}
+
+func resolveMachine(machine *appconfig.Machine, boot machineBoot, sockets vmSockets, mounts []mount.Mount, temporary bool) machineLayout {
+	layout := baseMachine(machine, boot)
+	layout.sockets = sockets
+	layout.temporary = temporary
 
 	if temporary {
 		layout.boot.cmdline = "panic=-1 debug " + boot.cmdline

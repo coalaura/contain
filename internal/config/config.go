@@ -149,7 +149,7 @@ func (c *Config) Init(paths *Paths, name string) error {
 
 	// validate memory size
 	if c.Machine.Memory > int(maxMem) {
-		return errors.New("machine.memory can be at most 32G")
+		return fmt.Errorf("machine.memory can be at most %dG", maxMem)
 	} else if c.Machine.Memory < 1 {
 		return errors.New("machine.memory has to be 1G or more")
 	}

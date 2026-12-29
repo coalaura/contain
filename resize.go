@@ -136,12 +136,10 @@ func resizeDisk(ctx context.Context, directory, disk string, previousSize, size 
 
 	boot := machineBoot{cmdline: uartConsole + " rdinit=/contain-resize.sh", systemUUID: image.RecoveryUUID(disk)}
 
-	args, err := machineArgs(&machine, address, boot, 4)
+	args, err := maintenanceArgs(&machine, address, boot, "", "")
 	if err != nil {
 		return err
 	}
-
-	args = append(args, "--pcie-root-port", "rc0:net", "--virtio-net", "pcie_port=net:consomme")
 
 	err = ctx.Err()
 	if err != nil {

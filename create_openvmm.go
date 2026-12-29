@@ -29,21 +29,17 @@ func installAlpine(ctx context.Context, machine *appconfig.Machine, modloop, mar
 
 	boot := machineBoot{cmdline: uartConsole + " rdinit=/contain-install.sh", systemUUID: identity}
 
-	args, err := machineArgs(machine, address, boot, 10)
+	exportDirectory := filepath.Join(filepath.Dir(machine.Disk), "boot")
+
+	args, err := maintenanceArgs(machine, address, boot, exportDirectory, modloop)
 	if err != nil {
 		return err
 	}
-
-	exportDirectory := filepath.Join(filepath.Dir(machine.Disk), "boot")
 
 	err = os.Mkdir(exportDirectory, 0700)
 	if err != nil {
 		return err
 	}
-
-	args = append(args, "--pcie-root-port", "rc0:export", "--virtio-fs", "pcie_port=export:contain_export,"+exportDirectory)
-	args = append(args, "--pcie-root-port", "rc0:net", "--virtio-net", "pcie_port=net:consomme")
-	args = append(args, "--disk", "file:"+modloop+",ro,on=disk,nsid=2")
 
 	status, err := runMaintenanceVM(ctx, address, args, marker, installTimeout, output)
 	if err != nil {

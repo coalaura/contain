@@ -20,7 +20,7 @@ func (root *pciRoot) add(port []byte) int {
 }
 
 func vmConfig(layout *machineLayout) ([]byte, int) {
-	root := pciRoot{data: vmrpc.Message(vmrpc.String(1, "rc0"), vmrpc.Number(4, 255), vmrpc.Number(5, 64<<20), vmrpc.Number(6, 1<<30))}
+	root := pciRoot{data: vmrpc.Message(vmrpc.String(1, pcieRootName), vmrpc.Number(4, pcieLastBus), vmrpc.Number(5, pcieLowMMIO), vmrpc.Number(6, pcieHighMMIO))}
 	disk := vmrpc.Bytes(1, vmrpc.String(1, layout.disk))
 
 	if layout.temporary {
@@ -29,20 +29,21 @@ func vmConfig(layout *machineLayout) ([]byte, int) {
 	}
 
 	if layout.boot.legacyBlock {
-		root.add(rpcPort("disk", 1, vmrpc.Bytes(1, disk)))
+		root.add(rpcPort(diskPort, 1, vmrpc.Bytes(1, disk)))
 	} else {
-		namespace := vmrpc.Message(vmrpc.Number(1, 1), vmrpc.Bytes(2, disk))
-		controller := vmrpc.Message(vmrpc.String(1, "disk"), vmrpc.Bytes(2, namespace))
-		root.add(rpcPCIePort("disk", vmrpc.Bytes(2, controller)))
+		namespace := vmrpc.Message(vmrpc.Number(1, diskNamespace), vmrpc.Bytes(2, disk))
+		controller := vmrpc.Message(vmrpc.String(1, diskPort), vmrpc.Bytes(2, namespace))
+
+		root.add(rpcPCIePort(diskPort, vmrpc.Bytes(2, controller)))
 	}
 
 	sockets := &layout.sockets
-	serial := rpcSerial(1, sockets.resize)
+	serial := rpcSerial(resizePort, sockets.resize)
 
 	if layout.boot.legacyConsole {
 		root.add(rpcPort("console", 5, vmrpc.Bytes(1, vmrpc.Bytes(1, vmrpc.String(1, sockets.console)))))
 	} else {
-		serial = append(serial, rpcSerial(0, sockets.console)...)
+		serial = append(serial, rpcSerial(consolePort, sockets.console)...)
 	}
 
 	root.add(rpcPort("vsock", 4, vmrpc.String(1, sockets.network)))
@@ -63,7 +64,8 @@ func vmConfig(layout *machineLayout) ([]byte, int) {
 	}
 
 	boot := vmrpc.Message(vmrpc.String(1, layout.kernel), vmrpc.String(2, layout.boot.initrd), vmrpc.String(3, layout.boot.cmdline))
-	bios := vmrpc.Message(vmrpc.String(1, firmwareVendor), vmrpc.String(2, firmwareVersion), vmrpc.String(3, firmwareDate), vmrpc.Bytes(4, vmrpc.Number(1, 1)))
+	release := vmrpc.Message(vmrpc.Number(1, firmwareMajor), vmrpc.Number(2, firmwareMinor))
+	bios := vmrpc.Message(vmrpc.String(1, firmwareVendor), vmrpc.String(2, firmwareVersion), vmrpc.String(3, firmwareDate), vmrpc.Bytes(4, release))
 	// OpenVMM rejects empty strings. Leave serial (4) and SKU (5) unset.
 	system := vmrpc.Message(vmrpc.String(1, firmwareVendor), vmrpc.String(2, systemProduct), vmrpc.String(3, firmwareVersion), vmrpc.String(6, systemFamily), vmrpc.String(7, layout.boot.systemUUID))
 

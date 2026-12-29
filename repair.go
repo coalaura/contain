@@ -139,12 +139,10 @@ func repairDisk(ctx context.Context, directory, disk string, yes bool, output io
 
 	boot := machineBoot{cmdline: uartConsole + " rdinit=/contain-repair.sh", systemUUID: image.RecoveryUUID(disk)}
 
-	args, err := machineArgs(&machine, address, boot, 4)
+	args, err := maintenanceArgs(&machine, address, boot, "", "")
 	if err != nil {
 		return 0, err
 	}
-
-	args = append(args, "--pcie-root-port", "rc0:net", "--virtio-net", "pcie_port=net:consomme")
 
 	if yes {
 		log.Subln("Answering yes to all e2fsck repairs.")
