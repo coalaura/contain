@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"os"
@@ -77,22 +76,6 @@ func relayTerminal(ctx context.Context, con *console, exited <-chan struct{}, ou
 	}
 
 	return relayError(outputErr)
-}
-
-func startTerminalResize(ctx context.Context, con *console, address string, descriptor int) (*terminal.Resize, error) {
-	control, err := ConnectConsole(ctx, address, io.Discard)
-	if err != nil {
-		return nil, fmt.Errorf("connect terminal resize channel: %w", err)
-	}
-
-	err = con.runShell(ctx, guestAgentCommand+` /dev/ttyS1 "$(tty)"`)
-	if err != nil {
-		control.Close()
-
-		return nil, fmt.Errorf("initialize guest terminal resizing: %w", err)
-	}
-
-	return terminal.StartResize(ctx, control.conn, descriptor)
 }
 
 func relayError(err error) error {

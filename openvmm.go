@@ -22,6 +22,7 @@ import (
 	"github.com/coalaura/contain/internal/sessionlog"
 	"github.com/coalaura/contain/internal/sessionwire"
 	"github.com/coalaura/contain/internal/snapshot"
+	"github.com/coalaura/contain/internal/terminal"
 	"github.com/coalaura/contain/internal/vmrpc"
 )
 
@@ -440,7 +441,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		}
 	}()
 
-	logStartupStep(timer, "Preparing guest helpers...")
+	logStartupStep(timer, "Preparing guest helpers and control...")
 
 	bootstrap, err := listenGuest(sockets.bootstrap)
 	if err != nil {
@@ -449,18 +450,23 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	defer bootstrap.Close()
 
-	// Bring up the shutdown channel before optional initialization.
+	// Connect before bootstrap so the agent's UART readiness byte cannot be lost.
+	resize, err := ConnectConsole(consoleCtx, sockets.resize, io.Discard)
+	if err != nil {
+		return startupError(ctx, exited, &processErr, fmt.Errorf("connect terminal resize channel: %w", err))
+	}
+
 	err = transferGuestData(consoleCtx, bootstrap, files, nil, func() error {
 		return con.bootstrapGuest(consoleCtx)
 	})
 
 	if err != nil {
+		resize.Close()
+
 		return startupError(ctx, exited, &processErr, fmt.Errorf("prepare guest helpers and shutdown: %w", err))
 	}
 
-	logStartupStep(timer, "Connecting guest control...")
-
-	control, err := startTerminalResize(consoleCtx, con, sockets.resize, -1)
+	control, err := terminal.StartResize(consoleCtx, resize.conn, -1)
 	if err != nil {
 		return startupError(ctx, exited, &processErr, err)
 	}
@@ -497,13 +503,15 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		return nil
 	}
 
-	err = initializeGuestMounts(startupCtx, con, mounts)
-	if err != nil {
-		return err
-	}
+	if temporary {
+		err = initializeGuestMounts(startupCtx, con, mounts)
+		if err != nil {
+			return err
+		}
 
-	if channelClosed(session.requested) {
-		return nil
+		if channelClosed(session.requested) {
+			return nil
+		}
 	}
 
 	if len(snapshots) > 0 {

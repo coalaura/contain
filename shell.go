@@ -21,7 +21,8 @@ const (
 	guestResumeHistoryCommand  = `if [[ $__contain_history_enabled == 1 ]]; then set -o history; fi; unset __contain_history_enabled`
 	guestShutdownSetupCommand  = "bash /run/contain-guest/shutdown.sh"
 	guestRequireRootCommand    = `[[ $EUID == 0 ]] || { printf '%s\n' 'guest login must have root privileges' >&2; false; }`
-	guestBootstrapCommand      = "{ " + guestSuspendHistoryCommand + "; } && { " + guestRequireRootCommand + "; } && " + guestHelperCommand + " && " + guestShutdownSetupCommand
+	guestControlCommand        = guestAgentCommand + ` /dev/ttyS1 "$(tty)"`
+	guestBootstrapCommand      = "{ " + guestSuspendHistoryCommand + "; } && { " + guestRequireRootCommand + "; } && " + guestHelperCommand + " && " + guestShutdownSetupCommand + " && " + guestControlCommand + " && cd /"
 )
 
 //go:embed shutdown_guest.sh
@@ -42,7 +43,6 @@ var (
 func (c *console) bootstrapGuest(ctx context.Context) error {
 	// Keep the bootstrap on one input line, even when Bash's cmdhist option is off.
 	// Its unique token prevents deleting user history if Bash ignored this command.
-	// Chain setup in the same shell to avoid three additional console round trips.
 	script := strings.ReplaceAll(guestBootstrapCommand, "@TOKEN@", rand.Text())
 
 	return c.runShell(ctx, script)
