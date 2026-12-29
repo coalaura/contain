@@ -61,16 +61,6 @@ jobs:
       - name: Build embedded OpenVMM
         run: bun native/build.js ${{ matrix.os }}
 
-      - name: Build guest agent
-        uses: coalaura/build@v1
-        with:
-          os: linux
-          arch: amd64
-          optimization: compatible
-          generate: false
-          package: ./guest
-          output: guest/guest-agent
-
       - name: Build
         id: build
         uses: coalaura/build@v1
@@ -78,7 +68,7 @@ jobs:
           os: ${{ matrix.os }}
           arch: amd64
           optimization: compatible
-          generate: false
+          generate: true
           cgo: true
           link: ${{ matrix.os == 'linux' && 'dynamic' || 'static' }}
           libc: ${{ matrix.os == 'linux' && 'gnu' || 'auto' }}
