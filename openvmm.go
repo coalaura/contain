@@ -311,9 +311,8 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	exited := make(chan struct{})
 
 	var (
-		processErr    error
-		networkErr    error
-		commandExited <-chan struct{}
+		processErr error
+		networkErr error
 	)
 
 	go func() {
@@ -351,7 +350,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		stopProcess()
 		<-exited
 
-		gateway.LogSessionEnd(channelClosed(commandExited) || channelClosed(session.requested))
+		gateway.LogSessionEnd(channelClosed(session.commandExited) || channelClosed(session.requested))
 
 		if result == nil && processErr != nil && !errors.Is(processErr, context.Canceled) {
 			result = processErr
@@ -607,8 +606,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 	}
 
 	startupComplete = true
-	status := newGuestStatusWriter(session.stdout, con.exitMarker)
-	commandExited = status.exited
+	status := newGuestStatusWriter(session.stdout, con.exitMarker, session.commandExited)
 	watchGuest := make(chan struct{})
 	shutdownRequested := session.requested
 
@@ -648,7 +646,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	con.Close()
 
-	err = waitConsoleShutdown(ctx, processExited, exited, shutdownRequested, shutdownGrace)
+	err = waitConsoleShutdown(ctx, processExited, exited, shutdownRequested, status.exited, shutdownGrace)
 	if err != nil {
 		return errors.Join(relayErr, err)
 	}
@@ -697,15 +695,16 @@ func connectVMRPC(ctx context.Context, address string, exited <-chan struct{}) (
 	}
 }
 
-func waitConsoleShutdown(ctx context.Context, processExited, cleaned, requested <-chan struct{}, grace time.Duration) error {
+func waitConsoleShutdown(ctx context.Context, processExited, cleaned, requested, commandExited <-chan struct{}, grace time.Duration) error {
 	timer := time.NewTimer(grace)
 	defer timer.Stop()
 
+	// Once either shutdown signal fires, the host controller owns the deadline.
 	select {
 	case <-processExited:
 	case <-cleaned:
 	case <-requested:
-		// The host shutdown controller owns the deadline even if the console closes early.
+	case <-commandExited:
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
@@ -723,6 +722,8 @@ func waitConsoleShutdown(ctx context.Context, processExited, cleaned, requested 
 
 func waitGuestShutdown(ctx context.Context, disconnected <-chan struct{}, fuseDisconnected <-chan string, commandExited, exited, shutdown <-chan struct{}, logger *slog.Logger) error {
 	select {
+	case <-commandExited:
+		return nil
 	case <-exited:
 		return nil
 	case <-ctx.Done():
@@ -730,15 +731,7 @@ func waitGuestShutdown(ctx context.Context, disconnected <-chan struct{}, fuseDi
 	case <-disconnected:
 		logger.Info("network_disconnected", "shutdown_requested", channelClosed(shutdown))
 	case target := <-fuseDisconnected:
-		// The shell reports its exit before poweroff stops the relays. Allow
-		// the console marker to catch up with the independent VSOCK stream.
-		select {
-		case <-commandExited:
-		case <-shutdown:
-		case <-exited:
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(250 * time.Millisecond):
+		if !channelClosed(commandExited) && !channelClosed(shutdown) && !channelClosed(exited) {
 			return fmt.Errorf("FUSE relay for %s disconnected unexpectedly", target)
 		}
 
@@ -754,13 +747,10 @@ func waitGuestShutdown(ctx context.Context, disconnected <-chan struct{}, fuseDi
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-commandExited:
+		return nil
 	case <-shutdown:
-		select {
-		case <-exited:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+		return nil
 	case <-timer.C:
 		return errors.New("guest network disconnected without VM shutdown")
 	}

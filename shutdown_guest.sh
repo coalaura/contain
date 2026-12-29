@@ -2,12 +2,15 @@ shutdown_guest() {
 	local __initdc_exit_status=$?
 	trap '' HUP INT TERM
 
-	# Split the session marker so echoed setup input cannot report an exit.
-	printf '\036%s%s_EXIT:%d\037' '@LEFT@' '@RIGHT@' "$__initdc_exit_status"
-	printf 'Shutting down...\n' >&2
-
-	# Release the working directory before OpenRC unmounts host filesystems.
+	# Release the workspace before the host sees the marker and requests poweroff.
 	cd /
+	printf 'Shutting down...\n' >&2
+	printf '\036%s%s_EXIT:%d\037' '@LEFT@' '@RIGHT@' "$__initdc_exit_status"
+
+	# Keep the console open during shutdown. Fall back to local poweroff if
+	# the control helper is unavailable.
+	/bin/busybox sleep 10
+	[ ! -f /run/initdc-poweroff ] || return
 	: > /run/initdc-poweroff || :
 	poweroff
 }

@@ -9,7 +9,6 @@ import (
 
 	"github.com/coalaura/contain/internal/network"
 	"github.com/coalaura/contain/internal/openvmm"
-	"github.com/coalaura/contain/internal/terminal"
 )
 
 const (
@@ -59,27 +58,38 @@ func (con *console) poweroffAfterBootstrapFailure(ctx context.Context, exited <-
 	return err
 }
 
-func waitHostShutdown(ctx context.Context, requested, exited <-chan struct{}, ready <-chan *terminal.Resize, output io.Writer, grace time.Duration, requestedAt *time.Time, logger *slog.Logger) error {
+func (session *supervisedSession) waitHostShutdown(grace time.Duration, logger *slog.Logger) error {
+	ctx := session.ctx
+
+	var deadline time.Time
+
 	select {
-	case <-exited:
+	case <-session.processExited:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-requested:
+	case <-session.commandExited:
+		// Only temporary VMs use the console exit marker. Receiving the entire
+		// marker before requesting poweroff orders console output before teardown.
+		deadline = time.Now().Add(grace)
+
+		logger.Info("command_shutdown_requested", "grace_seconds", grace.Seconds())
+	case <-session.requested:
+		deadline = session.requestedAt.Add(grace)
+
+		logger.Info("host_shutdown_requested", "grace_seconds", grace.Seconds())
+
+		fmt.Fprintf(session.stderr, "\r\nHost shutdown requested. Waiting up to %s for the guest to power off...\r\n", grace)
 	}
 
-	shutdownCtx, cancel := context.WithDeadline(ctx, requestedAt.Add(grace))
+	shutdownCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-
-	logger.Info("host_shutdown_requested", "grace_seconds", grace.Seconds())
-
-	fmt.Fprintf(output, "\r\nHost shutdown requested. Waiting up to %s for the guest to power off...\r\n", grace)
 
 	done := make(chan error, 1)
 
 	go func() {
 		select {
-		case control := <-ready:
+		case control := <-session.controlReady:
 			done <- control.Shutdown(shutdownCtx)
 		case <-shutdownCtx.Done():
 			done <- shutdownCtx.Err()
@@ -96,7 +106,7 @@ func waitHostShutdown(ctx context.Context, requested, exited <-chan struct{}, re
 
 	for {
 		select {
-		case <-exited:
+		case <-session.processExited:
 			return nil
 		case <-ctx.Done():
 			return ctx.Err()
@@ -108,7 +118,7 @@ func waitHostShutdown(ctx context.Context, requested, exited <-chan struct{}, re
 			logger.Info("guest_shutdown_acknowledgment", "error", err)
 
 			if err != nil {
-				fmt.Fprintf(output, "\r\nShutdown request could not be confirmed: %v. Still waiting for guest shutdown.\r\n", err)
+				fmt.Fprintf(session.stderr, "\r\nShutdown request could not be confirmed: %v. Still waiting for guest shutdown.\r\n", err)
 			}
 		}
 	}

@@ -26,6 +26,7 @@ type supervisedSession struct {
 	cancel        context.CancelFunc
 	plain         bool
 	requested     chan struct{}
+	commandExited chan struct{}
 	processExited chan struct{}
 	requestedAt   time.Time
 	once          sync.Once
@@ -137,7 +138,7 @@ func (session *supervisedSession) watch() {
 
 	logger := slog.New(slog.NewJSONHandler(&session.events, nil))
 
-	err := waitHostShutdown(session.ctx, session.requested, session.processExited, session.controlReady, session.stderr, hostShutdownGrace, &session.requestedAt, logger)
+	err := session.waitHostShutdown(hostShutdownGrace, logger)
 	if err != nil && session.ctx.Err() == nil {
 		session.failure = err
 		session.cancel()
@@ -290,6 +291,7 @@ func initializeSupervisor() error {
 		ctx:           ctx,
 		cancel:        cancel,
 		requested:     make(chan struct{}),
+		commandExited: make(chan struct{}),
 		processExited: make(chan struct{}),
 		done:          make(chan struct{}),
 		controlReady:  make(chan *terminal.Resize, 1),

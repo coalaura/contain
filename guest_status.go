@@ -115,13 +115,13 @@ func (writer *guestStatusWriter) Flush() error {
 	return nil
 }
 
-func newGuestStatusWriter(output io.Writer, marker string) *guestStatusWriter {
+func newGuestStatusWriter(output io.Writer, marker string, exited chan struct{}) *guestStatusWriter {
 	return &guestStatusWriter{
 		output:  output,
 		marker:  marker,
 		pending: make([]byte, 0, len(marker)+4),
 		status:  -1,
-		exited:  make(chan struct{}),
+		exited:  exited,
 	}
 }
 
