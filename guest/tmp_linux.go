@@ -13,7 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const guestTemporaryMarker = "user.contain.tmp"
+const guestTemporaryMarker = "user.initdc.tmp"
 
 func cleanGuestTemporary() error {
 	// Run once before accepting sessions, even when machine.clean is disabled.
@@ -139,7 +139,7 @@ func mountGuestTemporary(temporary sessionwire.Temporary) error {
 }
 
 func setupTemporaryGuest() error {
-	data, err := os.ReadFile("/run/contain-tmp.json")
+	data, err := os.ReadFile("/run/initdc-tmp.json")
 	if err != nil {
 		return err
 	}

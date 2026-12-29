@@ -820,7 +820,7 @@ func maintenanceArgs(machine *appconfig.Machine, address string, boot machineBoo
 	args = append(args, "--nvme-pci", "id="+diskPort+",pcie_port="+diskPort, "--disk", disk+",on="+diskPort+",nsid="+strconv.Itoa(diskNamespace))
 
 	if exportDirectory != "" {
-		args = append(args, "--pcie-root-port", pcieRootName+":export", "--virtio-fs", "pcie_port=export:contain_export,"+exportDirectory)
+		args = append(args, "--pcie-root-port", pcieRootName+":export", "--virtio-fs", "pcie_port=export:boot_export,"+exportDirectory)
 	}
 
 	args = append(args, "--pcie-root-port", pcieRootName+":net", "--virtio-net", "pcie_port=net:consomme")

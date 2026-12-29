@@ -24,13 +24,13 @@ func AppendRepair(path, repository, marker string, yes bool) error {
 
 	action := strings.ReplaceAll(repairScript, "@REPAIR_MODE@", mode)
 
-	return appendRecovery(path, repository, marker, "contain-repair.sh", "e2fsprogs", action)
+	return appendRecovery(path, repository, marker, "repair-fs.sh", "e2fsprogs", action)
 }
 
 func AppendResize(path, repository, marker string, size int64) error {
 	action := strings.ReplaceAll(resizeScript, "@SIZE_KIB@", strconv.FormatInt(size/1024, 10))
 
-	return appendRecovery(path, repository, marker, "contain-resize.sh", "e2fsprogs e2fsprogs-extra", action)
+	return appendRecovery(path, repository, marker, "resize-fs.sh", "e2fsprogs e2fsprogs-extra", action)
 }
 
 func appendRecovery(path, repository, marker, name, packages, action string) error {

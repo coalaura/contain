@@ -27,7 +27,7 @@ func installAlpine(ctx context.Context, machine *appconfig.Machine, modloop, mar
 		return err
 	}
 
-	boot := machineBoot{cmdline: uartConsole + " rdinit=/contain-install.sh", systemUUID: identity}
+	boot := machineBoot{cmdline: uartConsole + " rdinit=/install-system.sh", systemUUID: identity}
 
 	exportDirectory := filepath.Join(filepath.Dir(machine.Disk), "boot")
 

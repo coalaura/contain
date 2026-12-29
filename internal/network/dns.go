@@ -15,8 +15,6 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
-var dnsAddress = netip.MustParseAddr("192.0.2.1")
-
 func (policy *networkPolicy) servesDNS(destination netip.AddrPort) bool {
 	return policy.mode != "closed" && destination.Addr() == dnsAddress && destination.Port() == 53
 }

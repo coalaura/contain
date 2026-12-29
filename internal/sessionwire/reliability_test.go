@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,36 @@ func (socket bootstrapFixture) SetDeadline(time.Time) error {
 
 func (shortWriter) Write(data []byte) (int, error) {
 	return len(data) - 1, nil
+}
+
+func TestNetworkHandshake(t *testing.T) {
+	address := netip.MustParseAddr("fdab:1234:5678::2")
+
+	var wire bytes.Buffer
+
+	err := SendNetworkHandshake(&wire, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reply := wire.Bytes()
+
+	received, err := ReadNetworkHandshake(&wire)
+	if err != nil || received != address {
+		t.Fatalf("gateway address %s: %v", received, err)
+	}
+
+	_, err = ReadNetworkHandshake(bytes.NewReader(reply[:len(reply)-1]))
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("truncated handshake: %v", err)
+	}
+
+	reply[len(NetworkHandshake)] = 0x20
+
+	_, err = ReadNetworkHandshake(bytes.NewReader(reply))
+	if err == nil {
+		t.Fatal("accepted a non-ULA guest address")
+	}
 }
 
 func TestBootstrapRoundTrip(t *testing.T) {

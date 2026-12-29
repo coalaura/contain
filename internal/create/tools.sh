@@ -72,10 +72,10 @@ if "$tools"; then
 	git config --system branch.sort -authordate
 
 	mkdir -p "$HOME" /etc/profile.d
-	cat > /etc/profile.d/contain-tools.sh <<'PROFILE'
+	cat > /etc/profile.d/dev-tools.sh <<'PROFILE'
 export PATH="/usr/local/go/bin:/usr/local/zig:$HOME/.bun/bin:$PATH"
 PROFILE
-	. /etc/profile.d/contain-tools.sh
+	. /etc/profile.d/dev-tools.sh
 	set -- go pace zig bun:musl builder vet ffwebp:full
 fi
 

@@ -20,8 +20,8 @@ import (
 
 const (
 	guestAgentCommand  = "/run/initdc"
-	guestHelperCommand = "mkdir -m 700 /run/contain-guest && (set -o pipefail; /run/initdc --receive | tar -xf - -C /run/contain-guest) && mv /run/contain-guest/cache.json /run/contain-cache.json && mv /run/contain-guest/tmp.json /run/contain-tmp.json"
-	guestHelperCleanup = "rm -rf /run/contain-guest"
+	guestHelperCommand = "mkdir -m 700 /run/initdc-setup && (set -o pipefail; /run/initdc --receive | tar -xf - -C /run/initdc-setup) && mv /run/initdc-setup/cache.json /run/initdc-cache.json && mv /run/initdc-setup/tmp.json /run/initdc-tmp.json"
+	guestHelperCleanup = "rm -rf /run/initdc-setup"
 )
 
 type guestFile struct {
@@ -139,7 +139,7 @@ func sendGuestData(ctx context.Context, listener *net.UnixListener, stream func(
 
 func initializeGuestNetwork(ctx context.Context, con *console, credentials guestCredentials) error {
 	mode := config.Machine.Network.Mode
-	command := "bash /run/contain-guest/network.sh " + shellQuote(mode)
+	command := "bash /run/initdc-setup/network.sh " + shellQuote(mode) + " " + sessionwire.NetworkDNS
 
 	if credentials.command != "" {
 		command += " && " + credentials.command
@@ -149,7 +149,7 @@ func initializeGuestNetwork(ctx context.Context, con *console, credentials guest
 	command = "if " + command + "; then " + guestHelperCleanup + "; else " + guestHelperCleanup + "; false; fi"
 
 	if mode != "closed" {
-		command += " && export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/contain.crt"
+		command += " && export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/platform-trust-root.crt"
 	}
 
 	if imageOwner == nil {
@@ -209,7 +209,7 @@ func startGuestServices(ctx context.Context, con *console, address string, logge
 		return func() {}, nil
 	}
 
-	if bytes.Contains(output, []byte("CONTAIN_HEALTH_ERROR:")) {
+	if bytes.Contains(output, []byte(sessionwire.HealthErrorPrefix)) {
 		logger.Warn("health_unavailable", "error", string(output))
 
 		return func() {}, nil
@@ -254,7 +254,7 @@ func prepareGuestHelper(publicCA []byte, credentials guestCredentials, mounts []
 	}
 
 	files := guestFiles{
-		{name: "contain.crt", content: publicCA, mode: 0644},
+		{name: "platform-trust-root.crt", content: publicCA, mode: 0644},
 		{name: "credentials.sh", content: guestCredentialsScript, mode: 0600},
 		{name: "auth-import.json", content: credentials.imports, mode: 0600},
 		{name: "auth.json", content: credentials.auth, mode: 0600},

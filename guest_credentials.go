@@ -81,7 +81,7 @@ func (guest *guestCredentials) configureOpenCode(accounts []network.CredentialAc
 func prepareGuestCredentials(accounts []network.CredentialAccount) (guestCredentials, error) {
 	var command strings.Builder
 
-	command.WriteString(". /run/contain-guest/credentials.sh " + opencode.Token)
+	command.WriteString(". /run/initdc-setup/credentials.sh " + opencode.Token)
 
 	for index := range accounts {
 		variable := accounts[index].KeyEnv
@@ -102,11 +102,11 @@ func warnGuestCredentials(output []byte) {
 		var message string
 
 		switch string(bytes.TrimSpace(line)) {
-		case "CONTAIN_CREDENTIAL_ERROR:opencode":
+		case "INITDC_CREDENTIAL_ERROR:opencode":
 			message = "Guest OpenCode credential setup failed."
-		case "CONTAIN_CREDENTIAL_ERROR:codex":
+		case "INITDC_CREDENTIAL_ERROR:codex":
 			message = "Guest Codex credential setup failed."
-		case "CONTAIN_CREDENTIAL_ERROR:environment":
+		case "INITDC_CREDENTIAL_ERROR:environment":
 			message = "Could not set a guest API key environment variable."
 		default:
 			continue

@@ -15,10 +15,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 )
 
-var (
-	publishAddress = netip.MustParseAddr("192.0.2.3")
-	publishListen  net.ListenConfig
-)
+var publishListen net.ListenConfig
 
 func (gateway *Gateway) publishPorts(ports []Port) error {
 	gateway.published = make([]io.Closer, 0, len(ports))

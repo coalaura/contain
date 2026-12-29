@@ -4,12 +4,12 @@ import (
 	"encoding/binary"
 	"errors"
 	"net/netip"
+
+	"github.com/coalaura/contain/internal/sessionwire"
 )
 
 const (
-	networkMTU    = 1280
-	networkGuest4 = "192.0.2.2"
-	networkGuest6 = "fd00:636f:6e74::2"
+	networkMTU = sessionwire.NetworkMTU
 
 	errNetworkDenied = networkDenial("network policy denied destination")
 )
@@ -28,8 +28,9 @@ type networkPacket struct {
 }
 
 var (
-	guestAddress4 = netip.MustParseAddr(networkGuest4)
-	guestAddress6 = netip.MustParseAddr(networkGuest6)
+	dnsAddress     = netip.MustParseAddr(sessionwire.NetworkDNS)
+	guestAddress4  = netip.MustParseAddr(sessionwire.NetworkGuest)
+	publishAddress = netip.MustParseAddr(sessionwire.NetworkPublisher)
 
 	errNetworkPacket = errors.New("unsupported or malformed network packet")
 )
@@ -42,7 +43,7 @@ func (reason networkPacketError) Is(target error) bool {
 	return target == errNetworkPacket
 }
 
-func inspectNetworkPacket(packet []byte, policy *networkPolicy) (networkPacket, error) {
+func (policy *networkPolicy) inspectNetworkPacket(packet []byte) (networkPacket, error) {
 	var parsed networkPacket
 
 	if len(packet) < 20 {
@@ -118,7 +119,7 @@ func inspectNetworkPacket(packet []byte, policy *networkPolicy) (networkPacket, 
 		parsed.hasICMP = true
 	}
 
-	if parsed.source != guestAddress4 && parsed.source != guestAddress6 {
+	if parsed.source != guestAddress4 && parsed.source != policy.guestAddress6 {
 		return parsed, networkPacketError("unexpected source address")
 	}
 

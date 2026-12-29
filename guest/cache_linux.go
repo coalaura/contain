@@ -26,7 +26,7 @@ func runCacheHelper(skipCacheStartup bool) error {
 }
 
 func serveCache(ready *os.File, skipCacheStartup bool) error {
-	file, err := os.Open("/run/contain-cache.json")
+	file, err := os.Open("/run/initdc-cache.json")
 	if err != nil {
 		return err
 	}
@@ -50,7 +50,7 @@ func serveCache(ready *os.File, skipCacheStartup bool) error {
 		return err
 	}
 
-	lock, err := os.OpenFile("/run/contain-cache.lock", os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := os.OpenFile("/run/initdc-cache.lock", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
 	}
@@ -85,12 +85,12 @@ func serveCache(ready *os.File, skipCacheStartup bool) error {
 		}
 	}
 
-	err = os.Rename("/run/contain-cache.log", "/run/contain-cache.1.log")
+	err = os.Rename("/run/initdc-cache.log", "/run/initdc-cache.1.log")
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 
-	logger, err := sessionlog.New("/run", "contain-cache.log", 1<<20)
+	logger, err := sessionlog.New("/run", "initdc-cache.log", 1<<20)
 	if err != nil {
 		return err
 	}

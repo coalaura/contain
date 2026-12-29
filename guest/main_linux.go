@@ -217,7 +217,7 @@ func startGuestServices(services []string) error {
 		group.Go(func() {
 			err := startGuestService("--serve-health")
 			if err != nil {
-				fmt.Fprintln(os.Stderr, "CONTAIN_HEALTH_ERROR:", err)
+				fmt.Fprintln(os.Stderr, sessionwire.HealthErrorPrefix, err)
 			}
 		})
 	}
@@ -422,7 +422,7 @@ func serveResize(controlPath, terminalPath string, ready *os.File) error {
 func requestGuestShutdown() error {
 	// The marker only enables Alpine's accelerated clean shutdown. Failure to
 	// create it must not prevent PID 1 from running its normal shutdown sequence.
-	os.WriteFile("/run/contain-poweroff", nil, 0600)
+	os.WriteFile("/run/initdc-poweroff", nil, 0600)
 
 	init, err := os.Readlink("/proc/1/exe")
 	if err != nil {

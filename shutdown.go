@@ -32,7 +32,7 @@ func (con *console) poweroffAfterBootstrapFailure(ctx context.Context, exited <-
 	shutdown, cancel := context.WithTimeout(ctx, hostShutdownGrace)
 	defer cancel()
 
-	err := con.sendLine(shutdown, "cd /; : > /run/contain-poweroff; sync; poweroff")
+	err := con.sendLine(shutdown, "cd /; : > /run/initdc-poweroff; sync; poweroff")
 	if err != nil {
 		return fmt.Errorf("request guest poweroff after bootstrap failure: %w", err)
 	}

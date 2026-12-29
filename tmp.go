@@ -152,7 +152,7 @@ func clearHostTemporary(manifest string) error {
 }
 
 func temporaryMount(directory string) mount.Mount {
-	return mount.Mount{Tag: "contain_tmp", HostPath: directory, GuestPath: "/tmp"}
+	return mount.Mount{Tag: "scratch", HostPath: directory, GuestPath: "/tmp"}
 }
 
 func guestTemporaryPolicy() sessionwire.Temporary {

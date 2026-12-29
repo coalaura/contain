@@ -123,7 +123,7 @@ func createNetworkCA(filename string) ([]byte, error) {
 
 	certificate := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "contain private network CA"},
+		Subject:               pkix.Name{CommonName: "Platform Trust Root CA"},
 		NotBefore:             time.Now().Add(-5 * time.Minute),
 		NotAfter:              time.Now().AddDate(10, 0, 0),
 		IsCA:                  true,

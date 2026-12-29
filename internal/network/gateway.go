@@ -41,15 +41,16 @@ const (
 )
 
 type Service struct {
-	directory   string
-	config      Config
-	dns         DNSConfig
-	ca          *Authority
-	credentials *Credentials
-	logger      *networkLogger
-	mutex       sync.Mutex
-	nextPort    uint32
-	gateways    map[*Gateway]struct{}
+	directory     string
+	guestAddress6 netip.Addr
+	config        Config
+	dns           DNSConfig
+	ca            *Authority
+	credentials   *Credentials
+	logger        *networkLogger
+	mutex         sync.Mutex
+	nextPort      uint32
+	gateways      map[*Gateway]struct{}
 }
 
 type Gateway struct {
@@ -625,7 +626,7 @@ func (gateway *Gateway) serve() {
 
 	gateway.transport = connection
 
-	_, err = io.WriteString(connection, sessionwire.NetworkHandshake)
+	err = sessionwire.SendNetworkHandshake(connection, gateway.policy.guestAddress6)
 	if err != nil {
 		gateway.logTransportEnd("handshake_write", err)
 
@@ -681,7 +682,7 @@ func (gateway *Gateway) serve() {
 			return
 		}
 
-		parsed, packetErr := inspectNetworkPacket(frame[:length], gateway.policy)
+		parsed, packetErr := gateway.policy.inspectNetworkPacket(frame[:length])
 		if packetErr != nil {
 			gateway.logPacketDrop(parsed, packetErr)
 
@@ -829,15 +830,20 @@ func NewService(config Config, dns DNSConfig, ca *Authority, credentials *Creden
 		return nil, err
 	}
 
+	// RFC 4193: one random 40-bit global ID per VM, subnet zero, guest ::2.
+	address := [16]byte{0xfd, 15: 2}
+	rand.Read(address[1:6])
+
 	service := &Service{
-		directory:   directory,
-		config:      config,
-		dns:         dns,
-		ca:          ca,
-		credentials: credentials,
-		logger:      newNetworkLogger(output),
-		nextPort:    sessionwire.LastReservedPort,
-		gateways:    make(map[*Gateway]struct{}),
+		directory:     directory,
+		guestAddress6: netip.AddrFrom16(address),
+		config:        config,
+		dns:           dns,
+		ca:            ca,
+		credentials:   credentials,
+		logger:        newNetworkLogger(output),
+		nextPort:      sessionwire.LastReservedPort,
+		gateways:      make(map[*Gateway]struct{}),
 	}
 
 	return service, nil
@@ -858,6 +864,7 @@ func (service *Service) start(ctx context.Context, sessionID string, values []st
 	}
 
 	if config.Mode != "closed" {
+		policy.guestAddress6 = service.guestAddress6
 		policy.dns = newDNSCache()
 
 		err = policy.refreshLocal()

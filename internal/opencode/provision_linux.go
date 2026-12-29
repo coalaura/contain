@@ -63,7 +63,7 @@ func Provision(input io.Reader) error {
 		return err
 	}
 
-	marker := filepath.Join(directory, ".contain-auth")
+	marker := filepath.Join(directory, ".host-managed-auth")
 
 	previous, err := os.ReadFile(marker)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -113,7 +113,7 @@ func Provision(input io.Reader) error {
 		stamp = legacy
 	}
 
-	return pathutil.WriteAtomic(marker, ".contain-auth-*", func(file *os.File) error {
+	return pathutil.WriteAtomic(marker, ".host-managed-auth-*", func(file *os.File) error {
 		_, err := file.WriteString(stamp)
 
 		return err

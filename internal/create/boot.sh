@@ -13,13 +13,22 @@ fi
 # Keep Alpine's init in the archive and respect explicit mkinitfs -i overrides.
 if [ "${init:-}" = /usr/share/mkinitfs/initramfs-init ]; then
 	custom_files="${custom_files:-} $init"
-	init=/etc/mkinitfs/contain-init
+	init=/etc/mkinitfs/initramfs-init
 fi
 CONFIG
 
-cat > "$target/etc/mkinitfs/contain-init" <<'INIT'
+cat > "$target/etc/mkinitfs/initramfs-init" <<'INIT'
 #!/bin/sh
-# contain-getty: ttyS0
+# getty: ttyS0
+# initdc: /sbin/initdc
+
+# Alpine moves /run into the new root. Use OpenRC's defaults so it reuses
+# this tmpfs and the injected agent survives switch_root.
+if [ -x /sbin/initdc ]; then
+	/bin/busybox mkdir -p /run || exit 1
+	/bin/busybox mount -t tmpfs -o mode=0755,nosuid,nodev,nr_inodes=800k,size=20%,strictatime tmpfs /run || exit 1
+	/bin/busybox cp /sbin/initdc /run/initdc || exit 1
+fi
 
 # Accelerate only the plain local root lookup. Alpine still probes the
 # filesystem, mounts root and handles recovery and switch_root.
@@ -64,7 +73,7 @@ find() {
 	command find "$@"
 }
 
-contain_probe() (
+mdev_probe_modules() (
 	set -o pipefail
 	# Use sysfs device indexes instead of descending through every attribute.
 	for path in /sys/bus/*/devices/*/modalias /sys/class/*/*/modalias /sys/devices/system/*/modalias; do
@@ -88,12 +97,12 @@ start_pre() {
 	grep -q "$rule" /etc/mdev.conf || return 0
 	echo /sbin/mdev > /proc/sys/kernel/hotplug || return 0
 
-	contain_probe &
-	contain_drivers=$!
+	mdev_probe_modules &
+	mdev_probe_pid=$!
 }
 
 start_post() {
-	if [ -z "${contain_drivers:-}" ] || ! wait "$contain_drivers"; then
+	if [ -z "${mdev_probe_pid:-}" ] || ! wait "$mdev_probe_pid"; then
 		get_bootparam noautodetect && return 0
 		rc-service -D hwdrivers start
 		return $?

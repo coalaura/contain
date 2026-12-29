@@ -23,8 +23,8 @@ if [ "${1:-}" != maintenance ]; then
 	/bin/sh "$0" maintenance
 	setup_status=$?
 	status=255
-	if [ "$setup_status" -eq 0 ] && [ -r /run/contain-maintenance-status ]; then
-		read -r status < /run/contain-maintenance-status
+	if [ "$setup_status" -eq 0 ] && [ -r /run/fs-maintenance-status ]; then
+		read -r status < /run/fs-maintenance-status
 	fi
 
 	/bin/busybox sync || status=255
@@ -81,4 +81,4 @@ done < /proc/mounts
 
 @ACTION@
 
-printf '%d\n' "$status" > /run/contain-maintenance-status
+printf '%d\n' "$status" > /run/fs-maintenance-status

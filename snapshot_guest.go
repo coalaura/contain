@@ -9,7 +9,7 @@ import (
 	"github.com/coalaura/contain/internal/snapshot"
 )
 
-const guestSnapshotCommandPrefix = "bash /run/contain-guest/snapshot.sh"
+const guestSnapshotCommandPrefix = "bash /run/initdc-setup/snapshot.sh"
 
 func copyGuestSnapshots(ctx context.Context, con *console, snapshots []snapshot.Snapshot) error {
 	if len(snapshots) == 0 {

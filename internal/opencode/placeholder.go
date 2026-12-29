@@ -8,10 +8,10 @@ import (
 )
 
 const (
-	Token    = "contain-host-managed"
-	idPrefix = "cred_contain_"
+	Token    = "host-managed-placeholder"
+	idPrefix = "cred_host_managed_"
 	idBytes  = 16
-	label    = "Contain"
+	label    = "Host managed"
 	expires  = 4102444800000 // 2100-01-01 UTC
 )
 

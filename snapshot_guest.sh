@@ -55,14 +55,14 @@ while [ "$#" -gt 0 ]; do
 	check_destination
 	mkdir -p -- "$parent"
 	if [ "$kind" = directory ]; then
-		temporary=$(mktemp -d "$parent/.contain-snapshot.XXXXXX")
+		temporary=$(mktemp -d "$parent/.initdc-snapshot.XXXXXX")
 		/run/initdc --receive | tar -xf - -C "$temporary" --no-same-owner --no-same-permissions
 		# After an exchange the previous tree is at the temporary path.
 		/run/initdc --replace-directory "$temporary" "$target"
 		cleanup
 	else
 		# Replace the directory entry, rather than modifying a possibly hard-linked inode.
-		temporary=$(mktemp "$parent/.contain-snapshot.XXXXXX")
+		temporary=$(mktemp "$parent/.initdc-snapshot.XXXXXX")
 		/run/initdc --receive > "$temporary"
 		chmod 600 "$temporary"
 		mv -fT -- "$temporary" "$target"

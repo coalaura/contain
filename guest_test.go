@@ -33,11 +33,11 @@ func TestGuestAgentMetadata(t *testing.T) {
 	}
 
 	// Go keeps package and file paths outside the ELF symbol and debug sections.
-	paths := []string{"coalaura", "internal/sessionwire", "sessions_linux.go"}
+	identifiers := []string{"coalaura", "internal/sessionwire", "sessions_linux.go", "contain-", "contain_", "user.contain.", "CONTAIN_", "CONTAIN2"}
 
-	for _, path := range paths {
-		if bytes.Contains(guestAgentBinary, []byte(path)) {
-			t.Errorf("guest contains %q", path)
+	for _, identifier := range identifiers {
+		if bytes.Contains(guestAgentBinary, []byte(identifier)) {
+			t.Errorf("guest contains %q", identifier)
 		}
 	}
 }

@@ -11,16 +11,6 @@ import (
 	"strings"
 )
 
-// Alpine moves mounted filesystems into the new root before switch_root.
-// Mount /run with OpenRC's defaults so it reuses the same tmpfs at startup.
-const guestStart = `#!/bin/busybox sh
-set -eu
-/bin/busybox mkdir -p /run
-/bin/busybox mount -t tmpfs -o mode=0755,nosuid,nodev,nr_inodes=800k,size=20%,strictatime tmpfs /run
-/bin/busybox cp /contain-agent /run/initdc
-exec /init "$@"
-`
-
 type initramfsEntry struct {
 	name string
 	mode uint32
@@ -79,12 +69,7 @@ func writeGuestInitramfs(output, input *os.File, agent []byte) error {
 		return err
 	}
 
-	err = writeInitramfsEntry(output, "contain-start", 0100700, guestStart)
-	if err != nil {
-		return err
-	}
-
-	err = writeInitramfsFile(output, "contain-agent", 0100700, int64(len(agent)), bytes.NewReader(agent))
+	err = writeInitramfsFile(output, "sbin/initdc", 0100700, int64(len(agent)), bytes.NewReader(agent))
 	if err != nil {
 		return err
 	}
@@ -156,9 +141,9 @@ func installerFiles(repository, marker string, install Installation, publicCA []
 	script = strings.ReplaceAll(script, "@KERNEL_PACKAGE@", packageName)
 
 	files := make([]initramfsEntry, 0, 5)
-	files = append(files, initramfsEntry{name: "contain.crt", mode: 0100644, body: string(publicCA)})
-	files = append(files, initramfsEntry{name: "contain-install.sh", mode: 0100755, body: script})
-	files = append(files, initramfsEntry{name: "contain-boot.sh", mode: 0100755, body: strings.ReplaceAll(bootScript, "\r\n", "\n")})
+	files = append(files, initramfsEntry{name: "platform-trust-root.crt", mode: 0100644, body: string(publicCA)})
+	files = append(files, initramfsEntry{name: "install-system.sh", mode: 0100755, body: script})
+	files = append(files, initramfsEntry{name: "configure-boot.sh", mode: 0100755, body: strings.ReplaceAll(bootScript, "\r\n", "\n")})
 	files = append(files, initramfsEntry{name: "etc/apk/repositories", mode: 0100644, body: repositories})
 
 	if install.Tools || len(install.Agents) > 0 {
@@ -166,7 +151,7 @@ func installerFiles(repository, marker string, install Installation, publicCA []
 		body = strings.ReplaceAll(body, "@TOOLS@", strconv.FormatBool(install.Tools))
 		body = strings.ReplaceAll(body, "@AGENTS@", strings.Join(install.Agents, " "))
 
-		files = append(files, initramfsEntry{name: "contain-tools.sh", mode: 0100755, body: body})
+		files = append(files, initramfsEntry{name: "install-tools.sh", mode: 0100755, body: body})
 	}
 
 	return files, nil

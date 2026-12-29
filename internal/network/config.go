@@ -29,6 +29,7 @@ type Config struct {
 
 type networkPolicy struct {
 	mode          string
+	guestAddress6 netip.Addr
 	defaultAllow  bool
 	allow         []netip.Prefix
 	deny          []netip.Prefix
@@ -58,6 +59,12 @@ func (policy *networkPolicy) checkAddress(address netip.Addr) error {
 
 	if !address.IsValid() {
 		return denyDestination
+	}
+
+	// DNS and published replies are handled inside the gateway. Never dial
+	// overlapping host or VPN addresses, even when LAN access is enabled.
+	if address == dnsAddress || address == guestAddress4 || address == publishAddress || address == policy.guestAddress6 {
+		return networkDenial("reserved for the guest network")
 	}
 
 	err := policy.checkLocal(address)
@@ -93,10 +100,6 @@ func (policy *networkPolicy) checkAddress(address netip.Addr) error {
 }
 
 func (policy *networkPolicy) checkForward(destination netip.AddrPort, udp bool) error {
-	if destination.Addr() == publishAddress {
-		return networkDenial("reserved for published port replies")
-	}
-
 	if udp && destination.Port() == 443 && policy.mode != "open" {
 		return denyUDP443
 	}

@@ -11,7 +11,7 @@ import (
 
 const (
 	oauthRefreshMargin     = time.Minute
-	errOAuthAccountChanged = oauthFailure("host OAuth account changed; restart contain")
+	errOAuthAccountChanged = oauthFailure("host OAuth account changed; restart the VM")
 )
 
 type oauthFailure string

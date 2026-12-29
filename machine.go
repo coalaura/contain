@@ -15,21 +15,21 @@ import (
 )
 
 const (
-	firmwareVendor  = "OEM"
-	firmwareMajor   = 1
-	firmwareMinor   = 0
-	firmwareDate    = "01/01/2024"
-	systemProduct   = "W420"
-	systemFamily    = "Workstation"
-	uartConsole     = "console=ttyS0,115200"
-	pcieRootName    = "rc0"
-	pcieLastBus     = 255
-	pcieLowMMIO     = 64 << 20
-	pcieHighMMIO    = 1 << 30
-	diskPort        = "disk"
-	diskNamespace   = 1
-	consolePort     = 0
-	resizePort      = 1
+	firmwareVendor = "OEM"
+	firmwareMajor  = 1
+	firmwareMinor  = 0
+	firmwareDate   = "01/01/2024"
+	systemProduct  = "W420"
+	systemFamily   = "Workstation"
+	uartConsole    = "console=ttyS0,115200"
+	pcieRootName   = "rc0"
+	pcieLastBus    = 255
+	pcieLowMMIO    = 64 << 20
+	pcieHighMMIO   = 1 << 30
+	diskPort       = "disk"
+	diskNamespace  = 1
+	consolePort    = 0
+	resizePort     = 1
 )
 
 type machineBoot struct {
@@ -89,7 +89,7 @@ func guestBoot(machine *appconfig.Machine) (machineBoot, error) {
 	}
 
 	// Type 1 PCI configuration avoids probing ECAM for every hotplug port.
-	boot.cmdline = "root=" + root + " rootflags=rw " + console + " pci=nommconf rdinit=/contain-start"
+	boot.cmdline = "root=" + root + " rootflags=rw " + console + " pci=nommconf"
 
 	return boot, nil
 }

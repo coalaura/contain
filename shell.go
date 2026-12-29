@@ -17,9 +17,9 @@ import (
 )
 
 const (
-	guestSuspendHistoryCommand = `__contain_history_enabled=0; if [[ -o history ]]; then __contain_history_enabled=1; fi; set +o history; case "$(HISTTIMEFORMAT= builtin history 1)" in *@TOKEN@*) builtin history -d -1 ;; esac`
-	guestResumeHistoryCommand  = `if [[ $__contain_history_enabled == 1 ]]; then set -o history; fi; unset __contain_history_enabled`
-	guestShutdownSetupCommand  = "bash /run/contain-guest/shutdown.sh"
+	guestSuspendHistoryCommand = `__initdc_history_enabled=0; if [[ -o history ]]; then __initdc_history_enabled=1; fi; set +o history; case "$(HISTTIMEFORMAT= builtin history 1)" in *@TOKEN@*) builtin history -d -1 ;; esac`
+	guestResumeHistoryCommand  = `if [[ $__initdc_history_enabled == 1 ]]; then set -o history; fi; unset __initdc_history_enabled`
+	guestShutdownSetupCommand  = "bash /run/initdc-setup/shutdown.sh"
 	guestRequireRootCommand    = `[[ $EUID == 0 ]] || { printf '%s\n' 'guest login must have root privileges' >&2; false; }`
 	guestControlCommand        = guestAgentCommand + ` /dev/ttyS1 "$(tty)"`
 	guestBootstrapCommand      = "{ " + guestSuspendHistoryCommand + "; } && { " + guestRequireRootCommand + "; } && " + guestHelperCommand + " && " + guestShutdownSetupCommand + " && " + guestControlCommand + " && cd /"
@@ -37,7 +37,7 @@ var guestCommandScript string
 // Tabs would trigger completion in the interactive console while transmitting the script.
 var (
 	guestShutdownCommand = strings.ReplaceAll(guestShutdownScript, "\t", "")
-	guestCommandPrefix   = "exec bash -c " + shellQuote(strings.ReplaceAll(guestShutdownScript+"\n"+guestCommandScript, "\t", "")) + " contain "
+	guestCommandPrefix   = "exec bash -c " + shellQuote(strings.ReplaceAll(guestShutdownScript+"\n"+guestCommandScript, "\t", "")) + " initdc "
 )
 
 func (c *console) bootstrapGuest(ctx context.Context) error {
@@ -50,7 +50,7 @@ func (c *console) bootstrapGuest(ctx context.Context) error {
 
 func (c *console) startCommand(ctx context.Context, command string) error {
 	token := rand.Text()
-	left := "__CONTAIN_" + token[:16]
+	left := "__INITDC_" + token[:16]
 	right := token[16:]
 	marker := left + right + "_READY:"
 	c.exitMarker = "\x1e" + left + right + "_EXIT:"
@@ -101,14 +101,14 @@ func (c *console) runShellOutputTimeout(ctx context.Context, script string, time
 	}
 
 	token := hex.EncodeToString(id[:])
-	left := "__CONTAIN_" + token[:16]
+	left := "__INITDC_" + token[:16]
 	right := token[16:]
 	beginMarker := left + right + "_BEGIN"
 	marker := left + right + "_DONE:"
 
 	// Split both markers so echoed input cannot be mistaken for command output.
 	prefix := "printf '%s%s_BEGIN\\n' '" + left + "' '" + right + "'; "
-	payload := prefix + script + "; __contain_status=$?; printf '%s%s_DONE:%d\\n' '" + left + "' '" + right + "' \"$__contain_status\"\n"
+	payload := prefix + script + "; __initdc_status=$?; printf '%s%s_DONE:%d\\n' '" + left + "' '" + right + "' \"$__initdc_status\"\n"
 
 	err = c.send(ctx, payload)
 	if err != nil {

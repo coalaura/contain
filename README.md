@@ -177,7 +177,7 @@ Budgets count managed entries' allocated space. Go modules, Cargo indices and Gi
 
 - Traversal does not follow symlinks or cross mount points. Mounts, snapshots and `machine.clean` paths cannot overlap enabled caches.
 - Temporary VMs discard maintenance changes on exit. Dry-run only previews the policy.
-- Results and errors go to `/run/contain-cache.log` in the guest (1 MiB plus one rotated file). Cleanup failures are logged without stopping workloads.
+- Results and errors go to `/run/initdc-cache.log` in the guest (1 MiB plus one rotated file). Cleanup failures are logged without stopping workloads.
 
 ## Workspaces, mounts and snapshots
 
@@ -259,9 +259,11 @@ Published ports belong to the requesting session. For example, run `contain --pu
 
 `machine.network.ports: ["8080:80"]` requests that binding on every invocation. Use `--publish` alone for bindings that should differ between sessions; CLI mappings add to the configured list. Syntax is `[HOST_IP:]HOST:GUEST[/tcp|udp]`, defaulting to `127.0.0.1` and TCP. Binding `0.0.0.0` or `[::]` exposes all host interfaces of that family.
 
-Guest services must listen on `0.0.0.0` or `192.0.2.2`, not guest loopback. Clients appear as `192.0.2.3`; original client addresses are not preserved. Replies bypass outbound rules without granting guest-initiated host/LAN access. Publishing requires isolated/open mode. Ports must be 1-65535; overlapping mappings and unavailable bindings fail startup. Ranges and automatic port allocation are unsupported.
+Guest services must listen on `0.0.0.0` or `10.128.0.2`, not guest loopback. Clients appear as `10.128.0.3`; original client addresses are not preserved. Replies bypass outbound rules without granting guest-initiated host/LAN access. Publishing requires isolated/open mode. Ports must be 1-65535; overlapping mappings and unavailable bindings fail startup. Ranges and automatic port allocation are unsupported.
 
 ### Compatibility
+
+`net0` uses MTU 1500 and a random IPv6 unique local prefix per VM. The guest IPv6 address and `10.128.0.1` (DNS), `10.128.0.2` (guest) and `10.128.0.3` (published clients) are reserved even when LAN access is enabled.
 
 TCP, UDP and ICMP echo are supported. Fragmentation, IP options/IPv6 extension headers, multicast, ICMP errors and path-MTU discovery are not. Linux echo requires unprivileged ping sockets (`ping_group_range`); Contain does not elevate privileges. UDP 443 (QUIC/HTTP/3) is blocked in isolated mode; open mode forwards it without credential injection. Published connections and outbound traffic share bounded capacity; excess traffic is rejected or dropped rather than queued indefinitely.
 
@@ -328,9 +330,9 @@ Use `contain --plain` to repair a guest installation. Shared images still attemp
 
 #### OpenCode
 
-When `opencode` is on the guest login shell's `PATH`, Contain uses V2's `auth import` to create synthetic accounts labeled `Contain`. A fresh image needs one import for all providers. Contain preserves existing guest accounts and active selections. If another account is active for the same provider, use `opencode auth switch` to select `Contain`. The proxy still uses the host's active account for approved requests.
+When `opencode` is on the guest login shell's `PATH`, Contain uses V2's `auth import` to create synthetic accounts labeled `Host managed`. A fresh image needs one import for all providers. Contain preserves existing guest accounts and active selections. If another account is active for the same provider, use `opencode auth switch` to select `Host managed`. The proxy still uses the host's active account for approved requests.
 
-At boot, Contain checks a small marker in the guest OpenCode data directory. Changing host accounts or sign-in methods, replacing the guest database or losing the marker triggers reconciliation. Token refreshes and joining a running image do not. To recover after manually deleting a placeholder inside OpenCode, remove `~/.local/share/opencode/.contain-auth` in the guest (or `$XDG_DATA_HOME/opencode/.contain-auth`) and restart the image. A temporary image discards its changes on exit.
+At boot, Contain checks a small marker in the guest OpenCode data directory. Changing host accounts or sign-in methods, replacing the guest database or losing the marker triggers reconciliation. Token refreshes and joining a running image do not. To recover after manually deleting a placeholder inside OpenCode, remove `~/.local/share/opencode/.host-managed-auth` in the guest (or `$XDG_DATA_HOME/opencode/.host-managed-auth`) and restart the image. A temporary image discards its changes on exit.
 
 V1 continues to receive placeholders through `OPENCODE_AUTH_CONTENT`. `OPENCODE_CONFIG_CONTENT` supplies custom provider base URLs and forces HTTP for OpenAI because the proxy cannot forward WebSocket upgrades. Guest configuration files remain in effect.
 
@@ -356,7 +358,7 @@ Built-in providers reject other operations with HTTP 403, including file access,
 
 Credential integration intercepts HTTPS for loaded providers, validates upstream TLS and request identity and supports HTTP/1.1, HTTP/2 and streaming. It never follows redirects with injected auth. Other HTTPS remains end-to-end encrypted; disabling credentials leaves HTTPS unchanged. Certificate pinning, incompatible trust stores, encrypted SNI and non-HTTP TLS cannot be used for injection.
 
-Only the public per-image CA certificate is installed in the guest trust store and exposed through `NODE_EXTRA_CA_CERTS`. Its signing key stays on the host at the image's `network/ca/` directory. Guest tools with separate trust stores may need configuration.
+Only the public per-image CA certificate (`Platform Trust Root CA`) is installed in the guest trust store and exposed through `NODE_EXTRA_CA_CERTS`. Its signing key stays on the host at the image's `network/ca/` directory. Guest tools with separate trust stores may need configuration.
 
 OpenAI OAuth refresh happens on the host under the same destination policy. Allow the inference domain plus `auth.openai.com`. Failed refreshes fail the request; proxied requests are not replayed. Rotated tokens are saved in private `~/.local/contain/network/auth` before updating SQLite or `auth.json`. SQLite updates require the same account to remain active with its original credential value.
 
@@ -370,7 +372,7 @@ Host OpenCode does not share Contain's refresh lock: avoid concurrent refreshes 
 
 Images live in `~/.local/contain/images/<name>/`. Select one with `--image NAME` (`-i`), also available on create, resize, repair and clean. Names use ASCII letters/digits, hyphens and underscores, starting with a letter/digit. The old `machine.source` setting is ignored; move existing images into this managed layout.
 
-Updating Contain applies host startup, PCI probing, guest service and CA bundle changes to existing images. Contain retains the `hvc0` console for older images and uses VirtIO block if their initramfs lacks NVMe support. It does not migrate the boot files or OpenRC configuration. Create a new image to get the `ttyS0` serial console, current initramfs, parallel OpenRC startup and parallel driver discovery with `hwdrivers` fallback.
+Images require an initramfs whose `/init` prepares the guest agent. If Contain reports that the initramfs lacks initdc support, create a new image with `contain create`. Contain supplies the current agent at each boot without installing it on the guest disk.
 
 ```sh
 contain create                       # default alpine image, 16 GiB

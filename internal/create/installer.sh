@@ -3,7 +3,7 @@
 # Temporary boot-relative timing for installer comparisons.
 phase() {
 	read -r uptime idle < /proc/uptime
-	printf '[contain-install %ss] %s\n' "$uptime" "$*"
+	printf '[install-system %ss] %s\n' "$uptime" "$*"
 }
 
 wait_for() {
@@ -92,7 +92,7 @@ chmod 1777 /mnt/tmp
 cp /etc/apk/keys/* /mnt/etc/apk/keys/
 cp /etc/apk/repositories /mnt/etc/apk/repositories
 cp /etc/resolv.conf /mnt/etc/resolv.conf
-/contain-boot.sh /mnt
+/configure-boot.sh /mnt
 
 mount --bind /dev /mnt/dev
 mount --bind /proc /mnt/proc
@@ -102,7 +102,7 @@ apk --root /mnt --initdb --no-cache add alpine-base @KERNEL_PACKAGE@ bash ca-cer
 phase 'packages installed'
 
 mkdir -p /mnt/usr/local/share/ca-certificates
-cp /contain.crt /mnt/usr/local/share/ca-certificates/contain.crt
+cp /platform-trust-root.crt /mnt/usr/local/share/ca-certificates/
 chroot /mnt update-ca-certificates
 
 chroot /mnt /bin/sh -eu <<'CONFIGURE'
@@ -156,16 +156,16 @@ test -s /boot/initramfs-@KERNEL@
 CONFIGURE
 phase 'system configured'
 
-if [ -f /contain-tools.sh ]; then
-	chroot /mnt /bin/sh -eu < /contain-tools.sh
+if [ -f /install-tools.sh ]; then
+	chroot /mnt /bin/sh -eu < /install-tools.sh
 fi
 
-chroot /mnt sha256sum /etc/ssl/certs/ca-certificates.crt > /mnt/etc/ssl/contain-bundle.sha256
+chroot /mnt sha256sum /etc/ssl/certs/ca-certificates.crt > /mnt/etc/ssl/ca-bundle.sha256
 
 phase 'tools complete'
 
 mkdir -p /export
-mount -t virtiofs contain_export /export
+mount -t virtiofs boot_export /export
 # Keep the host-side filenames stable regardless of the installed variation.
 cp /mnt/boot/vmlinuz-@KERNEL@ /export/vmlinuz-virt
 cp /mnt/boot/initramfs-@KERNEL@ /export/initramfs-virt

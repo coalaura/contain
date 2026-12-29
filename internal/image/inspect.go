@@ -13,6 +13,11 @@ import (
 	"github.com/diskfs/go-diskfs/filesystem/ext4"
 )
 
+const (
+	uartMarker  = "# getty: ttyS0\n"
+	agentMarker = "# initdc: /sbin/initdc\n"
+)
+
 type BootFeatures struct {
 	NVMe bool
 	UART bool
@@ -41,6 +46,7 @@ func InspectBoot(initrd string) (BootFeatures, error) {
 	var (
 		overlap  int
 		features BootFeatures
+		agent    bool
 	)
 
 	for {
@@ -50,7 +56,7 @@ func InspectBoot(initrd string) (BootFeatures, error) {
 			return BootFeatures{}, errors.New("uncompressed initramfs exceeds 64 MiB inspection limit")
 		}
 
-		if !features.NVMe || !features.UART {
+		if !features.NVMe || !features.UART || !agent {
 			chunk := buffer[:overlap+count]
 
 			// A NUL-terminated filename excludes references in modules.order.
@@ -58,15 +64,20 @@ func InspectBoot(initrd string) (BootFeatures, error) {
 				features.NVMe = bytes.Contains(chunk, []byte("/nvme.ko.gz\x00")) || bytes.Contains(chunk, []byte("/nvme.ko\x00")) || bytes.Contains(chunk, []byte("/nvme.ko.zst\x00"))
 			}
 
-			features.UART = features.UART || bytes.Contains(chunk, []byte("# contain-getty: ttyS0\n"))
+			features.UART = features.UART || bytes.Contains(chunk, []byte(uartMarker))
+			agent = agent || bytes.Contains(chunk, []byte(agentMarker))
 
 			// A filename can straddle two reads. Once found, only gzip's
 			// checksum and the uncompressed size still need verification.
-			overlap = min(len(chunk), len("# contain-getty: ttyS0\n")-1)
+			overlap = min(len(chunk), max(len(uartMarker), len(agentMarker))-1)
 			copy(buffer, chunk[len(chunk)-overlap:])
 		}
 
 		if errors.Is(err, io.EOF) {
+			if !agent {
+				return BootFeatures{}, errors.New("image initramfs lacks initdc support; recreate the image with contain create")
+			}
+
 			return features, nil
 		}
 

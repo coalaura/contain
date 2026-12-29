@@ -153,7 +153,7 @@ func buildAlpine(ctx context.Context, directory string, size int64, install imag
 		return err
 	}
 
-	marker := "__CONTAIN_INSTALL_" + rand.Text() + ":"
+	marker := "__INSTALL_" + rand.Text() + ":"
 
 	err = imagecreate.AppendInstaller(machine.Initrd, baseURL, marker, install, publicCA)
 	if err != nil {

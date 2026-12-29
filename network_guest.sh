@@ -1,7 +1,7 @@
 set -e
 trap 'printf "Guest network setup failed: %s\n" "$step" >&2' ERR
 
-gateway_dns=$'nameserver 192.0.2.1\noptions timeout:5 attempts:2'
+gateway_dns="nameserver $2"$'\noptions timeout:5 attempts:2'
 
 if [[ $1 == closed ]]; then
 	step='clear stale gateway DNS'
@@ -19,11 +19,11 @@ command -v update-ca-certificates >/dev/null && command -v ip >/dev/null || {
 }
 
 step='check guest trust store'
-source_ca=/run/contain-guest/contain.crt
-installed_ca=/usr/local/share/ca-certificates/contain.crt
+source_ca=/run/initdc-setup/platform-trust-root.crt
+installed_ca=/usr/local/share/ca-certificates/platform-trust-root.crt
 bundle=/etc/ssl/certs/ca-certificates.crt
-linked_ca=/etc/ssl/certs/ca-cert-contain.pem
-checksum=/etc/ssl/contain-bundle.sha256
+linked_ca=/etc/ssl/certs/ca-cert-platform-trust-root.pem
+checksum=/etc/ssl/ca-bundle.sha256
 
 trust_current() {
 	[[ -s "$bundle" && -s "$checksum" && "$linked_ca" -ef "$installed_ca" ]] || return 1

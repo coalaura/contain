@@ -120,7 +120,7 @@ func resizeDisk(ctx context.Context, directory, disk string, previousSize, size 
 		return err
 	}
 
-	marker := "__CONTAIN_RESIZE_" + rand.Text() + ":"
+	marker := "__RESIZE_" + rand.Text() + ":"
 
 	err = imagecreate.AppendResize(machine.Initrd, repository, marker, size)
 	if err != nil {
@@ -134,7 +134,7 @@ func resizeDisk(ctx context.Context, directory, disk string, previousSize, size 
 
 	defer cleanup()
 
-	boot := machineBoot{cmdline: uartConsole + " rdinit=/contain-resize.sh", systemUUID: image.RecoveryUUID(disk)}
+	boot := machineBoot{cmdline: uartConsole + " rdinit=/resize-fs.sh", systemUUID: image.RecoveryUUID(disk)}
 
 	args, err := maintenanceArgs(&machine, address, boot, "", "")
 	if err != nil {

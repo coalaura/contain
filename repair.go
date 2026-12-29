@@ -123,7 +123,7 @@ func repairDisk(ctx context.Context, directory, disk string, yes bool, output io
 		return 0, err
 	}
 
-	marker := "__CONTAIN_REPAIR_" + rand.Text() + ":"
+	marker := "__REPAIR_" + rand.Text() + ":"
 
 	err = imagecreate.AppendRepair(machine.Initrd, repository, marker, yes)
 	if err != nil {
@@ -137,7 +137,7 @@ func repairDisk(ctx context.Context, directory, disk string, yes bool, output io
 
 	defer cleanup()
 
-	boot := machineBoot{cmdline: uartConsole + " rdinit=/contain-repair.sh", systemUUID: image.RecoveryUUID(disk)}
+	boot := machineBoot{cmdline: uartConsole + " rdinit=/repair-fs.sh", systemUUID: image.RecoveryUUID(disk)}
 
 	args, err := maintenanceArgs(&machine, address, boot, "", "")
 	if err != nil {

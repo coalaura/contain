@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,7 +19,7 @@ import (
 
 const (
 	guestNetworkName = "net0"
-	guestNetworkMTU  = 1280
+	guestNetworkMTU  = sessionwire.NetworkMTU
 	guestNetworkFD   = 4 // ExtraFiles after the readiness pipe.
 )
 
@@ -133,18 +135,11 @@ func startGuestNetwork(endpoint sessionwire.Network, private bool) (int, error) 
 
 	defer transport.Close()
 
-	transport.SetDeadline(time.Now().Add(10 * time.Second))
+	transport.SetWriteDeadline(time.Now().Add(10 * time.Second))
 
 	_, err = io.WriteString(transport, endpoint.Token)
 	if err != nil {
 		return 0, err
-	}
-
-	var handshake [len(sessionwire.NetworkHandshake)]byte
-
-	_, err = io.ReadFull(transport, handshake[:])
-	if err != nil || string(handshake[:]) != sessionwire.NetworkHandshake {
-		return 0, errors.New("network gateway handshake failed")
 	}
 
 	if private {
@@ -173,6 +168,13 @@ func serveGuestNetwork(ready *os.File) error {
 	transport := os.NewFile(guestNetworkFD, "gateway-vsock")
 	defer transport.Close()
 
+	transport.SetReadDeadline(time.Now().Add(10 * time.Second))
+
+	address, err := sessionwire.ReadNetworkHandshake(transport)
+	if err != nil {
+		return fmt.Errorf("network gateway handshake: %w", err)
+	}
+
 	tun, err := openGuestTUN()
 	if err != nil {
 		return fmt.Errorf("create %s (requires the tun module and /dev/net/tun): %w", guestNetworkName, err)
@@ -180,7 +182,7 @@ func serveGuestNetwork(ready *os.File) error {
 
 	defer tun.Close()
 
-	err = configureGuestNetwork()
+	err = configureGuestNetwork(address)
 	if err != nil {
 		return err
 	}
@@ -307,7 +309,7 @@ func openGuestTUN() (*os.File, error) {
 	return os.NewFile(uintptr(descriptor), guestNetworkName), nil
 }
 
-func configureGuestNetwork() error {
+func configureGuestNetwork(address netip.Addr) error {
 	// Configure the static point-to-point link before bringing it up, so Linux
 	// does not send router solicitations or duplicate-address detection probes.
 	settings := [...]string{"accept_ra", "autoconf", "router_solicitations", "accept_dad"}
@@ -321,9 +323,9 @@ func configureGuestNetwork() error {
 
 	commands := [][]string{
 		{"ip", "link", "set", "lo", "up"},
-		{"ip", "link", "set", guestNetworkName, "mtu", "1280", "up"},
-		{"ip", "addr", "add", "192.0.2.2/32", "dev", guestNetworkName},
-		{"ip", "-6", "addr", "add", "fd00:636f:6e74::2/128", "dev", guestNetworkName},
+		{"ip", "link", "set", guestNetworkName, "mtu", strconv.Itoa(guestNetworkMTU), "up"},
+		{"ip", "addr", "add", sessionwire.NetworkGuest + "/32", "dev", guestNetworkName},
+		{"ip", "-6", "addr", "add", address.String() + "/128", "dev", guestNetworkName},
 		{"ip", "route", "replace", "default", "dev", guestNetworkName},
 		{"ip", "-6", "route", "replace", "default", "dev", guestNetworkName},
 	}
