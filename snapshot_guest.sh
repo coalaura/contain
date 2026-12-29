@@ -57,14 +57,15 @@ while [ "$#" -gt 0 ]; do
 	if [ "$kind" = directory ]; then
 		temporary=$(mktemp -d "$parent/.contain-snapshot.XXXXXX")
 		/run/initdc --receive | tar -xf - -C "$temporary" --no-same-owner --no-same-permissions
-		# Extract successfully before removing the old tree; never merge stale guest files.
-		rm -rf -- "$target"
+		# After an exchange the previous tree is at the temporary path.
+		/run/initdc --replace-directory "$temporary" "$target"
+		cleanup
 	else
 		# Replace the directory entry, rather than modifying a possibly hard-linked inode.
 		temporary=$(mktemp "$parent/.contain-snapshot.XXXXXX")
 		/run/initdc --receive > "$temporary"
 		chmod 600 "$temporary"
+		mv -fT -- "$temporary" "$target"
 	fi
-	mv -fT -- "$temporary" "$target"
 	temporary=
 done

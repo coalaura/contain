@@ -33,6 +33,16 @@ func main() {
 	}
 
 	arguments := os.Args[1:]
+	if len(arguments) == 3 && arguments[0] == "--replace-directory" {
+		err := replaceDirectory(arguments[1], arguments[2])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "replace snapshot directory:", err)
+			os.Exit(1)
+		}
+
+		return
+	}
+
 	if len(arguments) == 1 && arguments[0] == "--receive" {
 		socket, err := connectGuestVSOCK(sessionwire.BootstrapPort, false)
 		if err == nil {

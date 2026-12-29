@@ -13,42 +13,60 @@ const (
 	coalesceLimit = 4096
 )
 
+// Only terminal output is kept raw so adjacent reads can be combined.
+type queuedFrame struct {
+	Kind string
+	ID   string
+	Data []byte
+}
+
 type transportQueue struct {
 	id     string
-	frames [queueSize]Frame
+	frames [queueSize]queuedFrame
 	head   int
 	count  int
-	close  Frame
-	resize Frame
-	final  Frame
+	close  queuedFrame
+	resize queuedFrame
+	final  queuedFrame
 	space  chan struct{}
 }
 
 // Transport serializes a shared stream fairly, with bounded storage per session.
 // Close and resize bypass data; cleanup follows all accepted output for its ID.
 type Transport struct {
-	mutex   sync.Mutex
-	queues  []*transportQueue
-	next    int
-	wake    chan struct{}
-	writer  Writer
-	failure error
-	fatal   func(error)
-	ack     chan struct{}
-	done    chan struct{}
+	mutex       sync.Mutex
+	queues      []*transportQueue
+	next        int
+	wake        chan struct{}
+	writer      Writer
+	failure     error
+	fatal       func(error)
+	ack         chan struct{}
+	awaitingAck bool
+	done        chan struct{}
 }
 
 var ErrQueueFull = errors.New("session transport queue exhausted")
 
 func (transport *Transport) Write(frame Frame) error {
-	_, err := transport.enqueue(frame)
+	pending, err := prepareFrame(frame)
+	if err != nil {
+		return err
+	}
+
+	_, err = transport.enqueue(pending)
 
 	return err
 }
 
 // WriteWait applies bounded backpressure only to the calling session's worker.
 func (transport *Transport) WriteWait(frame Frame) error {
-	space, err := transport.enqueue(frame)
+	pending, err := prepareFrame(frame)
+	if err != nil {
+		return err
+	}
+
+	space, err := transport.enqueue(pending)
 	if !errors.Is(err, ErrQueueFull) {
 		return err
 	}
@@ -59,7 +77,7 @@ func (transport *Transport) WriteWait(frame Frame) error {
 	for errors.Is(err, ErrQueueFull) {
 		select {
 		case <-space:
-			space, err = transport.enqueue(frame)
+			space, err = transport.enqueue(pending)
 		case <-transport.done:
 			return io.ErrClosedPipe
 		case <-deadline.C:
@@ -70,22 +88,27 @@ func (transport *Transport) WriteWait(frame Frame) error {
 	return err
 }
 
-// Receive acknowledges complete frames before dispatch. Limiting the console
-// link to one frame in flight prevents TTY buffer overruns under bulk I/O.
+// Receive acknowledges complete frames before dispatch. The shared stream
+// has at most one outstanding frame in each direction.
 func (transport *Transport) Receive(frame Frame) error {
 	if frame.Kind == "ack" {
-		select {
-		case transport.ack <- struct{}{}:
-			return nil
-		default:
+		transport.mutex.Lock()
+		defer transport.mutex.Unlock()
+
+		if !transport.awaitingAck || frame.ID != "" || len(frame.Data) != 0 {
 			return errors.New("unexpected session transport acknowledgment")
 		}
+
+		transport.awaitingAck = false
+		transport.ack <- struct{}{}
+
+		return nil
 	}
 
 	return transport.writer.Write(Frame{Kind: "ack"})
 }
 
-func (transport *Transport) enqueue(frame Frame) (<-chan struct{}, error) {
+func (transport *Transport) enqueue(frame queuedFrame) (<-chan struct{}, error) {
 	transport.mutex.Lock()
 	defer transport.mutex.Unlock()
 
@@ -124,8 +147,6 @@ func (transport *Transport) enqueue(frame Frame) (<-chan struct{}, error) {
 			return queue.space, ErrQueueFull
 		}
 
-		// Callers reuse read buffers immediately after enqueueing.
-		frame.Data = slices.Clone(frame.Data)
 		queue.frames[(queue.head+queue.count)%queueSize] = frame
 		queue.count++
 	}
@@ -139,10 +160,16 @@ func (transport *Transport) enqueue(frame Frame) (<-chan struct{}, error) {
 }
 
 func (transport *Transport) Close(err error) {
+	if err == nil {
+		err = io.ErrClosedPipe
+	}
+
 	transport.mutex.Lock()
+
 	first := transport.failure == nil
 	if first {
 		transport.failure = err
+		transport.awaitingAck = false
 		transport.queues = nil
 		close(transport.done)
 	}
@@ -168,6 +195,9 @@ func (transport *Transport) forward() {
 			transport.mutex.Lock()
 			failed := transport.failure != nil
 			frame := transport.take()
+
+			// A fast peer can acknowledge before Write returns.
+			transport.awaitingAck = frame.Kind != ""
 			transport.mutex.Unlock()
 
 			if failed {
@@ -178,7 +208,14 @@ func (transport *Transport) forward() {
 				break
 			}
 
-			err := transport.writer.Write(frame)
+			var err error
+
+			if frame.Kind == "output" || frame.Kind == "stderr" {
+				err = transport.writer.Write(Frame{Kind: frame.Kind, ID: frame.ID, Data: frame.Data})
+			} else {
+				err = transport.writer.writeEncoded(frame.Data)
+			}
+
 			if err != nil {
 				transport.Close(err)
 
@@ -200,24 +237,18 @@ func (transport *Transport) forward() {
 	}
 }
 
-func (transport *Transport) take() Frame {
+func (transport *Transport) take() queuedFrame {
 	for _, queue := range transport.queues {
 		if queue.close.Kind != "" {
 			// An attachment must reach the broker before its cancellation.
-			if queue.count > 0 && (queue.frames[queue.head].Kind == "open" || queue.frames[queue.head].Kind == "discard") {
-				frame := queue.frames[queue.head]
-
-				queue.frames[queue.head] = Frame{}
-				queue.head = (queue.head + 1) % queueSize
-				queue.count--
-
-				return frame
+			if queue.startsSession() {
+				return queue.pop()
 			}
 
 			frame := queue.close
 
-			queue.close = Frame{}
-			queue.resize = Frame{}
+			queue.close = queuedFrame{}
+			queue.resize = queuedFrame{}
 			clear(queue.frames[:])
 			queue.count = 0
 
@@ -234,10 +265,10 @@ func (transport *Transport) take() Frame {
 		transport.next %= len(transport.queues)
 		queue := transport.queues[transport.next]
 
-		if queue.resize.Kind != "" {
+		if queue.resize.Kind != "" && !queue.startsSession() {
 			frame := queue.resize
 
-			queue.resize = Frame{}
+			queue.resize = queuedFrame{}
 
 			transport.next++
 
@@ -245,11 +276,7 @@ func (transport *Transport) take() Frame {
 		}
 
 		if queue.count > 0 {
-			frame := queue.frames[queue.head]
-
-			queue.frames[queue.head] = Frame{}
-			queue.head = (queue.head + 1) % queueSize
-			queue.count--
+			frame := queue.pop()
 
 			if frame.Kind == "output" || frame.Kind == "stderr" {
 				// Combine only ready bytes, capped at one PTY read per scheduling turn.
@@ -272,7 +299,7 @@ func (transport *Transport) take() Frame {
 					for range count {
 						pending := &queue.frames[queue.head]
 						frame.Data = append(frame.Data, pending.Data...)
-						*pending = Frame{}
+						*pending = queuedFrame{}
 
 						queue.head = (queue.head + 1) % queueSize
 						queue.count--
@@ -281,11 +308,6 @@ func (transport *Transport) take() Frame {
 			}
 
 			transport.next++
-
-			select {
-			case queue.space <- struct{}{}:
-			default:
-			}
 
 			return frame
 		}
@@ -299,7 +321,27 @@ func (transport *Transport) take() Frame {
 		}
 	}
 
-	return Frame{}
+	return queuedFrame{}
+}
+
+func (queue *transportQueue) startsSession() bool {
+	kind := queue.frames[queue.head].Kind
+
+	return kind == "open" || kind == "discard"
+}
+
+func (queue *transportQueue) pop() queuedFrame {
+	frame := queue.frames[queue.head]
+	queue.frames[queue.head] = queuedFrame{}
+	queue.head = (queue.head + 1) % queueSize
+	queue.count--
+
+	select {
+	case queue.space <- struct{}{}:
+	default:
+	}
+
+	return frame
 }
 
 func NewTransport(output io.Writer, fatal func(error)) *Transport {
@@ -315,4 +357,30 @@ func NewTransport(output io.Writer, fatal func(error)) *Transport {
 	go transport.forward()
 
 	return transport
+}
+
+func prepareFrame(frame Frame) (queuedFrame, error) {
+	pending := queuedFrame{Kind: frame.Kind, ID: frame.ID}
+
+	switch frame.Kind {
+	case "ack":
+		return queuedFrame{}, errors.New("cannot queue session acknowledgment")
+	case "output", "stderr":
+		// Bound both the base64 data and worst-case JSON escaping of the ID.
+		if len(frame.Data) > MaxInput || len(frame.ID) > MaxInput {
+			return queuedFrame{}, ErrFrameTooLarge
+		}
+
+		pending.Data = slices.Clone(frame.Data)
+	default:
+		// Reject oversized metadata at the caller, before it reaches the shared writer.
+		data, err := encodeFrame(frame)
+		if err != nil {
+			return queuedFrame{}, err
+		}
+
+		pending.Data = data
+	}
+
+	return pending, nil
 }

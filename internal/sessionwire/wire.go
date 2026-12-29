@@ -11,6 +11,7 @@ import (
 
 const (
 	MaxFrame         = 1 << 20
+	MaxInput         = 64 << 10
 	MaxSessions      = 24
 	SessionPorts     = 24
 	NetworkPort      = 1024
@@ -68,16 +69,18 @@ type Writer struct {
 	failure error
 }
 
+var ErrFrameTooLarge = errors.New("session frame too large")
+
 func (writer *Writer) Write(frame Frame) error {
-	data, err := json.Marshal(frame)
+	data, err := encodeFrame(frame)
 	if err != nil {
 		return err
 	}
 
-	if len(data) > MaxFrame {
-		return errors.New("session frame too large")
-	}
+	return writer.writeEncoded(data)
+}
 
+func (writer *Writer) writeEncoded(data []byte) error {
 	var header [4]byte
 
 	binary.BigEndian.PutUint32(header[:], uint32(len(data)))
@@ -121,7 +124,32 @@ func Read(reader io.Reader) (Frame, error) {
 	var frame Frame
 
 	err = json.Unmarshal(data, &frame)
-	return frame, err
+	if err != nil {
+		return Frame{}, err
+	}
+
+	if frame.Kind == "" {
+		return Frame{}, errors.New("missing session frame kind")
+	}
+
+	return frame, nil
+}
+
+func encodeFrame(frame Frame) ([]byte, error) {
+	if frame.Kind == "" {
+		return nil, errors.New("missing session frame kind")
+	}
+
+	data, err := json.Marshal(frame)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(data) > MaxFrame {
+		return nil, ErrFrameTooLarge
+	}
+
+	return data, nil
 }
 
 func writeFull(writer io.Writer, data []byte) error {

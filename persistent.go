@@ -463,10 +463,20 @@ func (owner *imageSupervisor) runSession(client *imageSession, request *joinRequ
 			Tmp:         guestTemporaryPolicy(),
 			Network:     gateway.Endpoint(),
 		})
+
+		if errors.Is(err, sessionwire.ErrFrameTooLarge) {
+			// The devices are already attached, but the broker never saw the open.
+			discardErr := owner.guest.Write(sessionwire.Frame{Kind: "discard", ID: client.id, Mounts: client.mounts})
+			err = errors.Join(err, discardErr)
+		}
 	}
 
 	if err != nil {
 		client.close(false)
+
+		cleaned, cleanupErr := owner.waitSession(client, terminalLog)
+
+		return cleaned, errors.Join(err, cleanupErr)
 	}
 
 	return owner.waitSession(client, terminalLog)
@@ -521,14 +531,23 @@ func (owner *imageSupervisor) receive(client *imageSession) {
 			return
 		}
 
-		if frame.Kind != "input" && frame.Kind != "resize" && frame.Kind != "eof" {
+		switch frame.Kind {
+		case "input":
+			if len(frame.Data) > sessionwire.MaxInput {
+				return
+			}
+
+			frame = sessionwire.Frame{Kind: "input", ID: client.id, Data: frame.Data}
+		case "resize":
+			frame = sessionwire.Frame{Kind: "resize", ID: client.id, Columns: frame.Columns, Rows: frame.Rows}
+		case "eof":
+			frame = sessionwire.Frame{Kind: "eof", ID: client.id}
+		default:
 			return
 		}
 
 		select {
 		case <-owner.boot:
-			frame.ID = client.id
-
 			err = owner.guest.WriteWait(frame)
 			if err != nil {
 				owner.mutex.Lock()

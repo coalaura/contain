@@ -145,7 +145,8 @@ func initializeGuestNetwork(ctx context.Context, con *console, credentials guest
 		command += " && " + credentials.command
 	}
 
-	command += " && " + guestHelperCleanup
+	// Credentials are sourced into the login shell for subsequent guest services.
+	command = "if " + command + "; then " + guestHelperCleanup + "; else " + guestHelperCleanup + "; false; fi"
 
 	if mode != "closed" {
 		command += " && export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/contain.crt"

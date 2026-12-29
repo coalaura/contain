@@ -3,6 +3,7 @@ package sessionwire
 import (
 	"bufio"
 	"encoding/binary"
+	"errors"
 	"io"
 	"time"
 )
@@ -28,9 +29,13 @@ func (writer *chunkWriter) Write(data []byte) (int, error) {
 	for len(data) > 0 {
 		size := min(len(data), bootstrapChunk)
 		binary.LittleEndian.PutUint32(writer.header[:], uint32(size))
-		writer.socket.SetDeadline(time.Now().Add(bootstrapIdle))
 
-		_, err := writer.socket.Write(writer.header[:])
+		err := writer.socket.SetDeadline(time.Now().Add(bootstrapIdle))
+		if err != nil {
+			return total, err
+		}
+
+		err = writeFull(writer.socket, writer.header[:])
 		if err != nil {
 			return total, err
 		}
@@ -40,6 +45,10 @@ func (writer *chunkWriter) Write(data []byte) (int, error) {
 
 		if err != nil {
 			return total, err
+		}
+
+		if count != size {
+			return total, io.ErrShortWrite
 		}
 
 		data = data[count:]
@@ -63,35 +72,48 @@ func SendBootstrap(socket BootstrapSocket, stream func(io.Writer) error) error {
 		return err
 	}
 
-	socket.SetDeadline(time.Now().Add(bootstrapIdle))
+	err = socket.SetDeadline(time.Now().Add(bootstrapIdle))
+	if err != nil {
+		return err
+	}
 
 	var end [4]byte
 
-	_, err = socket.Write(end[:])
+	err = writeFull(socket, end[:])
 	if err != nil {
 		return err
 	}
 
 	// Keep the host endpoint open until the guest has drained the proxy.
 	_, err = io.ReadFull(socket, end[:1])
-	return err
+	if err != nil {
+		return err
+	}
+
+	if end[0] != 0 {
+		return errors.New("invalid bootstrap acknowledgment")
+	}
+
+	return nil
 }
 
 func ReceiveBootstrap(socket BootstrapSocket, output io.Writer) error {
 	buffer := make([]byte, bootstrapChunk)
 
 	for {
-		socket.SetDeadline(time.Now().Add(bootstrapIdle))
+		err := socket.SetDeadline(time.Now().Add(bootstrapIdle))
+		if err != nil {
+			return err
+		}
 
-		_, err := io.ReadFull(socket, buffer[:4])
+		_, err = io.ReadFull(socket, buffer[:4])
 		if err != nil {
 			return err
 		}
 
 		size := binary.LittleEndian.Uint32(buffer[:4])
 		if size == 0 {
-			_, err = socket.Write(buffer[:1])
-			return err
+			return writeFull(socket, buffer[:1])
 		}
 
 		if size > bootstrapChunk {
@@ -103,7 +125,7 @@ func ReceiveBootstrap(socket BootstrapSocket, output io.Writer) error {
 			return err
 		}
 
-		_, err = output.Write(buffer[:size])
+		err = writeFull(output, buffer[:size])
 		if err != nil {
 			return err
 		}
