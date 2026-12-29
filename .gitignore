@@ -7,3 +7,5 @@ contain
 contain.exe
 /bench/
 *.log
+/*.png
+/*.webp
