@@ -151,12 +151,7 @@ func setupTemporaryGuest() error {
 		return err
 	}
 
-	if len(request.Mounts) > 0 {
-		err = os.MkdirAll("/projects", 0755)
-		if err != nil {
-			return err
-		}
-	}
+	cleanWorkspaceRoots()
 
 	temporary := request.Tmp
 

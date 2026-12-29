@@ -166,6 +166,11 @@ less
 tree
 jq
 fd
+ripgrep
+procps-ng
+util-linux
+pciutils
+strace
 wget
 openssl
 gnupg
@@ -448,6 +453,7 @@ say "Verifying toolchain"
 for command_name in \
     bun go gofmt pace python3 pip3 virtualenv zig gcc g++ cmake curl bash git sudo \
     find grep sed awk diff patch file which less tree jq fd wget openssl gpg tar gzip \
+    rg ps lscpu lsblk findmnt lspci strace \
     bzip2 xz zstd zip unzip lsof ping nslookup pkg-config perl shellcheck shfmt \
     builder vet ffwebp
 do

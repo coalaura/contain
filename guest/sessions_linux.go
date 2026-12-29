@@ -42,9 +42,10 @@ type guestSession struct {
 }
 
 type guestBroker struct {
-	mutex    sync.Mutex
-	sessions map[string]*guestSession
-	output   *sessionwire.Transport
+	mutex          sync.Mutex
+	sessions       map[string]*guestSession
+	output         *sessionwire.Transport
+	workspaceUsers [len(workspaceRoots)]int
 }
 
 func (broker *guestBroker) start(frame sessionwire.Frame) {
@@ -60,6 +61,8 @@ func (broker *guestBroker) start(frame sessionwire.Frame) {
 
 	child := &guestSession{done: make(chan struct{}), queue: make(chan sessionwire.Frame, 64), control: make(chan sessionwire.Frame, 1)}
 	broker.sessions[frame.ID] = child
+
+	broker.trackWorkspaceRoots(&frame, 1)
 
 	broker.mutex.Unlock()
 
@@ -99,6 +102,11 @@ func (broker *guestBroker) run(child *guestSession, frame sessionwire.Frame) {
 	broker.mutex.Lock()
 	delete(broker.sessions, frame.ID)
 	close(child.done)
+
+	if child.cleanupSafe {
+		broker.trackWorkspaceRoots(&frame, -1)
+	}
+
 	broker.mutex.Unlock()
 
 	message := sessionwire.Frame{Kind: "cleaned", ID: frame.ID, Status: status}
@@ -108,6 +116,21 @@ func (broker *guestBroker) run(child *guestSession, frame sessionwire.Frame) {
 	}
 
 	broker.output.Write(message)
+}
+
+// Hold broker.mutex across registration and cleanup: removing a shared
+// mountpoint can detach mounts in another session's namespace.
+func (broker *guestBroker) trackWorkspaceRoots(frame *sessionwire.Frame, delta int) {
+	for index, root := range workspaceRoots {
+		if !usesWorkspaceRoot(frame, root) {
+			continue
+		}
+
+		broker.workspaceUsers[index] += delta
+		if broker.workspaceUsers[index] == 0 {
+			_ = unix.Rmdir(root)
+		}
+	}
 }
 
 func (broker *guestBroker) launch(child *guestSession, frame sessionwire.Frame, status *int) error {
@@ -385,6 +408,8 @@ func runSessionHelper(arguments []string) error {
 }
 
 func serveSessionBroker(firstBus int) error {
+	cleanWorkspaceRoots()
+
 	directories := [...]string{"/root/.config", "/root/.local"}
 
 	for _, directory := range directories {
@@ -694,6 +719,11 @@ func sessionExec(arguments []string) error {
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/bash"
+
+		err = os.Setenv("SHELL", shell)
+		if err != nil {
+			return err
+		}
 	}
 
 	argv := []string{shell, "-l"}

@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"strings"
@@ -11,6 +12,8 @@ import (
 	"github.com/coalaura/contain/internal/sessionwire"
 	"golang.org/x/sys/unix"
 )
+
+var workspaceRoots = [...]string{"/workspace", "/projects"}
 
 func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (result error) {
 	operation := "private mount propagation"
@@ -33,9 +36,11 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 		return err
 	}
 
-	roots := [...]string{"/workspace", "/projects"}
+	for _, root := range workspaceRoots {
+		if !needsWorkspaceMount(request, root) {
+			continue
+		}
 
-	for _, root := range roots {
 		operation = "private " + root
 
 		err = mountWorkspace(root, request.Snapshots)
@@ -199,6 +204,46 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 	}
 
 	return nil
+}
+
+func usesWorkspaceRoot(request *sessionwire.Frame, root string) bool {
+	for index := range request.Mounts {
+		if pathutil.GuestWithin(request.Mounts[index].Path, root) {
+			return true
+		}
+	}
+
+	for _, target := range request.Snapshots {
+		if pathutil.GuestWithin(target, root) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func needsWorkspaceMount(request *sessionwire.Frame, root string) bool {
+	if usesWorkspaceRoot(request, root) {
+		return true
+	}
+
+	// Keep old snapshots and other disk contents hidden even in plain sessions.
+	directory, err := os.OpenFile(root, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+
+	defer directory.Close()
+
+	_, err = directory.Readdirnames(1)
+	return !errors.Is(err, io.EOF)
+}
+
+func cleanWorkspaceRoots() {
+	// Before any sessions start, discard empty mountpoints left by earlier boots.
+	for _, root := range workspaceRoots {
+		_ = unix.Rmdir(root)
+	}
 }
 
 func mountWorkspace(directory string, snapshots []string) error {

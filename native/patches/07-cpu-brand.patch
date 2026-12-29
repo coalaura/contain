@@ -1,0 +1,38 @@
+diff --git a/vmm_core/virt/src/x86/mod.rs b/vmm_core/virt/src/x86/mod.rs
+--- a/vmm_core/virt/src/x86/mod.rs
++++ b/vmm_core/virt/src/x86/mod.rs
+@@ -6,4 +6,5 @@
+ pub mod apic_software_device;
++pub mod processor;
+ pub mod snp;
+ pub mod topology;
+ pub mod vm;
+diff --git a/vmm_core/virt/src/x86/topology.rs b/vmm_core/virt/src/x86/topology.rs
+--- a/vmm_core/virt/src/x86/topology.rs
++++ b/vmm_core/virt/src/x86/topology.rs
+@@ -44,5 +44,7 @@
+         return Err(UnknownVendor(vendor));
+     };
+
++    leaves.extend(super::processor::brand(vendor, topology.vp_count(), max, cpuid));
++
+     // Set the number of VPs per socket in leaf 01h.
+     leaves.push(
+diff --git a/vmm_core/virt_whp/src/lib.rs b/vmm_core/virt_whp/src/lib.rs
+--- a/vmm_core/virt_whp/src/lib.rs
++++ b/vmm_core/virt_whp/src/lib.rs
+@@ -1731,5 +1731,14 @@
+         }
+
++        // Only restrict exits to the brand leaves if no other feature needs CPUID exits.
++        #[cfg(guest_arch = "x86_64")]
++        if !extended_exits.is_set(whp::abi::WHV_EXTENDED_VM_EXITS::X64CpuidExit) {
++            extended_exits |= whp::abi::WHV_EXTENDED_VM_EXITS::X64CpuidExit;
++            whp_config
++                .set_property(whp::PartitionProperty::CpuidExitList(&virt::x86::processor::BRAND_LEAVES))
++                .for_op("set processor brand exits")?;
++        }
++
+         whp_config
+             .set_property(whp::PartitionProperty::ExtendedVmExits(extended_exits))
+             .for_op("set extended vm exits")?;

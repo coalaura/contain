@@ -31,6 +31,7 @@ trap 'exit 143' TERM
 set --
 if "$tools"; then
 	set -- python3 py3-pip py3-virtualenv py3-setuptools rust cargo lld gcc g++ cmake openssh sudo tzdata coreutils findutils grep sed gawk diffutils patch file which less tree jq wget openssl gnupg tar gzip bzip2 xz zstd zip unzip lsof iputils bind-tools build-base linux-headers pkgconf perl shellcheck shfmt
+	set -- "$@" procps-ng util-linux pciutils strace
 fi
 
 if "$tools" || selected opencode; then
@@ -50,11 +51,11 @@ if selected claude; then
 fi
 
 if "$tools" || selected pi; then
-	set -- "$@" fd
+	set -- "$@" fd ripgrep
 fi
 
 if selected pi; then
-	set -- "$@" nodejs npm ripgrep
+	set -- "$@" nodejs npm
 fi
 
 printf '\nInstalling Alpine packages...\n'
@@ -94,7 +95,7 @@ if "$tools"; then
 	ln -sf /usr/bin/lld /usr/bin/rust-lld
 
 	printf '\nVerifying toolchains...\n'
-	for command_name in tap go gofmt pace bun bunx zig builder vet ffwebp rustc cargo lld rust-lld; do
+	for command_name in tap go gofmt pace bun bunx zig builder vet ffwebp rustc cargo lld rust-lld rg ps lscpu lsblk findmnt lspci strace; do
 		command -v "$command_name" >/dev/null 2>&1 || fail "expected command is missing after provisioning: $command_name"
 	done
 
