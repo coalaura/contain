@@ -4,10 +4,55 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/coalaura/contain/internal/sessionwire"
+	"golang.org/x/sys/unix"
 )
+
+func TestReplaceSessionMount(t *testing.T) {
+	target := t.TempDir()
+
+	// Retire the thread with its private namespace when the test returns.
+	runtime.LockOSThread()
+
+	err := unix.Unshare(unix.CLONE_NEWNS)
+	if errors.Is(err, unix.EPERM) {
+		t.Skip("mount namespaces require CAP_SYS_ADMIN")
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		err = unix.Mount("tmpfs", target, "tmpfs", 0, "size=1m")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	err = replaceSessionMount(target, "tmpfs", unix.MS_NODEV, "size=1m")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = unix.Unmount(target, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = detachMount(target)
+	if !errors.Is(err, unix.EINVAL) {
+		t.Fatalf("expected no inherited mount below replacement, got %v", err)
+	}
+}
 
 func TestWorkspaceMountSelection(t *testing.T) {
 	parent := t.TempDir()

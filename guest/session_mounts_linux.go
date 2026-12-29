@@ -70,7 +70,7 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 
 	operation = "private /run"
 
-	err = unix.Mount("tmpfs", "/run", "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=0755,size=256m")
+	err = replaceSessionMount("/run", "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=0755,size=256m")
 	if err != nil {
 		return err
 	}
@@ -87,6 +87,7 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 		return err
 	}
 
+	// Keep the device nodes available across the detach, without inheriting devpts or shm.
 	err = unix.Mount("/dev", "/run/hostdev", "", unix.MS_BIND, "")
 	if err != nil {
 		return err
@@ -94,7 +95,7 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 
 	operation = "private /dev"
 
-	err = unix.Mount("tmpfs", "/dev", "tmpfs", unix.MS_NOSUID, "mode=755,size=16m")
+	err = replaceSessionMount("/dev", "tmpfs", unix.MS_NOSUID, "mode=755,size=16m")
 	if err != nil {
 		return err
 	}
@@ -165,7 +166,7 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 
 	operation = "private /proc"
 
-	err = unix.Mount("proc", "/proc", "proc", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "")
+	err = replaceSessionMount("/proc", "proc", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "")
 	if err != nil {
 		return err
 	}
@@ -173,7 +174,7 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 	// sysfs selects the visible network interfaces at mount time.
 	operation = "readonly /sys"
 
-	err = unix.Mount("sysfs", "/sys", "sysfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "")
+	err = replaceSessionMount("/sys", "sysfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "")
 	if err != nil {
 		return err
 	}
@@ -204,6 +205,23 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 	}
 
 	return nil
+}
+
+func replaceSessionMount(target, filesystem string, flags uintptr, data string) error {
+	// Boot may have stacked mounts. Detach each tree in our private namespace
+	// until the underlying directory is reached. Open relay descriptors stay valid.
+	for {
+		err := detachMount(target)
+		if errors.Is(err, unix.EINVAL) {
+			break
+		}
+
+		if err != nil {
+			return fmt.Errorf("detach inherited mount: %w", err)
+		}
+	}
+
+	return unix.Mount(filesystem, target, filesystem, flags, data)
 }
 
 func usesWorkspaceRoot(request *sessionwire.Frame, root string) bool {
