@@ -184,6 +184,7 @@ func (c *Config) Store(paths *Paths) error {
 			"$.logs":              {yaml.HeadComment("", " session logs keep the current file and one previous file")},
 			"$.logs.max_size_mib": {yaml.HeadComment(" maximum size per log file in MiB (1-1024)")},
 
+			"$.machine":                      {yaml.HeadComment(" VM settings shared by all images")},
 			"$.machine.processors":           {yaml.HeadComment(" amount of processors to assign to the vm")},
 			"$.machine.memory":               {yaml.HeadComment(" amount of memory to assign to the vm (in GiB)")},
 			"$.machine.filesystem":           {yaml.HeadComment(" live host mounts: virtiofs (default) or fuse over VSOCK")},
@@ -192,16 +193,21 @@ func (c *Config) Store(paths *Paths) error {
 			"$.machine.clean":                {yaml.HeadComment(" guest directories cleared offline before startup; defaults to [/tmp], [] disables; skipped with --temporary")},
 			"$.machine.tmp":                  {yaml.HeadComment(" private /tmp per session; disk-backed directories are removed after use")},
 			"$.machine.tmp.backing":          {yaml.HeadComment(" guest (default), memory (requires size, e.g. 2G), or host (optional directory)", " size is supported only for memory; directory only for host")},
+			"$.machine.tmp.size":             {yaml.HeadComment(" per-session memory limit in bytes or with a K, M, G, KiB, MiB or GiB suffix")},
+			"$.machine.tmp.directory":        {yaml.HeadComment(" host parent directory for private /tmp directories (default: image directory)")},
 			"$.machine.cache":                {yaml.HeadComment(" size-aware guest cache maintenance; omitted values retain defaults")},
 			"$.machine.cache.enabled":        {yaml.HeadComment(" enable cache maintenance for all enabled types")},
-			"$.machine.cache.interval":       {yaml.HeadComment(" check Go and Cargo caches at this interval; Zig is checked only at boot")},
-			"$.machine.cache.types":          {yaml.HeadComment(" go, zig and rust; sizes accept MiB, GiB or a percentage of guest filesystem capacity", " per-type enabled: false disables maintenance; only in-guest cleanup protects recent entries")},
+			"$.machine.cache.interval":       {yaml.HeadComment(" check Go and Cargo caches at this interval (minimum 1m); Zig is checked only at boot")},
+			"$.machine.cache.types":          {yaml.HeadComment(" sizes accept MiB, GiB or a percentage of guest filesystem capacity", " above max_size, cleanup aims to reduce the cache to target_size (must be below max_size)", " per-type enabled: false disables maintenance; only in-guest cleanup protects recent entries")},
+			"$.machine.cache.types.go":       {yaml.HeadComment(" Go build cache in /root/.cache/go-build")},
+			"$.machine.cache.types.zig":      {yaml.HeadComment(" Zig global cache in /root/.cache/zig")},
+			"$.machine.cache.types.rust":     {yaml.HeadComment(" Cargo registry cache, sources and Git checkouts under /root/.cargo")},
 
-			"$.machine.login":          {yaml.HeadComment("")},
+			"$.machine.login":          {yaml.HeadComment("", " credentials for the guest console")},
 			"$.machine.login.username": {yaml.HeadComment(" guest console login username")},
 			"$.machine.login.password": {yaml.HeadComment(" guest console login password")},
 
-			"$.machine.network":                {yaml.HeadComment("")},
+			"$.machine.network":                {yaml.HeadComment("", " guest network access and port forwarding")},
 			"$.machine.network.mode":           {yaml.HeadComment(" open (no IP/domain rules), isolated (IP/domain rules) or closed (guest loopback only)")},
 			"$.machine.network.default":        {yaml.HeadComment(" action for unmatched IPs and DNS names in isolated mode: allow or deny")},
 			"$.machine.network.allow":          {yaml.HeadComment(" IP addresses, CIDRs or exact domain names allowed in isolated mode")},
@@ -211,11 +217,14 @@ func (c *Config) Store(paths *Paths) error {
 			"$.machine.network.allow_lan":      {yaml.HeadComment(" allow private and directly connected networks; still subject to network rules")},
 			"$.machine.network.ports":          {yaml.HeadComment(" requested by each session: '[HOST_IP:]HOST:GUEST[/tcp|udp]'; default host 127.0.0.1, protocol tcp", " use --publish for different host bindings in concurrent sessions")},
 
-			"$.machine.dns":           {yaml.HeadComment("")},
+			"$.machine.dns":           {yaml.HeadComment("", " upstream resolvers for guest DNS queries")},
 			"$.machine.dns.primary":   {yaml.HeadComment(" host resolver upstream: IP:port, domain:port or https://... DoH URL")},
 			"$.machine.dns.secondary": {yaml.HeadComment(" fallback DNS upstream; empty disables fallback")},
 
-			"$.shared":    {yaml.HeadComment("", " read/write /shared across all images and sessions", " optional directory: absolute host path or ~/... (default ~/.local/contain/shared)")},
+			"$.shared":           {yaml.HeadComment("", " read/write /shared across all images and sessions", " optional directory: absolute host path or ~/... (default ~/.local/contain/shared)")},
+			"$.shared.enabled":   {yaml.HeadComment(" mount /shared by default; use --no-shared to skip it for one session")},
+			"$.shared.directory": {yaml.HeadComment(" host directory mounted at /shared")},
+
 			"$.mounts":    {yaml.HeadComment("", " additional mounts: host, guest and optional readonly (default false)", " guest: a directory beneath /projects, ~/.config or ~/.local; nested paths are allowed", " writable lists existing relative subdirectories exported read/write; requires readonly: true")},
 			"$.snapshots": {yaml.HeadComment("", " files or directories copied once per session: host and guest (absolute path or ~/...; guest ~ means /root)", " directory snapshots replace the entire guest destination; file copies are private (0600)", " destinations overlapping host mounts or other snapshots are rejected")},
 		}
