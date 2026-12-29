@@ -165,12 +165,25 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 	shutdown := requested
 	contextDone := ctx.Done()
 
+	// Pause only this frontend's reader while its terminal catches up. Keep
+	// shutdown and cancellation live even when the output device stalls.
+	incoming := events
+
 	var (
-		deadline <-chan time.Time
-		timer    *time.Timer
+		pending      chan []byte
+		payload      []byte
+		stalled      <-chan time.Time
+		stallTimer   *time.Timer
+		deadline     <-chan time.Time
+		timer        *time.Timer
+		outputFailed bool
 	)
 
 	defer func() {
+		if stallTimer != nil {
+			stallTimer.Stop()
+		}
+
 		if timer != nil {
 			timer.Stop()
 		}
@@ -194,7 +207,20 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 			deadline = timer.C
 		case <-deadline:
 			return errors.New("session cleanup timed out; image supervisor retains any unconfirmed devices")
-		case event := <-events:
+		case pending <- payload:
+			stallTimer.Stop()
+			stalled = nil
+			pending = nil
+			payload = nil
+			incoming = events
+		case <-stalled:
+			stalled = nil
+			pending = nil
+			payload = nil
+			incoming = events
+			outputFailed = true
+			fail(errors.New("session output stalled; output delivery incomplete"))
+		case event := <-incoming:
 			switch event.Kind {
 			case "progress":
 				if inputDone == nil && !channelClosed(requested) {
@@ -220,6 +246,10 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 					return err
 				}
 			case "output", "stderr":
+				if outputFailed {
+					continue
+				}
+
 				if inputDone == nil {
 					progress.Done()
 				}
@@ -233,7 +263,17 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 				select {
 				case queue <- event.Data:
 				default:
-					fail(errors.New("session output queue exhausted"))
+					incoming = nil
+					pending = queue
+					payload = event.Data
+
+					if stallTimer == nil {
+						stallTimer = time.NewTimer(sessionWriteTimeout)
+					} else {
+						stallTimer.Reset(sessionWriteTimeout)
+					}
+
+					stalled = stallTimer.C
 				}
 			case "error":
 				return errors.New(event.Error)
