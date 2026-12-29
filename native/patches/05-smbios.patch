@@ -1,7 +1,45 @@
+diff --git a/vm/loader/src/linux.rs b/vm/loader/src/linux.rs
+--- a/vm/loader/src/linux.rs
++++ b/vm/loader/src/linux.rs
+@@ -922,5 +922,6 @@
+     // kernel's DMI scan. See `smbios_struct_table_base` / `import_config`.
+     let smbios = smbios.map(|tables| {
+-        crate::smbios::build(&tables, smbios_struct_table_base(acpi_tables.tables.len()))
++        let base = smbios_struct_table_base(acpi_tables.tables.len());
++        crate::smbios::build_with_memory(&tables, base, mem_layout.ram_size())
+     });
+
 diff --git a/vm/loader/src/smbios.rs b/vm/loader/src/smbios.rs
 --- a/vm/loader/src/smbios.rs
 +++ b/vm/loader/src/smbios.rs
-@@ -159,8 +159,5 @@
+@@ -7,5 +7,5 @@
+ //! synthesize SMBIOS tables, so the loader must build them itself. This module
+ //! builds a SMBIOS 3.0 (64-bit) entry point (`_SM3_`) whose structure table
+-//! implements SMBIOS 3.1 (Type 0 BIOS, Type 1 System, Type 127 End-of-table).
++//! implements SMBIOS 3.1 (BIOS, system, optional memory and end-of-table).
+ //! Per DMTF DSP0134, "SMBIOS 3.0 (64-bit) Entry Point" is the fixed name of the
+ //! entry-point format (entry-point revision `01h`); the SMBIOS version the
+@@ -81,5 +81,5 @@
+     /// The 24-byte `_SM3_` entry point.
+     pub entry_point: Vec<u8>,
+-    /// The structure table (Type 0, Type 1, Type 127, plus string sets).
++    /// The structure table, including string sets.
+     pub structure_table: Vec<u8>,
+ }
+@@ -132,4 +132,12 @@
+ /// `table_addr` field.
+ pub fn build(tables: &SmbiosTables<'_>, table_gpa: u64) -> BuiltSmbios {
++    build_with_memory(tables, table_gpa, 0)
++}
++
++pub(crate) fn build_with_memory(
++    tables: &SmbiosTables<'_>,
++    table_gpa: u64,
++    ram_bytes: u64,
++) -> BuiltSmbios {
+     let mut structure_table = Vec::new();
+
+@@ -159,8 +167,5 @@
              bios_size: 0,
              characteristics: spec::BIOS_CHARACTERISTICS_PCI_SUPPORTED.into(),
 -            characteristics_ext: [
@@ -11,10 +49,195 @@ diff --git a/vm/loader/src/smbios.rs b/vm/loader/src/smbios.rs
 +            characteristics_ext: [spec::BIOS_CHARACTERISTICS_EXT1_ACPI, 0],
              bios_major: tables.bios.major,
              bios_minor: tables.bios.minor,
+@@ -199,4 +204,8 @@
+     }
+
++    if ram_bytes != 0 {
++        append_memory(&mut structure_table, &mut handle, ram_bytes);
++    }
++
+     // Type 127 — End of Table.
+     {
+@@ -235,4 +244,68 @@
+ }
+
++fn append_memory(out: &mut Vec<u8>, handle: &mut impl FnMut() -> U16<LE>, ram_bytes: u64) {
++    // Model two equal devices for even GiB allocations, one otherwise. MMIO
++    // holes split address ranges, not devices. Never round a partial MiB.
++    let devices = if ram_bytes.is_multiple_of(2 << 30) {
++        2u16
++    } else {
++        1
++    };
++    let size_mib = (ram_bytes >> 20) / u64::from(devices);
++    if !ram_bytes.is_multiple_of(1 << 20) || size_mib > 0x7fff_ffff {
++        return;
++    }
++
++    let capacity_kib = ram_bytes >> 10;
++    let array = spec::SmbiosType16 {
++        typ: 16,
++        length: size_of::<spec::SmbiosType16>() as u8,
++        handle: handle(),
++        location: 3,         // system board
++        array_use: 3,        // system memory
++        error_correction: 2, // unknown
++        capacity_kib: (capacity_kib.min(0x8000_0000) as u32).into(),
++        error_handle: 0xfffe.into(), // no error information provided
++        devices: devices.into(),
++        extended_capacity: if capacity_kib >= 0x8000_0000 {
++            ram_bytes
++        } else {
++            0
++        }
++        .into(),
++    };
++    out.extend_from_slice(array.as_bytes());
++    out.extend_from_slice(&[0, 0]);
++
++    for locator in [b"Memory 0\0\0", b"Memory 1\0\0"]
++        .into_iter()
++        .take(devices.into())
++    {
++        let device = spec::SmbiosType17 {
++            typ: 17,
++            length: size_of::<spec::SmbiosType17>() as u8,
++            handle: handle(),
++            array_handle: array.handle,
++            error_handle: array.error_handle,
++            total_width: 0xffff.into(),
++            data_width: 0xffff.into(),
++            size: (size_mib.min(0x7fff) as u16).into(),
++            form_factor: 2, // unknown
++            device_locator: 1,
++            memory_type: 2,        // unknown
++            type_detail: 4.into(), // unknown
++            extended_size: if size_mib >= 0x7fff {
++                size_mib as u32
++            } else {
++                0
++            }
++            .into(),
++            ..Default::default()
++        };
++        out.extend_from_slice(device.as_bytes());
++        out.extend_from_slice(locator);
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+@@ -309,4 +382,52 @@
+     }
+
++    #[test]
++    fn memory_inventory_matches_boot_ram() {
++        for (mib, count) in [
++            (1024u64, 1u16),
++            (3072, 1),
++            (8192, 2),
++            (12288, 2),
++            (32767, 1),
++            (65536, 2),
++            (1 << 21, 2),
++        ] {
++            let built = build_with_memory(&test_smbios_tables(), 0xf0020, mib << 20);
++            let table = &built.structure_table;
++            let offset = struct_offset(table, 16).unwrap();
++            let array = &table[offset..];
++            assert_eq!(array[1], 0x17);
++            assert_eq!(&array[13..15], &count.to_le_bytes());
++            let capacity = u32::from_le_bytes(array[7..11].try_into().unwrap());
++            let extended = u64::from_le_bytes(array[15..23].try_into().unwrap());
++            assert_eq!(
++                if capacity == 0x8000_0000 {
++                    extended
++                } else {
++                    u64::from(capacity) << 10
++                },
++                mib << 20
++            );
++            let mut cursor = &array[25..];
++            let mut total = 0u64;
++            for index in 0..count {
++                assert_eq!(&cursor[..2], &[17, 0x28]);
++                assert_eq!(&cursor[2..4], &(3 + index).to_le_bytes());
++                assert_eq!(&cursor[4..6], &array[2..4]);
++                let size = u16::from_le_bytes(cursor[12..14].try_into().unwrap());
++                let extended = u32::from_le_bytes(cursor[28..32].try_into().unwrap());
++                total += if size == 0x7fff {
++                    u64::from(extended)
++                } else {
++                    u64::from(size)
++                };
++                assert_eq!(&cursor[40..50], format!("Memory {index}\0\0").as_bytes());
++                cursor = &cursor[50..];
++            }
++            assert_eq!(total, mib);
++            assert_eq!(cursor, &[127, 4, 3 + count as u8, 0, 0, 0]);
++        }
++    }
++
+     #[test]
+     fn strings_resolve() {
 diff --git a/vm/loader/src/smbios/spec.rs b/vm/loader/src/smbios/spec.rs
 --- a/vm/loader/src/smbios/spec.rs
 +++ b/vm/loader/src/smbios/spec.rs
-@@ -103,6 +103,4 @@
+@@ -89,4 +89,53 @@
+ const_assert_eq!(size_of::<SmbiosType1>(), 0x1b);
+
++/// SMBIOS Type 16 - Physical Memory Array.
++#[repr(C)]
++#[derive(IntoBytes, Immutable)]
++pub struct SmbiosType16 {
++    pub typ: u8,
++    pub length: u8,
++    pub handle: U16<LE>,
++    pub location: u8,
++    pub array_use: u8,
++    pub error_correction: u8,
++    pub capacity_kib: U32<LE>,
++    pub error_handle: U16<LE>,
++    pub devices: U16<LE>,
++    pub extended_capacity: U64<LE>,
++}
++const_assert_eq!(size_of::<SmbiosType16>(), 0x17);
++
++/// SMBIOS Type 17 - Memory Device (SMBIOS 3.1).
++#[repr(C)]
++#[derive(Default, IntoBytes, Immutable)]
++pub struct SmbiosType17 {
++    pub typ: u8,
++    pub length: u8,
++    pub handle: U16<LE>,
++    pub array_handle: U16<LE>,
++    pub error_handle: U16<LE>,
++    pub total_width: U16<LE>,
++    pub data_width: U16<LE>,
++    pub size: U16<LE>,
++    pub form_factor: u8,
++    pub device_set: u8,
++    pub device_locator: u8,
++    pub bank_locator: u8,
++    pub memory_type: u8,
++    pub type_detail: U16<LE>,
++    pub speed: U16<LE>,
++    pub manufacturer: u8,
++    pub serial: u8,
++    pub asset_tag: u8,
++    pub part_number: u8,
++    pub attributes: u8,
++    pub extended_size: U32<LE>,
++    pub configured_speed: U16<LE>,
++    pub minimum_voltage: U16<LE>,
++    pub maximum_voltage: U16<LE>,
++    pub configured_voltage: U16<LE>,
++}
++const_assert_eq!(size_of::<SmbiosType17>(), 0x28);
++
+ /// SMBIOS Type 127 — End of Table, 4 bytes.
+ #[repr(C)]
+@@ -103,6 +152,4 @@
  /// Type 0 BIOS characteristics extension byte 1: ACPI supported (bit 0).
  pub const BIOS_CHARACTERISTICS_EXT1_ACPI: u8 = 1 << 0;
 -/// Type 0 BIOS characteristics extension byte 2: virtual machine (bit 4).
