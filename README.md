@@ -40,7 +40,9 @@ contain --mount ./datasets:data:ro   # read-only mount at /projects/data
 contain --publish 8080:80             # expose a guest service on localhost
 contain --plain                      # shell at / without session mounts or commands
 contain --dry                        # preview without booting
+contain --gui                        # shell with a private X11 desktop
 contain status                       # running VMs, sessions and their IDs
+contain gui 5d7493                   # open or reconnect to that session's desktop
 contain stop 5d7493                  # stop one session by unique ID prefix
 contain stop --image dev             # stop all sessions and the dev VM
 contain logs                         # list saved log IDs and types
@@ -51,6 +53,7 @@ contain logs                         # list saved log IDs and types
 | Session option                                           | Effect                                                                                                           |
 | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `--image NAME`, `-i`                                     | Select a managed image; default `alpine`.                                                                        |
+| `--gui`                                                  | Skip the configured command and set `DISPLAY=:0`. An explicit `--run` still takes precedence.                       |
 | `--shell`, `-s`                                          | Ignore the configured startup command and start a shell.                                                         |
 | `--run COMMAND`, `-r`                                    | Run a single-line Bash command; incompatible with `--shell`.                                                     |
 | `--plain`, `-p`                                          | Shell at `/`, skipping the session's workspace, mounts and commands. Overrides `--shell`, `--run` and `--mount`. |
@@ -498,12 +501,23 @@ Each log retains a current `.log` and previous `.1.log`, rotating at `logs.max_s
 
 A killed supervisor, host crash, power loss or unresponsive guest can prevent graceful shutdown and require `contain repair`. The OS releases process-owned sockets and locks but cannot run filesystem cleanup: temporary initramfs copies and Linux socket directories may remain. Remove known leftovers only after confirming the session and VM have stopped; do not remove image lock files. A killed frontend can leave a surviving terminal in raw mode. These safeguards apply to normal sessions, not provisioning/recovery commands.
 
+## Graphical sessions
+
+Use `contain --gui` to start an interactive shell with a private software-rendered X11 desktop. It skips `machine.command` like `--shell`. Use `--gui --run COMMAND` to start a specific command with the display available. The Windows viewer uses GDI. Linux requires an X11 or XWayland display on the supervisor's desktop. The first request unpacks about 48 MiB of bundled Alpine software under the session's private `/run`. Existing images need no changes or package downloads. The desktop starts with no open windows.
+
+Click **Terminal**, right-click the background or press Ctrl+Alt+T to launch xterm. Drag a title bar to move a window, drag its borders or corners to resize it, or double-click the title bar to toggle maximization. Click a taskbar entry to restore a minimized window. JWM manages windows inside the guest. The desktop starts at 1280×800 and follows the viewer’s usable area after a brief resize delay, up to 4096 pixels per axis. The Windows viewer draws one guest pixel per physical display pixel when the sizes match. It temporarily fits the last frame to the window during a resize and falls back to filtered scaling if the server refuses a size.
+
+Run `contain gui [--image NAME] SESSION` with a unique ID prefix from `contain status` to open a desktop on a running persistent session. The session must use a supervisor from a build with GUI support. In an already running shell, use `export DISPLAY=:0` to launch graphical applications. Only one viewer can connect at a time. Closing its window preserves the desktop until the original command or shell exits. Temporary sessions support `--gui` at startup only.
+
+The host and guest exchange raw framebuffer updates and keyboard and pointer events on a dedicated VSOCK stream. TigerVNC listens on a session-local Unix socket. There is no TCP listener, host clipboard integration, GPU passthrough or native Wayland forwarding. Programs on the same display can observe one another's input. The desktop inherits the session's privileges, mounts and network policy.
+
 ## Building from source
 
-Use Go 1.27.4 or newer, Rust 1.97.0, Bun and [builder](https://github.com/coalaura/builder). Native builds currently target Linux and Windows amd64. On a Linux build host, install a C/C++ toolchain, binutils (including objcopy), Clang/libclang, pkg-config and protoc; Windows cross-builds also require MinGW-w64 GCC and binutils. Linux native builds require Zig on PATH, matching builder's version (currently 0.17.1), so OpenVMM's C dependencies and the final Go link use the same GNU sysroot. Generate `guest/guest-agent` and compile the pinned OpenVMM library before linking Contain:
+Use Go 1.27.4 or newer, Rust 1.97.0, Bun and [builder](https://github.com/coalaura/builder). Native builds currently target Linux and Windows amd64. On a Linux build host, install a C/C++ toolchain, binutils (including objcopy), Clang/libclang, pkg-config and protoc; Windows cross-builds also require MinGW-w64 GCC and binutils. Linux native builds require Zig on PATH, matching builder's version (currently 0.17.1), so OpenVMM's C dependencies and the final Go link use the same GNU sysroot. Package the desktop with Docker (Linux containers), generate `guest/guest-agent` and compile the pinned OpenVMM library before linking Contain. Run the package step again when changing the desktop build scripts.
 
 ```sh
 git submodule update --init native/openvmm
+sh desktop/build.sh
 go generate .
 bun native/build.js linux
 builder build go linux --cgo --dyn --gnu --compat --no-gen --output contain

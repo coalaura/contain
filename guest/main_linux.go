@@ -33,6 +33,25 @@ func main() {
 	}
 
 	arguments := os.Args[1:]
+	if len(arguments) == 3 && arguments[0] == "--desktop-temporary" {
+		err := temporaryDesktop(arguments[1], arguments[2])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		return
+	}
+
+	if len(arguments) == 2 && arguments[0] == "--serve-desktop" {
+		err := serveDesktop(arguments[1])
+		if err != nil {
+			os.Exit(1)
+		}
+
+		return
+	}
+
 	if len(arguments) == 3 && arguments[0] == "--replace-directory" {
 		err := replaceDirectory(arguments[1], arguments[2])
 		if err != nil {
@@ -315,6 +334,10 @@ func launchGuestService(input io.Reader, device *os.File, arguments ...string) (
 	writer.Close()
 
 	timeout := 20 * time.Second
+
+	if len(arguments) > 0 && arguments[0] == "--serve-desktop" {
+		timeout = time.Minute
+	}
 
 	if len(arguments) > 0 && arguments[0] == "--serve-cache" && !slices.Contains(arguments, "--skip-cache-startup") {
 		timeout = cache.StartupTimeout

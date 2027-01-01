@@ -199,6 +199,17 @@ func (service *Service) Path() string {
 	return filepath.Join(service.directory, "v")
 }
 
+// ReserveStream shares the gateway's monotonically increasing port space.
+// It does not create an IP gateway, even in closed network mode.
+func (service *Service) ReserveStream() sessionwire.Network {
+	service.mutex.Lock()
+	defer service.mutex.Unlock()
+
+	service.nextPort++
+
+	return sessionwire.Network{Port: service.nextPort, Token: rand.Text()}
+}
+
 func (service *Service) PortPath(port uint32) string {
 	return service.Path() + "_" + strconv.FormatUint(uint64(port), 10)
 }

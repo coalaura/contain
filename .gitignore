@@ -1,5 +1,6 @@
 /alpine/build
 /guest/guest-agent
+/guest/desktop.tar.gz
 /.build
 /internal/openvmm/lib
 /internal/openvmm/link_*.go

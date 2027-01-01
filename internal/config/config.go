@@ -189,7 +189,7 @@ func (c *Config) Store(paths *Paths) error {
 			"$.machine.memory":               {yaml.HeadComment(" amount of memory to assign to the vm (in GiB)")},
 			"$.machine.filesystem":           {yaml.HeadComment(" live host mounts: virtiofs (default) or fuse over VSOCK")},
 			"$.machine.disk_warning_percent": {yaml.HeadComment(" warn at this disk usage percentage on session start, join and VM shutdown (1-100); 0 disables")},
-			"$.machine.command":              {yaml.HeadComment(" optional single-line shell command in /workspace/{basename}; ends the session on exit (skipped with --shell)")},
+			"$.machine.command":              {yaml.HeadComment(" optional single-line shell command in /workspace/{basename}; ends the session on exit (skipped with --shell or --gui)")},
 			"$.machine.clean":                {yaml.HeadComment(" guest directories cleared offline before startup; defaults to [/tmp], [] disables; skipped with --temporary")},
 			"$.machine.tmp":                  {yaml.HeadComment(" private /tmp per session; disk-backed directories are removed after use")},
 			"$.machine.tmp.backing":          {yaml.HeadComment(" guest (default), memory (requires size, e.g. 2G), or host (optional directory)", " size is supported only for memory; directory only for host")},

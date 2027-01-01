@@ -56,6 +56,7 @@ type Frame struct {
 	DiskPercent int       `json:",omitempty"`
 	Terminal    Terminal  `json:",omitzero"`
 	Tmp         Temporary `json:",omitzero"`
+	Desktop     *Network  `json:",omitempty"`
 	Network     Network   `json:",omitzero"`
 	Columns     uint16    `json:",omitempty"`
 	Rows        uint16    `json:",omitempty"`

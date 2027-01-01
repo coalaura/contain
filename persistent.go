@@ -34,6 +34,7 @@ const (
 )
 
 type joinRequest struct {
+	GUI         bool `json:"-"`
 	Signature   string
 	Ports       []string
 	Mounts      []mount.Mount
@@ -81,6 +82,7 @@ type imageSupervisor struct {
 }
 
 type imageSession struct {
+	desktop       desktopSlot
 	id            string
 	info          sessionStatus
 	done          chan struct{}
@@ -229,7 +231,8 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 		err = json.Unmarshal(frame.Data, &request)
 	}
 
-	if err == nil && (frame.Kind != "join" || request.Signature != owner.signature) {
+	request.GUI = frame.Kind == "join-gui"
+	if err == nil && ((frame.Kind != "join" && !request.GUI) || request.Signature != owner.signature) {
 		err = errors.New("incompatible VM-wide settings: CPU, memory, kernel, disk, filesystem, network, credentials, snapshots, startup cleanup, temporary storage and cache policies must match the running image")
 	}
 
@@ -447,6 +450,22 @@ func (owner *imageSupervisor) runSession(client *imageSession, request *joinRequ
 		}
 	}
 
+	var desktop *sessionwire.Network
+
+	if request.GUI && !channelClosed(client.stop) {
+		var link *desktopLink
+
+		link, err = client.desktop.start(owner.network, client.done)
+		if err == nil {
+			desktop = &link.endpoint
+		}
+
+		if err != nil {
+			client.output.Write(sessionwire.Frame{Kind: "error", Error: err.Error()})
+			client.close(false)
+		}
+	}
+
 	if channelClosed(client.stop) {
 		err = owner.guest.Write(sessionwire.Frame{Kind: "discard", ID: client.id, Mounts: client.mounts})
 	} else {
@@ -462,6 +481,7 @@ func (owner *imageSupervisor) runSession(client *imageSession, request *joinRequ
 			Terminal:    request.Terminal,
 			Tmp:         guestTemporaryPolicy(),
 			Network:     gateway.Endpoint(),
+			Desktop:     desktop,
 		})
 
 		if errors.Is(err, sessionwire.ErrFrameTooLarge) {
@@ -1044,7 +1064,7 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 
 		// Only an explicit pre-admission rejection proves the command cannot
 		// run. Never replay a join on a transport error or missing reply.
-		conn, err = joinImage(conn, data)
+		conn, err = joinImage(conn, data, request.GUI)
 		if !errors.Is(err, errSupervisorClosing) {
 			return conn, err
 		}
@@ -1084,7 +1104,7 @@ func connectImage(ctx context.Context, request joinRequest) (net.Conn, error) {
 		return nil, err
 	}
 
-	return joinImage(conn, data)
+	return joinImage(conn, data, request.GUI)
 }
 
 func checkDiscovery(ctx context.Context, deadline time.Time) error {
@@ -1219,10 +1239,17 @@ func supervisorDiagnostic(path string) string {
 	return strings.TrimSpace(strings.TrimPrefix(line, "!!"))
 }
 
-func joinImage(conn net.Conn, data []byte) (net.Conn, error) {
+func joinImage(conn net.Conn, data []byte, gui bool) (net.Conn, error) {
 	writer := sessionwire.Writer{Output: deadlineWriter{conn: conn}}
 
-	err := writer.Write(sessionwire.Frame{Kind: "join", Data: data})
+	// Older supervisors must reject GUI admission before starting a command.
+	kind := "join"
+
+	if gui {
+		kind = "join-gui"
+	}
+
+	err := writer.Write(sessionwire.Frame{Kind: kind, Data: data})
 	if err != nil {
 		conn.Close()
 

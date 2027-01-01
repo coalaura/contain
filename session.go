@@ -25,6 +25,7 @@ type supervisedSession struct {
 	ctx           context.Context
 	cancel        context.CancelFunc
 	plain         bool
+	gui           bool
 	requested     chan struct{}
 	commandExited chan struct{}
 	processExited chan struct{}

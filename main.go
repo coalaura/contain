@@ -36,6 +36,16 @@ var (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == viewerArgument {
+		err := viewDesktop()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		return
+	}
+
 	if len(os.Args) > 1 && os.Args[1] == imageSupervisorArgument {
 		err := initializeImageSupervisor()
 		if err != nil {
@@ -76,7 +86,7 @@ func main() {
 	cmd := &cli.Command{
 		Name:            "contain",
 		Usage:           "Run tools and agents in an isolated Linux workspace",
-		UsageText:       "contain [run] [options]\n" + statusUsage + "\n" + stopUsage + "\n" + logsUsage + "\n" + createUsage + "\ncontain resize [--image NAME] --size SIZE\ncontain repair [--image NAME] [--yes]\ncontain clean [--image NAME]\ncontain list\ncontain remove NAME",
+		UsageText:       "contain [run] [options]\n" + guiUsage + "\n" + statusUsage + "\n" + stopUsage + "\n" + logsUsage + "\n" + createUsage + "\ncontain resize [--image NAME] --size SIZE\ncontain repair [--image NAME] [--yes]\ncontain clean [--image NAME]\ncontain list\ncontain remove NAME",
 		Version:         version,
 		HideHelpCommand: true,
 		DefaultCommand:  "run",
@@ -88,6 +98,10 @@ func main() {
 				DisableSliceFlagSeparator: true,
 				Flags: []cli.Flag{
 					imageFlag(),
+					&cli.BoolFlag{
+						Name:  "gui",
+						Usage: "Open a desktop and start a shell unless --run is specified",
+					},
 					&cli.BoolFlag{
 						Name:    "plain",
 						Aliases: []string{"p"},
@@ -134,6 +148,13 @@ func main() {
 					},
 				},
 				Action: run,
+			},
+			{
+				Name:      "gui",
+				Usage:     "Open the desktop of an active persistent session",
+				UsageText: guiUsage,
+				Flags:     []cli.Flag{managedImageFlag()},
+				Action:    attachDesktop,
 			},
 			{
 				Name:      "status",
@@ -411,7 +432,7 @@ func run(ctx context.Context, command *cli.Command) error {
 
 		if command.IsSet("run") {
 			startupCommand = command.String("run")
-		} else if command.Bool("shell") {
+		} else if command.Bool("shell") || command.Bool("gui") {
 			startupCommand = ""
 		}
 
@@ -442,6 +463,10 @@ func run(ctx context.Context, command *cli.Command) error {
 	if command.Bool("dry-run") {
 		timer.Done()
 
+		if command.Bool("gui") {
+			fmt.Fprintln(command.Writer, "Desktop: private X11 display :0 (software rendering)")
+		}
+
 		return printDryRun(command.Writer, config.Machine.Disk, mounts, snapshots, ports, startupCommand, temporary, config.Machine.Clean)
 	}
 
@@ -456,6 +481,7 @@ func run(ctx context.Context, command *cli.Command) error {
 
 	if session != nil {
 		session.plain = plain
+		session.gui = command.Bool("gui")
 	}
 
 	if imageOwner != nil {
@@ -463,7 +489,7 @@ func run(ctx context.Context, command *cli.Command) error {
 	}
 
 	if !temporary {
-		return runPersistentFrontend(ctx, mounts, snapshots, startupCommand, start)
+		return runPersistentFrontend(ctx, mounts, snapshots, startupCommand, start, command.Bool("gui"))
 	}
 
 	owner := &imageSupervisor{stopped: make(chan struct{})}

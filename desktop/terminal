@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /run/d/b/xterm -fa "DejaVu Sans Mono" -fs 12 -geometry 88x28 -b 10 -bg '#111e2c' -fg '#e1eaf2' -cr '#91e3db' -T Terminal -e "${SHELL:-/bin/bash}" -l

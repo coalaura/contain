@@ -1,0 +1,82 @@
+<?xml version="1.0"?>
+<JWM>
+    <Desktops width="1" height="1">
+        <Background type="image">/run/d/alpine.svg</Background>
+    </Desktops>
+    <Tray x="0" y="-1" height="40">
+        <Spacer width="8"/>
+        <TrayButton label=" Terminal  " icon="/run/d/terminal.svg" popup="New terminal (Ctrl+Alt+T)">exec:/run/d/b/terminal</TrayButton>
+        <Spacer width="10"/>
+        <TaskList maxwidth="224"/>
+        <TrayButton label="  Show desktop  ">showdesktop</TrayButton>
+        <Spacer width="12"/>
+        <Clock format="%H:%M"/>
+        <Spacer width="16"/>
+    </Tray>
+    <RootMenu onroot="3" height="32">
+        <Program label="New terminal      Ctrl+Alt+T">/run/d/b/terminal</Program>
+    </RootMenu>
+
+    <Group>
+        <Class>^XTerm$</Class>
+        <Option>icon:/run/d/terminal.svg</Option>
+    </Group>
+    <WindowStyle decorations="flat">
+        <Font>DejaVu Sans-10:bold</Font>
+        <Width>5</Width>
+        <Height>30</Height>
+        <Corner>4</Corner>
+        <Foreground>#becddb</Foreground>
+        <Background>#243142</Background>
+        <Active>
+            <Foreground>#f6fbff</Foreground>
+            <Background>#304961</Background>
+        </Active>
+    </WindowStyle>
+    <TrayStyle decorations="flat">
+        <Font>DejaVu Sans-10</Font>
+        <Background>#101c2b</Background>
+        <Foreground>#dce6f0</Foreground>
+    </TrayStyle>
+    <TrayButtonStyle>
+        <Font>DejaVu Sans-10:bold</Font>
+        <Foreground>#91e3db</Foreground>
+        <Background>#101c2b</Background>
+        <Active><Foreground>#ffffff</Foreground><Background>#34536a</Background></Active>
+    </TrayButtonStyle>
+    <TaskListStyle group="false">
+        <Font>DejaVu Sans-10</Font>
+        <Foreground>#c4d2e0</Foreground>
+        <Background>#1d2e40</Background>
+        <Active><Foreground>#ffffff</Foreground><Background>#36546d</Background></Active>
+        <Minimized><Foreground>#93a4b7</Foreground><Background>#101c2b</Background></Minimized>
+    </TaskListStyle>
+    <MenuStyle decorations="flat">
+        <Font>DejaVu Sans-10</Font>
+        <Foreground>#e5eef5</Foreground>
+        <Background>#18293a</Background>
+        <Active><Foreground>#ffffff</Foreground><Background>#36546d</Background></Active>
+    </MenuStyle>
+
+    <FocusModel>click</FocusModel>
+    <MoveMode coordinates="off">opaque</MoveMode>
+    <ResizeMode coordinates="off">opaque</ResizeMode>
+    <Mouse context="title" button="1">move</Mouse>
+    <Mouse context="title" button="11">maximize</Mouse>
+    <Mouse context="title" button="3">window</Mouse>
+    <Mouse context="border" button="1">resize</Mouse>
+    <Mouse context="icon" button="1">window</Mouse>
+    <Mouse context="close" button="-1">close</Mouse>
+    <Mouse context="maximize" button="-1">maximize</Mouse>
+    <Mouse context="minimize" button="-1">minimize</Mouse>
+    <Key key="Up">up</Key>
+    <Key key="Down">down</Key>
+    <Key key="Left">left</Key>
+    <Key key="Right">right</Key>
+    <Key key="Return">select</Key>
+    <Key key="Escape">escape</Key>
+    <Key mask="CA" key="t">exec:/run/d/b/terminal</Key>
+    <Key mask="A" key="F10">maximize</Key>
+    <Key mask="A" key="F3">nextstacked</Key>
+    <StartupCommand>touch /run/d/ready</StartupCommand>
+</JWM>

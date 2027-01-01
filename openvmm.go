@@ -600,6 +600,24 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		return startupError(ctx, exited, &processErr, err)
 	}
 
+	if session.gui {
+		var slot desktopSlot
+
+		link, desktopErr := slot.start(service, processExited)
+		if desktopErr != nil {
+			return desktopErr
+		}
+
+		defer link.cancel()
+
+		start := guestAgentCommand + " --desktop-temporary " + strconv.FormatUint(uint64(link.endpoint.Port), 10) + " " + shellQuote(link.endpoint.Token)
+
+		_, err = con.runShellOutputTimeout(startupCtx, start+" && export DISPLAY=:0", time.Minute)
+		if err != nil {
+			return startupError(ctx, exited, &processErr, err)
+		}
+	}
+
 	err = con.startCommand(startupCtx, command)
 	if err != nil {
 		return startupError(ctx, exited, &processErr, err)

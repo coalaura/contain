@@ -7,6 +7,7 @@ require (
 	github.com/diskfs/go-diskfs v1.9.6
 	github.com/goccy/go-yaml v1.19.2
 	github.com/google/uuid v1.6.0
+	github.com/jezek/xgb v1.3.1
 	github.com/mattn/go-sqlite3 v1.14.55
 	github.com/urfave/cli/v3 v3.16.0
 	golang.org/x/net v0.65.0

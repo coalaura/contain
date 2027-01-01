@@ -9,6 +9,10 @@ import (
 
 const supervisorRefused = syscall.ECONNREFUSED
 
+func configureViewer(command *exec.Cmd) {
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+}
+
 func configureImageSupervisor(command *exec.Cmd) error {
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 

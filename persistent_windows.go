@@ -4,11 +4,16 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 )
 
 const supervisorRefused = windows.WSAECONNREFUSED
+
+func configureViewer(command *exec.Cmd) {
+	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+}
 
 func configureImageSupervisor(command *exec.Cmd) error {
 	return configureSupervisor(command, nil, nil)

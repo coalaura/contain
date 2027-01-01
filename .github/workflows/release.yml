@@ -58,6 +58,9 @@ jobs:
           tar -xJf "$RUNNER_TEMP/zig.tar.xz" --strip-components=1 -C "$RUNNER_TEMP/zig"
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
+      - name: Package guest desktop
+        run: sh desktop/build.sh
+
       - name: Build embedded OpenVMM
         run: bun native/build.js ${{ matrix.os }}
 

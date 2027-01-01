@@ -492,7 +492,7 @@ func serveSessionBroker(firstBus int) error {
 
 				broker.output.Write(response)
 			}()
-		case "input", "eof", "resize", "close":
+		case "input", "eof", "resize", "close", "gui":
 			broker.deliver(frame)
 		default:
 			return fmt.Errorf("invalid shared session frame kind %q", frame.Kind)
@@ -541,6 +541,17 @@ func sessionInit() (result error) {
 	// launches on this thread and retire it when session init exits.
 	runtime.LockOSThread()
 
+	var desktop *os.File
+
+	if request.Desktop != nil {
+		desktop, err = dialDesktop(*request.Desktop)
+		if err != nil {
+			return err
+		}
+
+		defer desktop.Close()
+	}
+
 	relays := make(map[int]string, len(request.Mounts)+1)
 
 	err = setupSessionMounts(&request, relays)
@@ -559,6 +570,17 @@ func sessionInit() (result error) {
 
 	command.Dir = request.Directory
 	command.Env = append(request.Terminal.Environment(os.Environ()), "XDG_RUNTIME_DIR=/run/user/0")
+
+	if desktop != nil {
+		_, err = launchGuestService(nil, desktop, "--serve-desktop", request.Directory)
+		desktop.Close()
+
+		if err != nil {
+			return err
+		}
+
+		command.Env = append(command.Env, "DISPLAY=:0")
+	}
 
 	ready := sessionwire.Frame{Kind: "ready"}
 
@@ -598,7 +620,7 @@ func sessionInit() (result error) {
 		go forwardGuestOutput(streams.stderr, "stderr", false, output, readDone)
 	}
 
-	go streams.receive(pid, &request, inputStopped)
+	go streams.receive(pid, &request, inputStopped, unix.Gettid())
 
 	var relayErr error
 
@@ -700,6 +722,15 @@ func sessionExec(arguments []string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
+	err := restrictWorkload()
+	if err != nil {
+		return err
+	}
+
+	return execShell(arguments)
+}
+
+func restrictWorkload() error {
 	// Keep ordinary file ownership, ptrace and networking operations, but prevent
 	// access to VM-wide mounts, devices, clocks, modules and power controls.
 	capabilities := []int{unix.CAP_SYS_ADMIN, unix.CAP_SYS_BOOT, unix.CAP_SYS_MODULE, unix.CAP_SYS_RAWIO, unix.CAP_SYS_TIME, unix.CAP_MKNOD, unix.CAP_NET_ADMIN, unix.CAP_SYS_PTRACE, unix.CAP_SYS_RESOURCE}
@@ -711,16 +742,15 @@ func sessionExec(arguments []string) error {
 		}
 	}
 
-	err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
-	if err != nil {
-		return err
-	}
+	return unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+}
 
+func execShell(arguments []string) error {
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/bash"
 
-		err = os.Setenv("SHELL", shell)
+		err := os.Setenv("SHELL", shell)
 		if err != nil {
 			return err
 		}

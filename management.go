@@ -66,6 +66,8 @@ func (owner *imageSupervisor) handleManagement(conn net.Conn) {
 	response := sessionwire.Frame{Kind: request.Kind}
 
 	switch request.Kind {
+	case "gui":
+		err = owner.openDesktop(request.ID, string(request.Data))
 	case "status":
 		response.Data, err = json.Marshal(owner.status())
 	case "stop", "stop-vm":

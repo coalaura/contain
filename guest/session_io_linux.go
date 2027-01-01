@@ -52,7 +52,7 @@ func (streams *sessionIO) close() {
 	streams.stderr.Close()
 }
 
-func (streams *sessionIO) receive(pid int, request *sessionwire.Frame, stopped chan<- error) {
+func (streams *sessionIO) receive(pid int, request *sessionwire.Frame, stopped chan<- error, networkThread int) {
 	input := make(chan sessionwire.Frame, 64)
 
 	stop := func(err error) {
@@ -82,6 +82,10 @@ func (streams *sessionIO) receive(pid int, request *sessionwire.Frame, stopped c
 		}
 
 		switch frame.Kind {
+		case "gui":
+			if frame.Desktop != nil {
+				go attachGuestDesktop(*frame.Desktop, request.Directory, networkThread)
+			}
 		case "close":
 			if frame.Graceful {
 				streams.terminate(pid, request)

@@ -17,7 +17,7 @@ import (
 	"golang.org/x/term"
 )
 
-func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, start time.Time) (result error) {
+func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots []snapshot.Snapshot, command string, start time.Time, gui bool) (result error) {
 	defer func() {
 		result = errors.Join(result, ctx.Err())
 	}()
@@ -36,6 +36,7 @@ func runPersistentFrontend(ctx context.Context, mounts []mount.Mount, snapshots 
 
 	join := joinRequest{
 		Signature:   signature,
+		GUI:         gui,
 		Ports:       config.Machine.Network.Ports,
 		Mounts:      mounts,
 		Command:     command,
