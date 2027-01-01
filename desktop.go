@@ -169,6 +169,7 @@ func (slot *desktopSlot) start(service *network.Service, done <-chan struct{}) (
 func (link *desktopLink) serve(ctx context.Context, listener *net.UnixListener) error {
 	deadline := time.Now().Add(45 * time.Second)
 	listener.SetDeadline(deadline)
+	cached := false
 
 	for {
 		conn, err := listener.AcceptUnix()
@@ -191,7 +192,6 @@ func (link *desktopLink) serve(ctx context.Context, listener *net.UnixListener) 
 			continue
 		}
 
-		listener.Close()
 		defer conn.Close()
 
 		stop := context.AfterFunc(ctx, func() {
@@ -209,7 +209,11 @@ func (link *desktopLink) serve(ctx context.Context, listener *net.UnixListener) 
 			return err
 		}
 
-		if need[0] == 1 {
+		if need[0] == sessionwire.DesktopCache && cached {
+			return errors.New("duplicate desktop cache request")
+		}
+
+		if need[0] == sessionwire.DesktopPrivate || need[0] == sessionwire.DesktopCache {
 			err = sessionwire.SendBootstrap(conn, func(w io.Writer) error {
 				_, err := io.Copy(w, bytes.NewReader(desktopRuntime))
 				return err
@@ -218,7 +222,7 @@ func (link *desktopLink) serve(ctx context.Context, listener *net.UnixListener) 
 			if err != nil {
 				return fmt.Errorf("transfer desktop: %w", err)
 			}
-		} else if need[0] != 0 {
+		} else if need[0] != sessionwire.DesktopReady {
 			return errors.New("invalid desktop handshake")
 		}
 
@@ -228,6 +232,17 @@ func (link *desktopLink) serve(ctx context.Context, listener *net.UnixListener) 
 		if err != nil {
 			return err
 		}
+
+		if need[0] == sessionwire.DesktopCache && response.Kind == "cached" {
+			// The broker writes the cache. Only the session handles RFB.
+			cached = true
+			stop()
+			conn.Close()
+
+			continue
+		}
+
+		listener.Close()
 
 		if response.Kind != "desktop" {
 			return fmt.Errorf("guest desktop: %s", response.Error)

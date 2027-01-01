@@ -92,6 +92,11 @@ func guestBoot(machine *appconfig.Machine) (machineBoot, error) {
 	// Type 1 PCI configuration avoids probing ECAM for every hotplug port.
 	boot.cmdline = "root=" + root + " rootflags=rw " + console + " pci=nommconf"
 
+	// Only modern session images stage initdc in /run before switch_root.
+	if !boot.legacyConsole {
+		boot.cmdline += " init=/run/initdc"
+	}
+
 	return boot, nil
 }
 

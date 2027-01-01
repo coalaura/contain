@@ -26,6 +26,7 @@ const (
 	desktopRoot    = "/run/d"
 	desktopAddress = desktopRoot + "/rfb"
 	desktopReady   = desktopRoot + "/ready"
+	sharedDesktop  = runtimeRoot + "/desktop"
 )
 
 func dialDesktop(endpoint sessionwire.Network) (*os.File, error) {
@@ -179,26 +180,30 @@ func extractRuntime(input io.Reader, directory string) error {
 	}
 }
 
-func installDesktop(socket *os.File) error {
-	_, err := os.Stat(desktopRoot + "/b/Xvnc")
-	if err == nil {
-		_, err = socket.Write([]byte{0})
-		return err
-	}
-
-	if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-
-	_, err = socket.Write([]byte{1})
+func receiveDesktop(socket *os.File, mode byte) (*desktopArchive, error) {
+	_, err := socket.Write([]byte{mode})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	var archive desktopArchive
 
 	err = sessionwire.ReceiveBootstrap(socket, &archive)
 	if err != nil {
+		return nil, err
+	}
+
+	return &archive, nil
+}
+
+func installDesktop(socket *os.File) error {
+	_, err := os.Stat(desktopRoot + "/b/Xvnc")
+	if err == nil {
+		_, err = socket.Write([]byte{sessionwire.DesktopReady})
+		return err
+	}
+
+	if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 
@@ -209,8 +214,34 @@ func installDesktop(socket *os.File) error {
 
 	defer os.RemoveAll(temp)
 
-	err = extractRuntime(&archive, temp)
-	if err != nil {
+	// Keep the RFB socket, XKB output, font cache and ready file private.
+	entries, err := os.ReadDir(sharedDesktop)
+
+	switch {
+	case err == nil:
+		for _, entry := range entries {
+			err = os.Symlink(sharedDesktop+"/"+entry.Name(), temp+"/"+entry.Name())
+			if err != nil {
+				return err
+			}
+		}
+
+		_, err = socket.Write([]byte{sessionwire.DesktopReady})
+		if err != nil {
+			return err
+		}
+	case errors.Is(err, os.ErrNotExist):
+		// Temporary VMs have no broker and no other sessions.
+		archive, err := receiveDesktop(socket, sessionwire.DesktopPrivate)
+		if err != nil {
+			return err
+		}
+
+		err = extractRuntime(archive, temp)
+		if err != nil {
+			return err
+		}
+	default:
 		return err
 	}
 

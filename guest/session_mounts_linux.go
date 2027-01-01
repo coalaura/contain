@@ -68,19 +68,14 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 		relays[pid] = "network relay"
 	}
 
-	// Keep the runtime archive open across detaching the boot /run.
-	var gpu *os.File
+	operation = "clone graphics runtimes"
 
-	if request.GPU {
-		operation = "open Vulkan runtime"
-
-		gpu, err = os.Open("/run/initdc-gpu.tar.gz")
-		if err != nil {
-			return err
-		}
-
-		defer gpu.Close()
+	runtimes, err := cloneRuntimes()
+	if err != nil {
+		return err
 	}
+
+	defer unix.Close(runtimes)
 
 	operation = "private /run"
 
@@ -94,18 +89,11 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 		return err
 	}
 
-	if gpu != nil {
-		operation = "install Vulkan runtime"
+	operation = "mount graphics runtimes"
 
-		err = os.Mkdir("/run/gpu", 0755)
-		if err != nil {
-			return err
-		}
-
-		err = extractRuntime(gpu, "/run/gpu")
-		if err != nil {
-			return err
-		}
+	err = mountRuntimes(runtimes, request.GPU)
+	if err != nil {
+		return err
 	}
 
 	operation = "prepare device source"

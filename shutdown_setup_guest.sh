@@ -1,3 +1,9 @@
+# Drop the boot-only OpenRC override before sessions can edit the image.
+if [ /etc/conf.d/hwclock -ef /run/initdc-hwclock ]; then
+    /bin/busybox umount /etc/conf.d/hwclock || exit 1
+    rm -f /run/initdc-hwclock
+fi
+
 [ "$(readlink /proc/1/exe)" = /bin/busybox ] || exit 0
 [ -f /etc/inittab ] && [ ! -L /etc/inittab ] || exit 0
 

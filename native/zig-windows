@@ -1,0 +1,17 @@
+#!/bin/bash
+set -eu
+driver=cc
+if [[ ${1:-} == c++ ]]; then
+	driver=c++
+	shift
+fi
+
+arguments=()
+for argument in "$@"; do
+	case "$argument" in
+		--target=x86_64-pc-windows-gnu|-m64) ;;
+		*) arguments+=("$argument") ;;
+	esac
+done
+
+exec zig "$driver" -target x86_64-windows-gnu -march=x86_64 "${arguments[@]}"

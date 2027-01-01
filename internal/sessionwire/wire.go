@@ -23,6 +23,13 @@ const (
 	HealthErrorPrefix = "INITDC_HEALTH_ERROR:"
 )
 
+// DesktopCache requests a separate broker transfer before the viewer connects.
+const (
+	DesktopReady byte = iota
+	DesktopPrivate
+	DesktopCache
+)
+
 type Network struct {
 	Port  uint32
 	Token string

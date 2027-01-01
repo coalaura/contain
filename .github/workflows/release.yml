@@ -40,20 +40,21 @@ jobs:
         run: |
           packages=(build-essential pkg-config clang libclang-dev protobuf-compiler libprotobuf-dev)
           if [[ "$TARGET_OS" == windows ]]; then
-            packages+=(g++-mingw-w64-x86-64-posix ninja-build cmake)
+            packages+=(binutils-mingw-w64-x86-64 ninja-build cmake)
           fi
 
           apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
           sudo apt-get "${apt_options[@]}" update
           sudo apt-get "${apt_options[@]}" install -y --no-install-recommends "${packages[@]}"
 
-      - name: Set up Zig for Linux native dependencies
-        if: matrix.os == 'linux'
+      - name: Set up Zig for native dependencies
         env:
           # must match coalaura/builder docker image zig version
           ZIG_VERSION: 0.17.1
+          ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
         run: |
           curl --fail --silent --show-error --location "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" --output "$RUNNER_TEMP/zig.tar.xz"
+          echo "$ZIG_SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/zig"
           tar -xJf "$RUNNER_TEMP/zig.tar.xz" --strip-components=1 -C "$RUNNER_TEMP/zig"
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"

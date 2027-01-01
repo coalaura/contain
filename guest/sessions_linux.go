@@ -43,6 +43,7 @@ type guestSession struct {
 }
 
 type guestBroker struct {
+	desktop        desktopCache
 	mutex          sync.Mutex
 	sessions       map[string]*guestSession
 	output         *sessionwire.Transport
@@ -76,6 +77,10 @@ func (broker *guestBroker) run(child *guestSession, frame sessionwire.Frame) {
 	child.cleanupSafe = true
 
 	sessionErr := prepareGuestTemporary(&frame.Tmp)
+	if sessionErr == nil && frame.Desktop != nil {
+		sessionErr = broker.desktop.ensure(*frame.Desktop)
+	}
+
 	if sessionErr == nil {
 		sessionErr = broker.launch(child, frame, &status)
 	}
@@ -409,6 +414,11 @@ func runSessionHelper(arguments []string) error {
 }
 
 func serveSessionBroker(firstBus int) error {
+	err := prepareRuntimes()
+	if err != nil {
+		return fmt.Errorf("prepare runtime cache: %w", err)
+	}
+
 	cleanWorkspaceRoots()
 
 	directories := [...]string{"/root/.config", "/root/.local"}
@@ -420,7 +430,7 @@ func serveSessionBroker(firstBus int) error {
 		}
 	}
 
-	err := cleanGuestTemporary()
+	err = cleanGuestTemporary()
 	if err != nil {
 		return err
 	}
@@ -493,7 +503,15 @@ func serveSessionBroker(firstBus int) error {
 
 				broker.output.Write(response)
 			}()
-		case "input", "eof", "resize", "close", "gui":
+		case "gui":
+			if frame.Desktop != nil {
+				go func() {
+					if broker.desktop.ensure(*frame.Desktop) == nil {
+						broker.deliver(frame)
+					}
+				}()
+			}
+		case "input", "eof", "resize", "close":
 			broker.deliver(frame)
 		default:
 			return fmt.Errorf("invalid shared session frame kind %q", frame.Kind)

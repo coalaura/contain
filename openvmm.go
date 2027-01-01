@@ -392,12 +392,23 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	connectStart := time.Now()
 
+	stage := "console_listen_failed"
+
 	conn, err := openBootConsole(startupCtx, sockets.console, func() error {
-		return client.CallContext(startupCtx, "CreateVM", vmrpc.Bytes(1, configuration))
+		stage = "vm_create_failed"
+
+		err := client.CallContext(startupCtx, "CreateVM", vmrpc.Bytes(1, configuration))
+		if err != nil {
+			return err
+		}
+
+		stage = "console_accept_failed"
+
+		return nil
 	})
 
 	if err != nil {
-		logger.Error("console_setup_failed", "device", device, "elapsed_ms", time.Since(connectStart).Milliseconds(), "error", err)
+		logger.Error(stage, "device", device, "elapsed_ms", time.Since(connectStart).Milliseconds(), "error", err)
 
 		return startupResult(ctx, startupCtx, err)
 	}
@@ -417,6 +428,8 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 	err = client.CallContext(startupCtx, "ResumeVM", nil)
 	if err != nil {
+		logger.Error("vm_resume_failed", "elapsed_ms", time.Since(resumeStart).Milliseconds(), "error", err)
+
 		return startupResult(ctx, startupCtx, err)
 	}
 

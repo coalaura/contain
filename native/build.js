@@ -79,16 +79,22 @@ function buildLibrary() {
 		PROTOC: protoc,
 	};
 
-	if (targetOS === "linux") {
-		if (!Bun.which("zig")) {
-			throw new Error("zig not found: install the Zig version used by builder and add it to PATH");
-		}
+	if (!Bun.which("zig")) {
+		throw new Error("zig not found: install the Zig version used by builder and add it to PATH");
+	}
 
-		// Match builder's GNU sysroot instead of using the build host's glibc headers.
+	// Use the same target runtime as builder for native code and the CGO link.
+	if (targetOS === "linux") {
 		const compiler = path.join(root, "native", "zig-cc");
 
 		environment.CC_x86_64_unknown_linux_gnu = compiler;
 		environment.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = compiler;
+	} else {
+		const compiler = path.join(root, "native", "zig-windows");
+
+		environment.CC_x86_64_pc_windows_gnu = compiler;
+		environment.CXX_x86_64_pc_windows_gnu = `${compiler} c++`;
+		environment.AR_x86_64_pc_windows_gnu = "x86_64-w64-mingw32-ar";
 	}
 
 	const args = ["cargo", "rustc", "--color", "never", "--message-format=json-render-diagnostics", "--locked", "--release", "--target", target, "--package", "openvmm", "--lib", "--no-default-features", "--features", "virt_kvm,virt_whp,net_consomme,vendored_crypto", "--", "--print=native-static-libs"];
@@ -126,19 +132,10 @@ function buildLibrary() {
 	copyNativeLibraries(result.stdout.toString(), libraries, libraryDirectory);
 
 	if (targetOS === "windows") {
-		// rustc normally gets the GCC unwinder from its linker driver; Zig does not supply it.
-		const compiler = process.platform === "win32" ? "gcc" : "x86_64-w64-mingw32-gcc",
-			unwinder = command([compiler, "-print-file-name=libgcc_eh.a"], root).trim();
-
-		if (!path.isAbsolute(unwinder) || !fs.existsSync(unwinder)) {
-			throw new Error("MinGW static unwinder not found: install the MinGW-w64 GCC toolchain");
-		}
-
-		fs.copyFileSync(unwinder, path.join(libraryDirectory, "libgcc_eh.a"));
-
 		command(["bash", path.join(root, "native/gpu/build.sh")], root);
-
-		libraries = `-lgfxstream -lstdc++ -lwinpthread -ld3d9 -lshlwapi -luser32 -ladvapi32 ${libraries} -lgcc_eh`;
+		// Zig ships WaitOnAddress and its wake functions under the API set name.
+		libraries = libraries.replace(/-lsynchronization\b/g, "-lapi-ms-win-core-synch-l1-2-0");
+		libraries = `-lgfxstream -lc++ -ld3d9 -lshlwapi -luser32 -ladvapi32 ${libraries}`;
 	}
 
 	const registrations = extractRegistrations(libraryDirectory),

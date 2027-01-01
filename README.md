@@ -478,7 +478,7 @@ Files in `~/.local/contain/logs/`:
 
 On images using the serial console (`ttyS0`), session boots send kernel warnings and more severe messages to the VM log. Use `dmesg` inside the guest to see the full kernel ring buffer.
 
-For session boots, Contain listens on a private socket before creating the VM. OpenVMM connects the boot console during creation. Contain accepts the connection before resuming the VM. The health log records `console_connected` with the device and setup duration (including VM creation), then `vm_started`. The `console_first_byte` and `console_login_prompt` events measure elapsed milliseconds from the resume request. A `console_login_timeout` after 90 seconds reports the number of bytes read. Zero means the console remained silent. A positive count means output arrived without a recognized login prompt. These events contain no console text.
+The health log distinguishes console setup, VM creation and resume failures. Compare `console_first_byte`, `guest_boot_stage` and `console_login_prompt` for timings since resume. On stock UTC images, `rtc_kernel` means Linux already set the clock from the RTC and Contain skipped the second synchronization during boot. The image configuration and normal login are preserved.
 
 Health is sampled every 10 seconds independently of guest networking. `health_stale` means no valid sample for 30 seconds; `health_recovered` marks resumed samples. Missing samples alone cannot identify whether the guest, VM, helper or host stalled. Correlate all three logs; memory pressure with rising OOM counts suggests exhaustion, while CPU/I/O pressure helps distinguish contention and storage stalls. Existing images receive diagnostics without rebuilding.
 
@@ -505,7 +505,7 @@ A killed supervisor, host crash, power loss or unresponsive guest can prevent gr
 
 ## Graphical sessions
 
-Use `contain --gui` to start an interactive shell with a private software-rendered X11 desktop. It skips `machine.command` like `--shell`. Use `--gui --run COMMAND` to start a specific command with the display available. The Windows viewer uses Direct3D 11 and a DXGI flip-model swap chain. It tries WARP if hardware device creation fails. Linux requires an X11 or XWayland display with XKB on the supervisor's desktop. The first request unpacks about 48 MiB of bundled Alpine software under the session's private `/run`. Existing images need no changes or package downloads. The desktop starts with no open windows.
+Use `contain --gui` to start an interactive shell with a private software-rendered X11 desktop. It skips `machine.command` like `--shell`. Use `--gui --run COMMAND` to start a specific command with the display available. The Windows viewer uses Direct3D 11 and a DXGI flip-model swap chain. It tries WARP if hardware device creation fails. Linux requires an X11 or XWayland display with XKB on the supervisor's desktop. Persistent VMs unpack desktop files once on first use and share them read-only. Each session keeps its own X server, sockets and writable files. Existing images need no changes or package downloads. The desktop starts with no open windows.
 
 Click **Terminal**, right-click the background or press Ctrl+Alt+T to launch xterm. Drag a title bar to move a window, drag its borders or corners to resize it, or double-click the title bar to toggle maximization. Click a taskbar entry to restore a minimized window. JWM manages windows inside the guest. The desktop starts at 1280×800 and follows the viewer’s usable area after a brief resize delay, up to 4096 pixels per axis. Both viewers draw at native resolution when the sizes match and fit the last frame to the window while resizing. If the server refuses a size or does not respond within five seconds, the viewer keeps scaling the desktop. Choosing a different size starts a new resize request.
 
@@ -515,9 +515,9 @@ Run `contain gui [--image NAME] SESSION` with a unique ID prefix from `contain s
 
 The host and guest exchange framebuffer updates and keyboard and pointer events on a dedicated VSOCK stream. The viewer accepts CopyRect for window moves and raw pixels for repainted areas. TigerVNC can send up to 120 updates per second. Actual rates depend on the workload and display. TigerVNC listens on a session-local Unix socket. There is no TCP listener, host clipboard integration, GPU passthrough or native Wayland forwarding. Programs on the same display can observe one another's input. The desktop inherits the session's privileges, mounts and network policy.
 
-## Experimental Vulkan and OpenGL
+## Vulkan and OpenGL (`--gpu`, experimental)
 
-On Windows amd64, start a fresh VM with `contain --gpu --gui` for an X11 desktop or `contain --gpu --shell` for headless Vulkan. All sessions on that VM must use the same GPU setting. Stop an existing VM before switching modes. The guest kernel needs `virtio_gpu` and the Alpine runtime needs musl. Contain supplies Mesa Gfxstream, Zink and the test programs under `/run/gpu`. No guest packages need to be installed.
+On Windows amd64, start a fresh VM with `contain --gpu --gui` for an X11 desktop or `contain --gpu --shell` for headless Vulkan. All sessions on that VM must use the same GPU setting. Stop an existing VM before switching modes. The guest kernel needs `virtio_gpu` and the Alpine runtime needs musl. Contain unpacks Mesa Gfxstream, Zink and the test programs once per GPU VM and exposes them under `/run/gpu`.
 
 ```sh
 ls -l /dev/dri/renderD128
@@ -541,7 +541,7 @@ Only enable this for trusted images and workloads. Gfxstream decodes guest comma
 
 ## Building from source
 
-Use Go 1.27.4 or newer, Rust 1.97.0, Bun and [builder](https://github.com/coalaura/builder). Native builds currently target Linux and Windows amd64. On a Linux build host, install a C/C++ toolchain, binutils (including objcopy), Clang/libclang, pkg-config and protoc; Windows cross-builds also require MinGW-w64 GCC and binutils. Linux native builds require Zig on PATH, matching builder's version (currently 0.17.1), so OpenVMM's C dependencies and the final Go link use the same GNU sysroot. Package the desktop with Docker (Linux containers), generate `guest/guest-agent` and compile the pinned OpenVMM library before linking Contain. Run the package step again when changing the desktop build scripts.
+Use Go 1.27.4 or newer, Rust 1.97.0, Bun and [builder](https://github.com/coalaura/builder). Native builds currently target Linux and Windows amd64. On a Linux build host, install a C/C++ toolchain, binutils (including objcopy), Clang/libclang, pkg-config and protoc. Use Zig 0.17.1 on PATH to match builder. Package the desktop with Docker (Linux containers), generate `guest/guest-agent` and compile the pinned OpenVMM library before linking Contain. Run the package step again when changing the desktop build scripts.
 
 ```sh
 git submodule update --init native/openvmm
@@ -551,13 +551,13 @@ bun native/build.js linux
 builder build go linux --cgo --dyn --gnu --compat --no-gen --output contain
 ```
 
-For Windows amd64, cross-build from Linux with the POSIX-thread MinGW-w64 toolchain, CMake, Ninja, Bash, curl and Docker. After the desktop and guest generation steps, run:
+For Windows amd64, cross-build from Linux with MinGW-w64 binutils, CMake, Ninja, Bash, curl and Docker. After the desktop and guest generation steps, run:
 
 ```sh
 rustup target add x86_64-pc-windows-gnu
 sh native/gpu/guest.sh
 bun native/build.js windows
-CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC=x86_64-w64-mingw32-gcc-posix go build -ldflags="-linkmode external -extldflags=-static" -o contain.exe .
+builder build go windows --cgo --compat --no-gen --output contain.exe
 ```
 
 The Windows build links Gfxstream statically. The guest GPU package is only transferred to VMs started with `--gpu`. CGO selects the embedded engine without an additional build tag. Non-CGO builds support commands that do not start a VM.

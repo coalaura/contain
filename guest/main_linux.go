@@ -22,6 +22,12 @@ import (
 )
 
 func main() {
+	if os.Getpid() == 1 && os.Args[0] == "/run/initdc" {
+		bootGuest()
+
+		return
+	}
+
 	if len(os.Args) == 1 && os.Args[0] == sessionInitName {
 		err := sessionInit()
 		if err != nil {

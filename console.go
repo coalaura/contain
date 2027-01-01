@@ -39,6 +39,11 @@ type consoleConn interface {
 
 type consoleSignal uint8
 
+type bootStage struct {
+	suffix string
+	name   string
+}
+
 var ansiCSI = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 
 func (c *console) Close() error {
@@ -216,14 +221,49 @@ func (c *console) waitLoginPrompt(ctx context.Context, timeout time.Duration, lo
 		received int64
 	)
 
+	// Services can run in parallel. Report each fixed milestone once.
+	last := "resume"
+
+	stages := [...]bootStage{
+		{"mounting root:", "root_mount"},
+		{"mounting root: ok", "root_mounted"},
+		{"initdc: rtc kernel", "rtc_kernel"},
+		{"initdc: rtc default", "rtc_default"},
+		{"openrc ", "openrc"},
+		{"scanning hardware for mdev", "mdev"},
+		{"loading modules", "modules"},
+		{"setting system clock", "hwclock"},
+		{"remounting filesystems", "remount"},
+		{"mounting local filesystems", "localmount"},
+		{"seeding random number", "seedrng"},
+		{"cleaning /tmp directory", "bootmisc"},
+		{"starting networking", "networking"},
+		{"starting busybox syslog", "syslog"},
+	}
+
 	_, _, err := c.readUntil(ctx, timeout, func(character byte) (bool, consoleSignal) {
 		received++
 
 		if received == 1 {
+			last = "first_byte"
 			logger.Info("console_first_byte", "elapsed_ms", time.Since(resume).Milliseconds())
 		}
 
-		return prompt.push(character) && prompt.login(), signalLogin
+		if !prompt.push(character) {
+			return false, signalNone
+		}
+
+		for i, stage := range stages {
+			if stage.suffix != "" && prompt.suffix(stage.suffix) {
+				last = stage.name
+				logger.Info("guest_boot_stage", "stage", last, "elapsed_ms", time.Since(resume).Milliseconds())
+				stages[i].suffix = ""
+
+				break
+			}
+		}
+
+		return prompt.login(), signalLogin
 	})
 
 	elapsed := time.Since(resume).Milliseconds()
@@ -238,13 +278,13 @@ func (c *console) waitLoginPrompt(ctx context.Context, timeout time.Duration, lo
 		return fmt.Errorf("wait for guest login prompt: %w", err)
 	}
 
-	logger.Warn("console_login_timeout", "elapsed_ms", elapsed, "bytes", received)
+	logger.Warn("console_login_timeout", "elapsed_ms", elapsed, "bytes", received, "last_stage", last)
 
 	if received == 0 {
 		return fmt.Errorf("wait for guest login prompt: console connected but received no bytes in %s: %w", timeout, err)
 	}
 
-	return fmt.Errorf("wait for guest login prompt: received %d bytes in %s without recognizing a login prompt (check getty on the boot console): %w", received, timeout, err)
+	return fmt.Errorf("wait for guest login prompt: received %d bytes in %s without recognizing a login prompt (last stage %s): %w", received, timeout, last, err)
 }
 
 // OpenVMM connects during CreateVM. Accept while paused to avoid losing boot output.

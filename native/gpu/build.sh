@@ -27,11 +27,13 @@ if [[ ! -f src/.prepared-$rev ]]; then
         touch ".prepared-$rev"
     )
 fi
-flags="-Wa,-mbig-obj -O1 -w -include cstdint -include cstring -include algorithm -include limits"
+flags="-O1 -g0 -w -include cstdint -include cstring -include algorithm -include limits"
 flags+=" -include mutex -include utility -include cstdio -include memory -include array"
 cmake -S src -B obj -G Ninja -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
-    -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc-posix \
-    -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++-posix -DCMAKE_CXX_FLAGS="$flags"
+    -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_AR="$(command -v x86_64-w64-mingw32-ar)" \
+    -DCMAKE_RANLIB="$(command -v x86_64-w64-mingw32-ranlib)" \
+    -DCMAKE_C_COMPILER="$root/native/zig-windows" \
+    -DCMAKE_CXX_COMPILER="$root/native/zig-windows;c++" -DCMAKE_CXX_FLAGS="$flags"
 cmake --build obj --target gfxstream_backend -j "${JOBS:-4}"
 {
     echo 'create gfxstream.a'
