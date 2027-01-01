@@ -1,0 +1,182 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index f5b1a1a..0659aae 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -6539,6 +6539,7 @@ dependencies = [
+  "virtio",
+  "virtio_blk",
+  "virtio_console",
++ "virtio_gpu",
+  "virtio_mem",
+  "virtio_net",
+  "virtio_p9",
+@@ -10613,6 +10614,24 @@ dependencies = [
+  "vmcore",
+ ]
+
++[[package]]
++name = "virtio_gpu"
++version = "0.0.0"
++dependencies = [
++ "anyhow",
++ "blocking",
++ "futures",
++ "guestmem",
++ "inspect",
++ "pal_async",
++ "task_control",
++ "tracing",
++ "virtio",
++ "virtio_resources",
++ "vm_resource",
++ "vmcore",
++]
++
+ [[package]]
+ name = "virtio_mem"
+ version = "0.0.0"
+diff --git a/Cargo.toml b/Cargo.toml
+index 272ce2a..5287986 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -409,6 +409,7 @@ virtio_console = { path = "vm/devices/virtio/virtio_console" }
+ virtio_p9 = { path = "vm/devices/virtio/virtio_p9" }
+ virtio_net = { path = "vm/devices/virtio/virtio_net" }
+ virtio_mem = { path = "vm/devices/virtio/virtio_mem" }
++virtio_gpu = { path = "vm/devices/virtio/virtio_gpu" }
+ virtio_pmem = { path = "vm/devices/virtio/virtio_pmem" }
+ virtio_resources = { path = "vm/devices/virtio/virtio_resources" }
+ virtio_rng = { path = "vm/devices/virtio/virtio_rng" }
+diff --git a/openvmm/openvmm_entry/src/ttrpc/mod.rs b/openvmm/openvmm_entry/src/ttrpc/mod.rs
+index 8a8fc92..69fb9a9 100644
+--- a/openvmm/openvmm_entry/src/ttrpc/mod.rs
++++ b/openvmm/openvmm_entry/src/ttrpc/mod.rs
+@@ -3314,6 +3314,10 @@ async fn build_virtio_device(
+         }
+         Kind::VhostUser(vhost_user) => build_vhost_user_device(vhost_user)?,
+         Kind::Fs(config) => build_virtio_fs(config, registry)?.into_resource(),
++        #[cfg(windows)]
++        Kind::Gpu(_) => virtio_resources::gpu::GpuHandle.into_resource(),
++        #[cfg(not(windows))]
++        Kind::Gpu(_) => anyhow::bail!("virtio-gpu requires Windows"),
+         Kind::Pmem(config) => build_virtio_pmem(config, registry)?.into_resource(),
+     })
+ }
+diff --git a/openvmm/openvmm_resources/Cargo.toml b/openvmm/openvmm_resources/Cargo.toml
+index 2a6fee0..996dcf6 100644
+--- a/openvmm/openvmm_resources/Cargo.toml
++++ b/openvmm/openvmm_resources/Cargo.toml
+@@ -127,6 +127,7 @@ virt_kvm = { workspace = true, optional = true }
+ virt_mshv = { workspace = true, optional = true }
+
+ [target.'cfg(windows)'.dependencies]
++virtio_gpu.workspace = true
+ net_dio.workspace = true
+ virt_whp = { workspace = true, optional = true }
+
+diff --git a/openvmm/openvmm_resources/src/lib.rs b/openvmm/openvmm_resources/src/lib.rs
+index 768044d..df8145f 100644
+--- a/openvmm/openvmm_resources/src/lib.rs
++++ b/openvmm/openvmm_resources/src/lib.rs
+@@ -103,6 +103,8 @@ vm_resource::register_static_resolvers! {
+     virtio_p9::resolver::VirtioPlan9Resolver,
+     virtio_net::resolver::VirtioNetResolver,
+     virtio_mem::resolver::VirtioMemResolver,
++    #[cfg(windows)]
++    virtio_gpu::GpuResolver,
+     virtio_pmem::resolver::VirtioPmemResolver,
+     virtio_rng::resolver::VirtioRngResolver,
+     virtio_rtc::resolver::VirtioRtcResolver,
+diff --git a/openvmm/openvmm_ttrpc_vmservice/src/vmservice.proto b/openvmm/openvmm_ttrpc_vmservice/src/vmservice.proto
+index cbc58f7..6c93cf0 100644
+--- a/openvmm/openvmm_ttrpc_vmservice/src/vmservice.proto
++++ b/openvmm/openvmm_ttrpc_vmservice/src/vmservice.proto
+@@ -349,9 +349,13 @@ message VirtioDevice {
+         VirtioPmem     pmem      = 9;
+         // Controls the growth capacity of one guest NUMA node.
+         VirtioMem      mem       = 10;
++        // Render-only Gfxstream device. No scanouts.
++        VirtioGpu      gpu       = 11;
+     }
+ }
+
++message VirtioGpu {}
++
+ // Boot-time virtio-mem controller, attached through the PCIe topology.
+ message VirtioMem {
+     // Guest NUMA node index. Its maximum must exceed its startup RAM.
+diff --git a/vm/devices/virtio/virtio/src/transport/pci.rs b/vm/devices/virtio/virtio/src/transport/pci.rs
+index f9d7492..dc9ea32 100644
+--- a/vm/devices/virtio/virtio/src/transport/pci.rs
++++ b/vm/devices/virtio/virtio/src/transport/pci.rs
+@@ -140,6 +140,7 @@ fn virtio_class_code(device_id: VirtioDeviceType) -> (ClassCode, Subclass) {
+         | VirtioDeviceType::P9
+         | VirtioDeviceType::VSOCK
+         | VirtioDeviceType::FS
++        | VirtioDeviceType::GPU
+         | VirtioDeviceType::PMEM => (
+             ClassCode::BASE_SYSTEM_PERIPHERAL,
+             Subclass::BASE_SYSTEM_PERIPHERAL_OTHER,
+diff --git a/vm/devices/virtio/virtio_gpu/Cargo.toml b/vm/devices/virtio/virtio_gpu/Cargo.toml
+new file mode 100644
+index 0000000..0d7091e
+--- /dev/null
++++ b/vm/devices/virtio/virtio_gpu/Cargo.toml
+@@ -0,0 +1,21 @@
++[package]
++name = "virtio_gpu"
++edition.workspace = true
++rust-version.workspace = true
++
++[dependencies]
++anyhow.workspace = true
++blocking.workspace = true
++futures.workspace = true
++guestmem.workspace = true
++inspect.workspace = true
++pal_async.workspace = true
++task_control.workspace = true
++tracing.workspace = true
++virtio.workspace = true
++virtio_resources.workspace = true
++vm_resource.workspace = true
++vmcore.workspace = true
++
++[lints]
++workspace = true
+diff --git a/vm/devices/virtio/virtio_resources/src/lib.rs b/vm/devices/virtio/virtio_resources/src/lib.rs
+index cf14692..30942dc 100644
+--- a/vm/devices/virtio/virtio_resources/src/lib.rs
++++ b/vm/devices/virtio/virtio_resources/src/lib.rs
+@@ -99,6 +99,19 @@ pub mod fs {
+     }
+ }
+
++pub mod gpu {
++    use mesh::MeshPayload;
++    use vm_resource::ResourceId;
++    use vm_resource::kind::VirtioDeviceHandle;
++
++    #[derive(MeshPayload)]
++    pub struct GpuHandle;
++
++    impl ResourceId<VirtioDeviceHandle> for GpuHandle {
++        const ID: &'static str = "virtio-gpu";
++    }
++}
++
+ pub mod pmem {
+     use mesh::MeshPayload;
+     use std::fs::File;
+diff --git a/vm/devices/virtio/virtio_spec/src/lib.rs b/vm/devices/virtio/virtio_spec/src/lib.rs
+index 310e0ca..254bb90 100644
+--- a/vm/devices/virtio/virtio_spec/src/lib.rs
++++ b/vm/devices/virtio/virtio_spec/src/lib.rs
+@@ -119,6 +119,7 @@ open_enum::open_enum! {
+         CONSOLE = 3,
+         RNG = 4,
+         P9 = 9,
++        GPU = 16,
+         RTC = 17,
+         VSOCK = 19,
+         MEM = 24,

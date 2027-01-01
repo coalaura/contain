@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/coalaura/contain/internal/guestgpu"
 	"github.com/coalaura/contain/internal/sessionwire"
 	"golang.org/x/sys/unix"
 )
@@ -500,6 +501,33 @@ func serveSessionBroker(firstBus int) error {
 	}
 }
 
+// Each session has a private init process. Set the environment here so both
+// the console and desktop children (including later attachments) inherit it.
+func configureSessionGPU() error {
+	for _, setting := range guestgpu.Settings() {
+		key, value, _ := strings.Cut(setting, "=")
+
+		err := os.Setenv(key, value)
+		if err != nil {
+			return err
+		}
+	}
+
+	loader := "/run/gpu/loader"
+
+	previous := os.Getenv("LD_LIBRARY_PATH")
+	if previous != "" {
+		loader += ":" + previous
+	}
+
+	err := os.Setenv("LD_LIBRARY_PATH", loader)
+	if err != nil {
+		return err
+	}
+
+	return os.Setenv("PATH", "/run/gpu/bin:"+os.Getenv("PATH"))
+}
+
 func sessionInit() (result error) {
 	// Session cleanup signals every other process in the PID namespace.
 	if os.Getpid() != 1 {
@@ -557,6 +585,13 @@ func sessionInit() (result error) {
 	err = setupSessionMounts(&request, relays)
 	if err != nil {
 		return err
+	}
+
+	if request.GPU {
+		err = configureSessionGPU()
+		if err != nil {
+			return fmt.Errorf("configure session Vulkan: %w", err)
+		}
 	}
 
 	command := exec.Command("/proc/self/exe", "--session-exec", request.Command)

@@ -5,6 +5,7 @@ package desktop
 import (
 	"errors"
 	"image"
+	"time"
 )
 
 type window struct{}
@@ -34,3 +35,19 @@ func (window) setCursor(*cursorShape) error {
 func (window) area() size {
 	return size{}
 }
+
+func (window) wake() {}
+
+func (window) wait(time.Duration) error {
+	return nil
+}
+
+func (window) drawable() bool {
+	return true
+}
+
+func (window) backend() string {
+	return "disabled"
+}
+
+func (window) title(string) {}

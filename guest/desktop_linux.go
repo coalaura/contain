@@ -13,9 +13,11 @@ import (
 	"path"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/coalaura/contain/internal/guestgpu"
 	"github.com/coalaura/contain/internal/sessionwire"
 	"golang.org/x/sys/unix"
 )
@@ -121,7 +123,7 @@ func (archive *desktopArchive) Write(data []byte) (int, error) {
 	return archive.Buffer.Write(data)
 }
 
-func extractDesktop(input io.Reader, directory string) error {
+func extractRuntime(input io.Reader, directory string) error {
 	gz, err := gzip.NewReader(input)
 	if err != nil {
 		return err
@@ -152,7 +154,7 @@ func extractDesktop(input io.Reader, directory string) error {
 		}
 
 		if header.Typeflag != tar.TypeReg || header.Size > remaining {
-			return errors.New("invalid desktop archive")
+			return errors.New("invalid runtime archive")
 		}
 
 		remaining -= header.Size
@@ -207,7 +209,7 @@ func installDesktop(socket *os.File) error {
 
 	defer os.RemoveAll(temp)
 
-	err = extractDesktop(&archive, temp)
+	err = extractRuntime(&archive, temp)
 	if err != nil {
 		return err
 	}
@@ -309,6 +311,39 @@ func serveDesktop(dir string) (result error) {
 	return nil
 }
 
+// Keep the X server's GLX provider independent of the client driver. The
+// window manager and its children inherit Zink, even on a later attachment.
+func desktopServer(env []string, gpu bool) ([]string, []string) {
+	args := []string{
+		":0", "-nolisten", "tcp", "-rfbport", "-1", "-rfbunixpath", desktopAddress,
+		"-SecurityTypes", "None", "-AlwaysShared",
+		"-geometry", "1280x800", "-depth", "24", "-FrameRate", "120",
+		"-SendCutText=0", "-AcceptCutText=0", "-AcceptSetDesktopSize=1",
+	}
+
+	if !gpu {
+		return env, append(args, "-extension", "GLX")
+	}
+
+	// Only direct clients should render. Xvnc needs swrast for GLX visuals.
+	// Use its own libGL dispatch library instead of the client's libGL.
+	server := make([]string, 0, len(env)+2)
+
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+
+		switch key {
+		case "MESA_LOADER_DRIVER_OVERRIDE", "GALLIUM_DRIVER", "LD_LIBRARY_PATH":
+			continue
+		}
+
+		server = append(server, entry)
+	}
+
+	server = append(server, "GALLIUM_DRIVER=softpipe", "MESA_LOADER_DRIVER_OVERRIDE=swrast")
+	return server, append(args, "+extension", "GLX", "-iglx")
+}
+
 func openDisplay(dir string) (net.Conn, error) {
 	conn, err := net.DialTimeout("unix", desktopAddress, time.Second)
 	if err == nil {
@@ -338,7 +373,7 @@ func openDisplay(dir string) (net.Conn, error) {
 		}
 	}()
 
-	start := func(name string, args ...string) error {
+	start := func(name string, env []string, args ...string) error {
 		cmd := exec.Command(desktopRoot+"/b/"+name, args...)
 		cmd.Dir = dir
 		cmd.Env = env
@@ -353,14 +388,9 @@ func openDisplay(dir string) (net.Conn, error) {
 		return nil
 	}
 
-	err = start("Xvnc", ":0",
-		"-nolisten", "tcp", "-rfbport", "-1", "-rfbunixpath", desktopAddress,
-		"-SecurityTypes", "None", "-AlwaysShared",
-		"-geometry", "1280x800", "-depth", "24", "-FrameRate", "30",
-		"-SendCutText=0", "-AcceptCutText=0", "-AcceptSetDesktopSize=1",
-		"-extension", "GLX",
-	)
+	serverEnv, args := desktopServer(env, os.Getenv("VK_DRIVER_FILES") == guestgpu.Manifest)
 
+	err = start("Xvnc", serverEnv, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -387,7 +417,7 @@ func openDisplay(dir string) (net.Conn, error) {
 		return nil, err
 	}
 
-	err = start("jwm", "-f", desktopRoot+"/jwm.xml")
+	err = start("jwm", env, "-f", desktopRoot+"/jwm.xml")
 	if err != nil {
 		return nil, err
 	}

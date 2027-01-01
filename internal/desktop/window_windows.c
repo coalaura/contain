@@ -6,7 +6,12 @@ typedef struct { int kind, down, buttons, x, y; unsigned int key; } input_event;
 enum { QUIT=1, EXPOSE, KEYBOARD, POINTER, FOCUS_LOST, CAPTURE_LOST };
 
 static HWND window;
-static BITMAPINFO bitmap;
+static HANDLE changed;
+HRESULT present_open(HWND hwnd);
+void present_close(void);
+HRESULT present_frame(HWND hwnd, const BYTE *pixels, int width, int height, RECT dest,
+                      const RECT *dirty, int count);
+int present_wait(HANDLE wake, DWORD timeout);
 static HCURSOR cursor;
 static unsigned int keys[512];
 static int repaint, buttons, wheel, altgr;
@@ -183,7 +188,7 @@ static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     return DefWindowProcW(hwnd,msg,w,l);
 }
 
-int desktop_open(int width, int height) {
+long desktop_open(int width, int height) {
     // The viewer owns its UI thread. Use physical pixels across monitors.
     typedef HANDLE (WINAPI *set_dpi_context)(HANDLE);
     FARPROC proc = GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetThreadDpiAwarenessContext");
@@ -192,16 +197,33 @@ int desktop_open(int width, int height) {
     if (!setDpi || !setDpi(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) SetProcessDPIAware();
     WNDCLASSW cls = {.lpfnWndProc=procedure, .hInstance=GetModuleHandleW(NULL),
         .lpszClassName=L"ContainDesktop", .hIcon=LoadIconW(NULL, MAKEINTRESOURCEW(32512))};
-    if (!RegisterClassW(&cls)) return 0;
-    bitmap.bmiHeader = (BITMAPINFOHEADER){.biSize=sizeof(BITMAPINFOHEADER),
-        .biWidth=width, .biHeight=-height, .biPlanes=1, .biBitCount=32, .biCompression=BI_RGB};
+    if (!RegisterClassW(&cls)) return HRESULT_FROM_WIN32(GetLastError());
     RECT r = {0,0,width,height};
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
     window = CreateWindowExW(0, cls.lpszClassName, L"contain", WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, min(r.right-r.left, GetSystemMetrics(SM_CXSCREEN)),
         min(r.bottom-r.top, GetSystemMetrics(SM_CYSCREEN)-64), NULL,NULL,cls.hInstance,NULL);
-    if (!window) return 0;
-    return 1;
+    if (!window) return HRESULT_FROM_WIN32(GetLastError());
+    changed = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!changed) {
+        DestroyWindow(window);
+        return E_FAIL;
+    }
+    HRESULT hr = present_open(window);
+    if (FAILED(hr)) {
+        CloseHandle(changed);
+        DestroyWindow(window);
+    }
+    return hr;
+}
+
+void desktop_wake(void) {
+    SetEvent(changed);
+}
+
+int desktop_wait(unsigned int timeout) {
+    if (head != tail || repaint) return 1;
+    return present_wait(changed, timeout);
 }
 
 input_event desktop_poll(void) {
@@ -268,57 +290,18 @@ void desktop_area(int *width, int *height) {
     *height = client.bottom;
 }
 
-int desktop_draw(void *pixels, int width, int height, int left, int top,
-                 int dw, int dh, int x, int y, int w, int h) {
-    bitmap.bmiHeader.biWidth = width;
-    bitmap.bmiHeader.biHeight = -height;
+long desktop_draw(void *pixels, int width, int height, const RECT *regions, int count) {
     if (!IsWindowVisible(window)) ShowWindow(window, SW_SHOWNORMAL);
-    RECT client;
-    if (!GetClientRect(window,&client)) return 0;
-    HDC dc = GetDC(window);
-    if (!dc) return 0;
-    int rows;
-    int exact = client.right == width && client.bottom == height && dw == width && dh == height;
-    RECT region = {x, y, x+w, y+h};
-    if (!exact) {
-        // Keep the sampling origin fixed across clipped, filtered blits.
-        // Include neighboring pixels covered by the filter.
-        region = (RECT){left+x*dw/width-2, top+y*dh/height-2,
-                        left+(x+w)*dw/width+3, top+(y+h)*dh/height+3};
-    }
-    int full = w == width && h == height;
-    if (!RectVisible(dc, &region)) {
-        ReleaseDC(window,dc);
-        return 1;
-    }
-    if (exact) {
-        // A top-down DIB starting at the first changed row. Keep the
-        // original stride and transfer only the damaged columns.
-        BITMAPINFO band = bitmap;
-        band.bmiHeader.biHeight = -h;
-        rows = SetDIBitsToDevice(dc,x,y,w,h,x,0,0,h,(BYTE*)pixels+4*y*width,&band,DIB_RGB_COLORS);
-        if (!rows && !full) {
-            rows = SetDIBitsToDevice(dc,0,0,width,height,0,0,0,height,pixels,&bitmap,DIB_RGB_COLORS);
-        }
-    } else {
-        if (full) {
-            PatBlt(dc,0,0,client.right,top,BLACKNESS);
-            PatBlt(dc,0,top+dh,client.right,client.bottom-top-dh,BLACKNESS);
-            PatBlt(dc,0,top,left,dh,BLACKNESS);
-            PatBlt(dc,left+dw,top,client.right-left-dw,dh,BLACKNESS);
-        } else {
-            IntersectClipRect(dc,region.left,region.top,region.right,region.bottom);
-        }
-        SetStretchBltMode(dc,HALFTONE);
-        SetBrushOrgEx(dc,0,0,NULL);
-        rows = StretchDIBits(dc,left,top,dw,dh,0,0,width,height,
-                             pixels,&bitmap,DIB_RGB_COLORS,SRCCOPY);
-    }
-    ReleaseDC(window,dc);
-    return rows != 0 && rows != (int)GDI_ERROR;
+    return present_frame(window, pixels, width, height, regions[0], regions+1, count);
 }
 
 void desktop_close(void) {
-    DestroyWindow(window);
+    present_close();
+    CloseHandle(changed);
+    if (IsWindow(window)) DestroyWindow(window);
     if (cursor) DestroyCursor(cursor);
+}
+
+void desktop_title(const char *text) {
+    SetWindowTextA(window, text);
 }

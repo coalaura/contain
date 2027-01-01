@@ -52,6 +52,7 @@ type Frame struct {
 	Directory   string    `json:",omitempty"`
 	Interactive bool      `json:",omitempty"`
 	Graceful    bool      `json:",omitempty"`
+	GPU         bool      `json:",omitempty"`
 	CheckDisk   bool      `json:",omitempty"`
 	DiskPercent int       `json:",omitempty"`
 	Terminal    Terminal  `json:",omitzero"`

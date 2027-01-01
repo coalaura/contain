@@ -55,6 +55,13 @@ function prepareSource() {
 	fs.copyFileSync(path.join(root, "native", "embedded.rs"), path.join(source, "openvmm", "openvmm_entry", "src", "embedded.rs"));
 	fs.copyFileSync(path.join(root, "native", "processor.rs"), path.join(source, "vmm_core", "virt", "src", "x86", "processor.rs"));
 
+	for (const name of ["lib.rs", "renderer.rs"]) {
+		const directory = path.join(source, "vm/devices/virtio/virtio_gpu/src");
+
+		fs.mkdirSync(directory, { recursive: true });
+		fs.copyFileSync(path.join(root, "native/gpu", name), path.join(directory, name));
+	}
+
 	console.log(`Prepared OpenVMM ${revision[1]} for ${target}`);
 }
 
@@ -129,7 +136,9 @@ function buildLibrary() {
 
 		fs.copyFileSync(unwinder, path.join(libraryDirectory, "libgcc_eh.a"));
 
-		libraries = `${libraries} -lgcc_eh`;
+		command(["bash", path.join(root, "native/gpu/build.sh")], root);
+
+		libraries = `-lgfxstream -lstdc++ -lwinpthread -ld3d9 -lshlwapi -luser32 -ladvapi32 ${libraries} -lgcc_eh`;
 	}
 
 	const registrations = extractRegistrations(libraryDirectory),

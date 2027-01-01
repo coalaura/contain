@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"time"
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/render"
@@ -16,6 +17,9 @@ const maxUpload = 65535*4 - 24
 
 type window struct {
 	conn         *xgb.Conn
+	events       chan xgb.Event
+	changed      chan struct{}
+	stopped      chan struct{}
 	id           x.Window
 	gc           x.Gcontext
 	depth        byte
@@ -45,7 +49,63 @@ func openWindow() (*window, error) {
 		return nil, err
 	}
 
+	w.events = make(chan xgb.Event, 256)
+	w.changed = make(chan struct{}, 1)
+	w.stopped = make(chan struct{})
+	go w.readEvents()
+
 	return w, nil
+}
+
+func (w *window) readEvents() {
+	for {
+		e, err := w.conn.WaitForEvent()
+		if err != nil {
+			e = nil
+		}
+
+		select {
+		case w.events <- e:
+			w.wake()
+		case <-w.stopped:
+			return
+		}
+
+		if e == nil {
+			return
+		}
+	}
+}
+
+func (w *window) wake() {
+	select {
+	case w.changed <- struct{}{}:
+	default:
+	}
+}
+
+func (w *window) wait(delay time.Duration) error {
+	if delay < 0 {
+		<-w.changed
+	} else if delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+
+		select {
+		case <-w.changed:
+		case <-timer.C:
+		}
+	}
+
+	return nil
+}
+
+func (*window) drawable() bool {
+	return true
+}
+
+func (*window) backend() string {
+	return "X11"
 }
 
 func (w *window) init() error {
@@ -130,6 +190,7 @@ func (w *window) init() error {
 }
 
 func (w *window) close() {
+	close(w.stopped)
 	w.conn.Close()
 }
 
@@ -234,14 +295,17 @@ func (w *window) draw(s surface, dest image.Rectangle, d damage) error {
 
 func (w *window) poll() (event, bool) {
 	for {
-		input, err := w.conn.PollForEvent()
-		if err != nil {
-			return event{kind: quit}, true
+		var input xgb.Event
+
+		select {
+		case input = <-w.events:
+		default:
+			return event{}, false
 		}
 
 		switch e := input.(type) {
 		case nil:
-			return event{}, false
+			return event{kind: quit}, true
 		case x.ClientMessageEvent:
 			if e.Format == 32 && x.Atom(e.Data.Data32[0]) == w.deleteWindow {
 				return event{kind: quit}, true
@@ -292,4 +356,8 @@ func (w *window) poll() (event, bool) {
 			return event{kind: pointer, buttons: w.buttons, x: int(e.EventX), y: int(e.EventY)}, true
 		}
 	}
+}
+
+func (w *window) title(text string) {
+	x.ChangeProperty(w.conn, x.PropModeReplace, w.id, x.AtomWmName, x.AtomString, 8, uint32(len(text)), []byte(text))
 }

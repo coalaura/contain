@@ -68,6 +68,20 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 		relays[pid] = "network relay"
 	}
 
+	// Keep the runtime archive open across detaching the boot /run.
+	var gpu *os.File
+
+	if request.GPU {
+		operation = "open Vulkan runtime"
+
+		gpu, err = os.Open("/run/initdc-gpu.tar.gz")
+		if err != nil {
+			return err
+		}
+
+		defer gpu.Close()
+	}
+
 	operation = "private /run"
 
 	err = replaceSessionMount("/run", "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=0755,size=256m")
@@ -78,6 +92,20 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 	err = os.MkdirAll("/run/user/0", 0700)
 	if err != nil {
 		return err
+	}
+
+	if gpu != nil {
+		operation = "install Vulkan runtime"
+
+		err = os.Mkdir("/run/gpu", 0755)
+		if err != nil {
+			return err
+		}
+
+		err = extractRuntime(gpu, "/run/gpu")
+		if err != nil {
+			return err
+		}
 	}
 
 	operation = "prepare device source"
@@ -101,6 +129,17 @@ func setupSessionMounts(request *sessionwire.Frame, relays map[int]string) (resu
 	}
 
 	devices := []string{"null", "zero", "full", "random", "urandom", "tty"}
+
+	if request.GPU {
+		operation = "mount GPU render node"
+
+		err = os.Mkdir("/dev/dri", 0755)
+		if err != nil {
+			return err
+		}
+
+		devices = append(devices, "dri/renderD128")
+	}
 
 	for _, name := range devices {
 		operation = "device " + name

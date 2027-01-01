@@ -47,7 +47,7 @@ func TestExtractDesktop(t *testing.T) {
 
 			dir := t.TempDir()
 
-			err = extractDesktop(&input, dir)
+			err = extractRuntime(&input, dir)
 			if (err == nil) != test.valid {
 				t.Fatalf("extract: %v", err)
 			}

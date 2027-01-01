@@ -27,6 +27,7 @@ type Login struct {
 }
 
 type Machine struct {
+	GPU       bool   `yaml:"-" json:",omitempty"`
 	Directory string `yaml:"-" json:"-"`
 	Disk      string `yaml:"-" json:"-"`
 	Initrd    string `yaml:"-" json:"-"`

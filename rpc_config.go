@@ -53,6 +53,10 @@ func vmConfig(layout *machineLayout) ([]byte, int) {
 		root.add(rpcPort("fs"+strconv.Itoa(index), 7, rpcShare(share.Tag, share.HostPath, share.Readonly)))
 	}
 
+	if layout.gpu {
+		root.add(rpcPort("gpu", 11, nil))
+	}
+
 	var firstBus int
 
 	for index := range layout.sessionPorts {

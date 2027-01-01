@@ -234,7 +234,7 @@ func (owner *imageSupervisor) handle(conn net.Conn) {
 
 	request.GUI = frame.Kind == "join-gui"
 	if err == nil && ((frame.Kind != "join" && !request.GUI) || request.Signature != owner.signature) {
-		err = errors.New("incompatible VM-wide settings: CPU, memory, kernel, disk, filesystem, network, credentials, snapshots, startup cleanup, temporary storage and cache policies must match the running image")
+		err = errors.New("incompatible VM-wide settings: CPU, memory, --gpu, kernel, disk, filesystem, network, credentials, snapshots, startup cleanup, temporary storage and cache policies must match the running image. Stop the VM before changing these settings")
 	}
 
 	if err == nil {
@@ -479,6 +479,7 @@ func (owner *imageSupervisor) runSession(client *imageSession, request *joinRequ
 			Command:     request.Command,
 			Directory:   directory,
 			Interactive: request.Interactive,
+			GPU:         config.Machine.GPU,
 			CheckDisk:   config.Machine.DiskWarningPercent != 0,
 			Terminal:    request.Terminal,
 			Tmp:         guestTemporaryPolicy(),

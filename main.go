@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -98,6 +99,10 @@ func main() {
 				DisableSliceFlagSeparator: true,
 				Flags: []cli.Flag{
 					imageFlag(),
+					&cli.BoolFlag{
+						Name:  "gpu",
+						Usage: "Enable experimental Vulkan and OpenGL for this VM (Windows amd64, trusted workloads only)",
+					},
 					&cli.BoolFlag{
 						Name:  "gui",
 						Usage: "Open a desktop and start a shell unless --run is specified",
@@ -366,6 +371,11 @@ func run(ctx context.Context, command *cli.Command) error {
 
 	timer.Step("Preparing session...")
 
+	config.Machine.GPU = command.Bool("gpu")
+	if config.Machine.GPU && (runtime.GOOS != "windows" || runtime.GOARCH != "amd64") {
+		return errors.New("--gpu requires a Windows amd64 host")
+	}
+
 	if command.IsSet("filesystem") {
 		config.Machine.Filesystem = command.String("filesystem")
 
@@ -463,8 +473,16 @@ func run(ctx context.Context, command *cli.Command) error {
 	if command.Bool("dry-run") {
 		timer.Done()
 
+		if config.Machine.GPU {
+			fmt.Fprintln(command.Writer, "GPU: virtio-gpu (Gfxstream Vulkan and Zink OpenGL)")
+		}
+
 		if command.Bool("gui") {
-			fmt.Fprintln(command.Writer, "Desktop: private X11 display :0 (software rendering)")
+			if config.Machine.GPU {
+				fmt.Fprintln(command.Writer, "Desktop: private X11 display :0 (GPU clients, CPU presentation)")
+			} else {
+				fmt.Fprintln(command.Writer, "Desktop: private X11 display :0 (software rendering)")
+			}
 		}
 
 		return printDryRun(command.Writer, config.Machine.Disk, mounts, snapshots, ports, startupCommand, temporary, config.Machine.Clean)

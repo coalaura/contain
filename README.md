@@ -503,7 +503,7 @@ A killed supervisor, host crash, power loss or unresponsive guest can prevent gr
 
 ## Graphical sessions
 
-Use `contain --gui` to start an interactive shell with a private software-rendered X11 desktop. It skips `machine.command` like `--shell`. Use `--gui --run COMMAND` to start a specific command with the display available. The Windows viewer uses GDI. Linux requires an X11 or XWayland display with XKB on the supervisor's desktop. The first request unpacks about 48 MiB of bundled Alpine software under the session's private `/run`. Existing images need no changes or package downloads. The desktop starts with no open windows.
+Use `contain --gui` to start an interactive shell with a private software-rendered X11 desktop. It skips `machine.command` like `--shell`. Use `--gui --run COMMAND` to start a specific command with the display available. The Windows viewer uses Direct3D 11 and a DXGI flip-model swap chain. It tries WARP if hardware device creation fails. Linux requires an X11 or XWayland display with XKB on the supervisor's desktop. The first request unpacks about 48 MiB of bundled Alpine software under the session's private `/run`. Existing images need no changes or package downloads. The desktop starts with no open windows.
 
 Click **Terminal**, right-click the background or press Ctrl+Alt+T to launch xterm. Drag a title bar to move a window, drag its borders or corners to resize it, or double-click the title bar to toggle maximization. Click a taskbar entry to restore a minimized window. JWM manages windows inside the guest. The desktop starts at 1280×800 and follows the viewer’s usable area after a brief resize delay, up to 4096 pixels per axis. Both viewers draw at native resolution when the sizes match and fit the last frame to the window while resizing. If the server refuses a size or does not respond within five seconds, the viewer keeps scaling the desktop. Choosing a different size starts a new resize request.
 
@@ -511,7 +511,31 @@ The viewer draws the guest cursor locally when supported. Host keyboard layout c
 
 Run `contain gui [--image NAME] SESSION` with a unique ID prefix from `contain status` to open a desktop on a running persistent session. The session must use a supervisor from a build with GUI support. In an already running shell, use `export DISPLAY=:0` to launch graphical applications. Only one viewer can connect at a time. Closing its window preserves the desktop until the original command or shell exits. Temporary sessions support `--gui` at startup only.
 
-The host and guest exchange raw framebuffer updates and keyboard and pointer events on a dedicated VSOCK stream. TigerVNC listens on a session-local Unix socket. There is no TCP listener, host clipboard integration, GPU passthrough or native Wayland forwarding. Programs on the same display can observe one another's input. The desktop inherits the session's privileges, mounts and network policy.
+The host and guest exchange framebuffer updates and keyboard and pointer events on a dedicated VSOCK stream. The viewer accepts CopyRect for window moves and raw pixels for repainted areas. TigerVNC can send up to 120 updates per second. Actual rates depend on the workload and display. TigerVNC listens on a session-local Unix socket. There is no TCP listener, host clipboard integration, GPU passthrough or native Wayland forwarding. Programs on the same display can observe one another's input. The desktop inherits the session's privileges, mounts and network policy.
+
+## Experimental Vulkan and OpenGL
+
+On Windows amd64, start a fresh VM with `contain --gpu --gui` for an X11 desktop or `contain --gpu --shell` for headless Vulkan. All sessions on that VM must use the same GPU setting. Stop an existing VM before switching modes. The guest kernel needs `virtio_gpu` and the Alpine runtime needs musl. Contain supplies Mesa Gfxstream, Zink and the test programs under `/run/gpu`. No guest packages need to be installed.
+
+```sh
+ls -l /dev/dri/renderD128
+/run/gpu/bin/vulkaninfo --summary
+/run/gpu/bin/gpu-fill
+```
+
+Check the adapter name and the 2 MiB readback. In the desktop terminal, also run the following tests.
+
+```sh
+/run/gpu/bin/glxinfo -B
+/run/gpu/bin/vkcube --wsi xcb --c 300
+/run/gpu/bin/glxgears -info
+```
+
+Look for Zink and the Gfxstream adapter in the OpenGL renderer string. A software renderer such as softpipe means the application did not use the GPU. The Vulkan cube should rotate for 300 frames. Close the gears window to finish.
+
+Vulkan applications render through Gfxstream. Zink translates OpenGL to Vulkan. Mesa copies rendered frames to Xvnc through X11, and the viewer presents the resulting desktop. The desktop itself uses software rendering. The renderer selects one host Vulkan device and requires Win32 shared sections and Vulkan host memory import. It exposes a 256 MiB host-visible window. Direct device assignment and CUDA are unsupported.
+
+Only enable this for trusted images and workloads. Gfxstream decodes guest commands inside the VM host process and calls the Windows graphics driver. All GPU sessions share this renderer. A renderer failure can terminate the VM.
 
 ## Building from source
 
@@ -525,6 +549,15 @@ bun native/build.js linux
 builder build go linux --cgo --dyn --gnu --compat --no-gen --output contain
 ```
 
-For Windows, install the Rust target with `rustup target add x86_64-pc-windows-gnu`, run `bun native/build.js windows`, then `builder build go windows --cgo --compat --no-gen --output contain.exe`. CGO selects the embedded engine without an additional build tag. Non-CGO builds support commands that do not start a VM.
+For Windows amd64, cross-build from Linux with the POSIX-thread MinGW-w64 toolchain, CMake, Ninja, Bash, curl and Docker. After the desktop and guest generation steps, run:
+
+```sh
+rustup target add x86_64-pc-windows-gnu
+sh native/gpu/guest.sh
+bun native/build.js windows
+CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC=x86_64-w64-mingw32-gcc-posix go build -ldflags="-linkmode external -extldflags=-static" -o contain.exe .
+```
+
+The Windows build links Gfxstream statically. The guest GPU package is only transferred to VMs started with `--gpu`. CGO selects the embedded engine without an additional build tag. Non-CGO builds support commands that do not start a VM.
 
 The `native/openvmm` submodule pins the upstream commit. To update it, select a newer passing commit from [OpenVMM CI](https://github.com/microsoft/openvmm/actions/workflows/openvmm-ci.yaml?query=is%3Asuccess+branch%3Amain), check it out in the submodule and stage the updated gitlink. `native/build.js` builds a disposable checkout under `.build/`, checks and applies `native/patches/*.patch` in filename order, and adds the bridge sources. It leaves the submodule pristine and reports the first incompatible patch. `bun native/build.js linux --prepare` checks source preparation without compiling Rust.

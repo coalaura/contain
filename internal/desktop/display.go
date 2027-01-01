@@ -4,6 +4,7 @@ import (
 	"errors"
 	"image"
 	"io"
+	"time"
 )
 
 // Keep small, disjoint updates (e.g. the caret and the clock) separate.
@@ -67,8 +68,9 @@ func copyRect(dst, src []byte, frame size, r image.Rectangle) {
 // The paint thread owns its snapshot. Never hold the decoder lock over
 // a native call. While minimized, accumulate damage without copying pixels.
 type surface struct {
-	frame  size
-	pixels []byte
+	frame     size
+	pixels    []byte
+	published time.Time
 }
 
 func (c *client) snapshot(s *surface, visible bool) (damage, *cursorShape) {
@@ -77,6 +79,12 @@ func (c *client) snapshot(s *surface, visible bool) (damage, *cursorShape) {
 
 	if !visible {
 		return damage{}, nil
+	}
+
+	s.published = time.Time{}
+
+	if c.dirty.n > 0 {
+		s.published = c.stats.latest
 	}
 
 	d := c.dirty
@@ -165,4 +173,29 @@ func readCursor(r io.Reader, x, y, w, h int) (*cursorShape, error) {
 	}
 
 	return &cursorShape{size{w, h}, image.Pt(x, y), pixels}, nil
+}
+
+// A CopyRect can overlap its source in either direction. Go's copy handles
+// horizontal overlap. For vertical overlap, traverse away from the source.
+func moveRect(pixels []byte, frame size, dst image.Rectangle, src image.Point) {
+	first := 0
+	step := 1
+
+	if dst.Min.Y > src.Y {
+		first = dst.Dy() - 1
+		step = -1
+	}
+
+	width := 4 * dst.Dx()
+
+	row := first
+
+	for i := 0; i < dst.Dy(); i++ {
+		from := 4 * ((src.Y+row)*frame.w + src.X)
+		to := 4 * ((dst.Min.Y+row)*frame.w + dst.Min.X)
+
+		copy(pixels[to:to+width], pixels[from:from+width])
+
+		row += step
+	}
 }

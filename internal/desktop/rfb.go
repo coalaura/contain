@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"os"
 	"runtime"
 	"sync"
 	"time"
@@ -30,6 +31,9 @@ type client struct {
 	dirty        damage
 	cursor       *cursorShape
 	serverCursor bool
+	wake         func()
+	measure      bool
+	stats        frameStats
 }
 
 func Run(input io.Reader, output io.Writer, ready func() error) error {
@@ -48,13 +52,21 @@ func Run(input io.Reader, output io.Writer, ready func() error) error {
 		return err
 	}
 
-	c := &client{out: make(chan []byte, 32), serverCursor: !window.localCursor()}
+	c := &client{
+		out:          make(chan []byte, 32),
+		serverCursor: !window.localCursor(),
+		wake:         window.wake,
+		measure:      os.Getenv("CONTAIN_GUI_STATS") == "1",
+	}
+
+	stats := viewerStats{start: time.Now()}
 
 	done := make(chan error, 2)
 	stopped := make(chan struct{})
 
 	go func() {
 		defer close(stopped)
+		defer window.wake()
 
 		for msg := range c.out {
 			if msg == nil {
@@ -71,13 +83,13 @@ func Run(input io.Reader, output io.Writer, ready func() error) error {
 	}()
 
 	go func() {
-		done <- c.read(bufio.NewReader(input))
+		done <- c.read(bufio.NewReaderSize(input, 64<<10))
+		window.wake()
 	}()
 
-	ticker := time.NewTicker(time.Second / 60)
-	defer ticker.Stop()
-
 	var (
+		delay    time.Duration = -1
+		repaint  bool
 		screen   surface
 		resize   resizeTimer
 		state    inputState
@@ -86,6 +98,13 @@ func Run(input io.Reader, output io.Writer, ready func() error) error {
 	)
 
 	for {
+		err := window.wait(delay)
+		if err != nil {
+			return err
+		}
+
+		delay = -1
+
 		select {
 		case err := <-done:
 			if errors.Is(err, io.EOF) {
@@ -97,14 +116,15 @@ func Run(input io.Reader, output io.Writer, ready func() error) error {
 			}
 
 			return err
-		case <-ticker.C:
+		default:
 		}
 
-		repaint := false
 		area := window.area()
 		view := viewport(screen.frame, area)
 
-		for i := 0; i < 512 && len(state.pending) < 64<<10; i++ {
+		processed := 0
+
+		for ; processed < 512 && len(state.pending) < 64<<10; processed++ {
 			e, ok := window.poll()
 			if !ok {
 				break
@@ -128,12 +148,38 @@ func Run(input io.Reader, output io.Writer, ready func() error) error {
 			}
 		}
 
+		exhausted := processed == 512 || len(state.pending) >= 64<<10
+
 		now := time.Now()
 		if !state.flush(c, now) {
 			return errors.New("desktop input stalled for 5 seconds")
 		}
 
-		dirty, cursor := c.snapshot(&screen, area.w > 0 && area.h > 0)
+		// Service input even when DXGI has a frame queued. Until the swap
+		// chain is ready, keep merging damage in the decoder's snapshot.
+		visible := area.w > 0 && area.h > 0
+		if visible && screen.frame.valid() {
+			resize.update(c, area, now)
+
+			due := resize.deadline(c)
+			if !due.IsZero() {
+				delay = max(time.Millisecond, due.Sub(now))
+			}
+		}
+
+		if len(state.pending) > 0 {
+			delay = time.Millisecond
+		} else if exhausted {
+			delay = 0
+		}
+
+		if !visible || !window.drawable() {
+			continue
+		}
+
+		first := !screen.frame.valid()
+
+		dirty, cursor := c.snapshot(&screen, true)
 		if cursor != nil && !fallback {
 			err := window.setCursor(cursor)
 			if err != nil {
@@ -147,14 +193,19 @@ func Run(input io.Reader, output io.Writer, ready func() error) error {
 			}
 		}
 
-		if !screen.frame.valid() || area.w <= 0 || area.h <= 0 {
+		if !screen.frame.valid() {
 			continue
 		}
 
-		resize.update(c, area, now)
+		if first {
+			// Arm resize negotiation even if this is the only frame.
+			delay = 0
+		}
+
 		dest := viewport(screen.frame, area)
 
 		if repaint {
+			repaint = false
 			dirty.n = 0
 			dirty.add(screen.frame.bounds())
 		}
@@ -163,9 +214,18 @@ func Run(input io.Reader, output io.Writer, ready func() error) error {
 			continue
 		}
 
-		err := window.draw(screen, dest, dirty)
+		start := time.Now()
+
+		err = window.draw(screen, dest, dirty)
 		if err != nil {
 			return err
+		}
+
+		if c.measure {
+			title := stats.presented(c, window.backend(), start, screen.published)
+			if title != "" {
+				window.title(title)
+			}
 		}
 
 		if !shown {
@@ -218,7 +278,7 @@ func (c *client) send(data []byte) bool {
 }
 
 func encodings(localCursor bool) []byte {
-	data := binary.BigEndian.AppendUint32([]byte{2, 0, 0, 2, 0, 0, 0, 0}, extendedDesktopSize)
+	data := binary.BigEndian.AppendUint32([]byte{2, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 0}, extendedDesktopSize)
 
 	if localCursor {
 		data[3]++
@@ -308,7 +368,7 @@ func (c *client) read(r *bufio.Reader) error {
 	c.layout.current = dimensions
 	c.mutex.Unlock()
 
-	// Little-endian BGRX, raw rectangles and ExtendedDesktopSize.
+	// Little-endian BGRX, CopyRect, raw rectangles and ExtendedDesktopSize.
 	// Without Cursor support the server composites the pointer.
 	c.out <- []byte{0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0}
 	c.out <- encodings(!c.serverCursor)
@@ -336,6 +396,17 @@ func (c *client) read(r *bufio.Reader) error {
 				resized = false
 			)
 
+			var (
+				started time.Time
+				raw     int64
+				copied  int64
+				copies  int64
+			)
+
+			if c.measure {
+				started = time.Now()
+			}
+
 			count := binary.BigEndian.Uint16(header[1:])
 
 			for range count {
@@ -349,7 +420,9 @@ func (c *client) read(r *bufio.Reader) error {
 				w := int(binary.BigEndian.Uint16(header[4:]))
 				h := int(binary.BigEndian.Uint16(header[6:]))
 
-				switch binary.BigEndian.Uint32(header[8:]) {
+				encoding := binary.BigEndian.Uint32(header[8:])
+
+				switch encoding {
 				case richCursor:
 					cursor, err = readCursor(r, x, y, w, h)
 					if err != nil {
@@ -371,7 +444,7 @@ func (c *client) read(r *bufio.Reader) error {
 					}
 
 					continue
-				case 0:
+				case 0, 1:
 				default:
 					return errors.New("unsupported RFB encoding")
 				}
@@ -383,6 +456,31 @@ func (c *client) read(r *bufio.Reader) error {
 				if len(back) != dimensions.w*dimensions.h*4 {
 					back = make([]byte, dimensions.w*dimensions.h*4)
 				}
+
+				if encoding == 1 {
+					err = read(4)
+					if err != nil {
+						return err
+					}
+
+					sx := int(binary.BigEndian.Uint16(header))
+					sy := int(binary.BigEndian.Uint16(header[2:]))
+
+					if sx+w > dimensions.w || sy+h > dimensions.h {
+						return errors.New("invalid RFB CopyRect source")
+					}
+
+					dst := image.Rect(x, y, x+w, y+h)
+					moveRect(back, dimensions, dst, image.Pt(sx, sy))
+					dirty.add(dst)
+
+					copied += int64(4 * w * h)
+					copies++
+
+					continue
+				}
+
+				raw += int64(4 * w * h)
 
 				for row := y; row < y+h; row++ {
 					start := (row*dimensions.w + x) * 4
@@ -416,7 +514,21 @@ func (c *client) read(r *bufio.Reader) error {
 					c.dirty.add(r)
 				}
 
+				if c.measure && dirty.n > 0 {
+					c.stats.latest = time.Now()
+					c.stats.updates++
+					c.stats.rawBytes += raw
+					c.stats.copiedBytes += copied
+					c.stats.copies += copies
+					c.stats.decode += c.stats.latest.Sub(started)
+				}
+
 				c.mutex.Unlock()
+			}
+
+			// Layout-only replies can also change the next resize deadline.
+			if c.wake != nil {
+				c.wake()
 			}
 
 			c.out <- dimensions.request(!resized)

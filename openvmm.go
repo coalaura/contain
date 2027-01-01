@@ -531,6 +531,15 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		return nil
 	}
 
+	if config.Machine.GPU {
+		logStartupStep(timer, "Preparing guest Vulkan...")
+
+		err = con.prepareGPU(startupCtx)
+		if err != nil {
+			return fmt.Errorf("prepare guest Vulkan: %w", err)
+		}
+	}
+
 	logStartupStep(timer, "Configuring guest network...")
 
 	err = initializeGuestNetwork(startupCtx, con, guestAuth)

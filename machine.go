@@ -52,6 +52,7 @@ type vmSockets struct {
 }
 
 type machineLayout struct {
+	gpu          bool
 	boot         machineBoot
 	sockets      vmSockets
 	kernel       string
@@ -147,6 +148,7 @@ func resolveMachine(machine *appconfig.Machine, boot machineBoot, sockets vmSock
 	layout := baseMachine(machine, boot)
 	layout.sockets = sockets
 	layout.temporary = temporary
+	layout.gpu = machine.GPU
 
 	if temporary {
 		layout.boot.cmdline = "panic=-1 debug " + boot.cmdline

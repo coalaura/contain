@@ -266,5 +266,9 @@ func prepareGuestHelper(publicCA []byte, credentials guestCredentials, mounts []
 		{name: "tmp.json", content: tmpConfig, mode: 0600},
 	}
 
+	if config.Machine.GPU {
+		files = append(files, guestFile{name: "gpu.tar.gz", content: gpuArchive, mode: 0600})
+	}
+
 	return files, nil
 }

@@ -151,3 +151,24 @@ func (c *client) readLayout(r io.Reader, reason, status int, s size) (size, erro
 
 	return s, nil
 }
+
+// The event loop sleeps indefinitely unless a resize, retry or timeout is due.
+func (t *resizeTimer) deadline(c *client) time.Time {
+	c.mutex.Lock()
+	l := c.layout
+	c.mutex.Unlock()
+
+	if !t.target.valid() || !l.supported {
+		return time.Time{}
+	}
+
+	if l.pending.valid() {
+		return l.sent.Add(5 * time.Second)
+	}
+
+	if t.target != l.current && t.target != l.rejected {
+		return t.changed.Add(120 * time.Millisecond)
+	}
+
+	return time.Time{}
+}
