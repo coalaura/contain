@@ -2,7 +2,10 @@
 
 package desktop
 
-import "errors"
+import (
+	"errors"
+	"image"
+)
 
 type window struct{}
 
@@ -16,7 +19,17 @@ func (window) poll() (event, bool) {
 	return event{}, false
 }
 
-func (window) draw([]byte, size) {}
+func (window) draw(surface, image.Rectangle, damage) error {
+	return nil
+}
+
+func (window) localCursor() bool {
+	return false
+}
+
+func (window) setCursor(*cursorShape) error {
+	return nil
+}
 
 func (window) area() size {
 	return size{}

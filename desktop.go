@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	_ "embed"
@@ -246,7 +247,14 @@ func (link *desktopLink) view(ctx context.Context, conn net.Conn) error {
 
 	command := exec.CommandContext(ctx, exe, viewerArgument)
 	configureViewer(command)
-	command.Stderr = os.Stderr
+
+	// Keep the readiness marker off the binary RFB stream.
+	status, err := command.StderrPipe()
+	if err != nil {
+		return err
+	}
+
+	defer status.Close()
 
 	input, err := command.StdinPipe()
 	if err != nil {
@@ -272,6 +280,13 @@ func (link *desktopLink) view(ctx context.Context, conn net.Conn) error {
 		command.Wait()
 	}()
 
+	painted := make(chan error, 1)
+
+	go func() {
+		painted <- viewerReady(status)
+		io.Copy(os.Stderr, status)
+	}()
+
 	ready := make(chan error, 1)
 
 	go func() {
@@ -288,6 +303,14 @@ func (link *desktopLink) view(ctx context.Context, conn net.Conn) error {
 	select {
 	case err = <-ready:
 		if err != nil {
+			select {
+			case detail := <-painted:
+				if detail != nil {
+					return detail
+				}
+			case <-time.After(time.Second):
+			}
+
 			return fmt.Errorf("open native desktop window: %w", err)
 		}
 	case <-time.After(10 * time.Second):
@@ -303,28 +326,73 @@ func (link *desktopLink) view(ctx context.Context, conn net.Conn) error {
 
 	conn.SetDeadline(time.Time{})
 
+	finished := make(chan error, 2)
+
+	go func() {
+		_, err := io.Copy(input, conn)
+		input.Close()
+		finished <- err
+	}()
+
+	go func() {
+		_, err := io.Copy(conn, output)
+		finished <- err
+	}()
+
+	// The guest can start streaming once the native window exists. Report
+	// successful attachment only after the viewer presents the first frame.
+	select {
+	case err = <-painted:
+		if err != nil {
+			return err
+		}
+	case <-time.After(15 * time.Second):
+		return errors.New("desktop timed out waiting for the first frame")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
 	link.ready <- nil
-
-	finished := make(chan struct{}, 2)
-
-	go func() {
-		io.Copy(input, conn)
-		finished <- struct{}{}
-	}()
-
-	go func() {
-		io.Copy(conn, output)
-		finished <- struct{}{}
-	}()
-
-	<-finished
+	err = <-finished
 	conn.Close()
 	command.Process.Kill()
 	<-finished
 
-	return nil
+	return err
+}
+
+// Platform libraries may print diagnostics before the first frame.
+func viewerReady(status io.Reader) error {
+	scanner := bufio.NewScanner(status)
+
+	var detail string
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "ready" {
+			return nil
+		}
+
+		detail = line
+
+		fmt.Fprintln(os.Stderr, line)
+	}
+
+	err := scanner.Err()
+	if err != nil {
+		return err
+	}
+
+	if detail == "" {
+		detail = "viewer closed before the first frame"
+	}
+
+	return fmt.Errorf("desktop startup: %s", detail)
 }
 
 func viewDesktop() error {
-	return desktop.Run(os.Stdin, os.Stdout)
+	return desktop.Run(os.Stdin, os.Stdout, func() error {
+		_, err := fmt.Fprintln(os.Stderr, "ready")
+		return err
+	})
 }

@@ -616,6 +616,17 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		if err != nil {
 			return startupError(ctx, exited, &processErr, err)
 		}
+
+		select {
+		case err = <-link.ready:
+			if err != nil {
+				return err
+			}
+		case <-startupCtx.Done():
+			return startupCtx.Err()
+		case <-processExited:
+			return errors.New("VM stopped during desktop startup")
+		}
 	}
 
 	err = con.startCommand(startupCtx, command)

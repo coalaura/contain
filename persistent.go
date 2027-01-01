@@ -83,6 +83,7 @@ type imageSupervisor struct {
 
 type imageSession struct {
 	desktop       desktopSlot
+	desktopReady  <-chan error
 	id            string
 	info          sessionStatus
 	done          chan struct{}
@@ -458,6 +459,7 @@ func (owner *imageSupervisor) runSession(client *imageSession, request *joinRequ
 		link, err = client.desktop.start(owner.network, client.done)
 		if err == nil {
 			desktop = &link.endpoint
+			client.desktopReady = link.ready
 		}
 
 		if err != nil {
@@ -512,6 +514,20 @@ func (owner *imageSupervisor) waitSession(client *imageSession, terminalLog io.W
 
 	for {
 		select {
+		case err := <-client.desktopReady:
+			client.desktopReady = nil
+
+			if err != nil {
+				// Keep an otherwise healthy shell available for reattachment.
+				data := fmt.Appendf(nil, "desktop: %v\r\n", err)
+
+				writeErr := client.output.Write(sessionwire.Frame{Kind: "stderr", Data: data})
+				if writeErr != nil {
+					deliveryErr = fmt.Errorf("deliver desktop error: %w", writeErr)
+					client.close(false)
+				}
+			}
+
 		case event := <-client.events:
 			if event.Kind == "output" || event.Kind == "stderr" {
 				terminalLog.Write(event.Data)

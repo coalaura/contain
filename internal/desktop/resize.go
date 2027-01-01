@@ -37,6 +37,7 @@ func (s size) request(incremental bool) []byte {
 type layout struct {
 	current, pending, rejected size
 	supported                  bool
+	sent                       time.Time
 	id, flags                  uint32
 }
 
@@ -53,17 +54,26 @@ func (l layout) message(s size) []byte {
 	return data
 }
 
-func (c *client) resize(target size) {
+func (c *client) resize(target size, now time.Time) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
 	l := &c.layout
+
+	// RFB has no request IDs. Suppress the timed-out mode until the
+	// user selects a different one. Keep fitting the last good frame.
+	if l.pending.valid() && now.Sub(l.sent) >= 5*time.Second {
+		l.rejected = l.pending
+		l.pending = size{}
+	}
+
 	if !target.valid() || !l.supported || l.pending.valid() || l.current == target || l.rejected == target {
 		return
 	}
 
 	if c.send(l.message(target)) {
 		l.pending = target
+		l.sent = now
 	}
 }
 
@@ -83,7 +93,7 @@ func (t *resizeTimer) update(c *client, area size, now time.Time) {
 		t.target = target
 		t.changed = now
 	} else if now.Sub(t.changed) >= 120*time.Millisecond {
-		c.resize(target)
+		c.resize(target, now)
 	}
 }
 
@@ -109,14 +119,18 @@ func (c *client) readLayout(r io.Reader, reason, status int, s size) (size, erro
 
 	l := &c.layout
 
-	if reason == 1 {
+	// A late success still changes the framebuffer, but cannot acknowledge
+	// a newer request for a different size. Refusals have no valid size.
+	if reason == 1 && (status != 0 || s == l.pending) {
 		requested := l.pending
 		l.pending = size{}
 
 		// On refusal even the dimensions are undefined. Keep displaying
 		// the last valid desktop without retrying on every paint.
 		if status != 0 {
-			l.rejected = requested
+			if requested.valid() {
+				l.rejected = requested
+			}
 
 			return l.current, nil
 		}

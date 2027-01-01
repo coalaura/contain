@@ -32,11 +32,11 @@ func TestRawUpdate(t *testing.T) {
 	c := client{out: make(chan []byte, 10), pixels: make([]byte, stride*height)}
 	err := c.read(serverReply(width-1, height-1, 1, 1, 0))
 
-	if !errors.Is(err, io.EOF) || !c.dirty || !c.display.valid() || !bytes.Equal(c.pixels[len(c.pixels)-4:], []byte{1, 2, 3, 0}) {
+	if !errors.Is(err, io.EOF) || c.dirty.n == 0 || !c.display.valid() || !bytes.Equal(c.pixels[len(c.pixels)-4:], []byte{1, 2, 3, 0}) {
 		t.Fatalf("failed to decode bottom-right pixel: %v", err)
 	}
 
-	messages := [][]byte{[]byte(protocol), {1}, {1}, {0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0}, {2, 0, 0, 2, 0, 0, 0, 0, 255, 255, 254, 204}, {3, 0, 0, 0, 0, 0, 5, 0, 3, 32}, {3, 1, 0, 0, 0, 0, 5, 0, 3, 32}}
+	messages := [][]byte{[]byte(protocol), {1}, {1}, {0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0}, {2, 0, 0, 3, 0, 0, 0, 0, 255, 255, 254, 204, 255, 255, 255, 17}, {3, 0, 0, 0, 0, 0, 5, 0, 3, 32}, {3, 1, 0, 0, 0, 0, 5, 0, 3, 32}}
 
 	for i, want := range messages {
 		select {
@@ -59,7 +59,7 @@ func TestRejectInvalidRectangle(t *testing.T) {
 		c := client{out: make(chan []byte, 10)}
 		err := c.read(r)
 
-		if err == nil || errors.Is(err, io.EOF) || c.dirty {
+		if err == nil || errors.Is(err, io.EOF) || c.dirty.n > 0 {
 			t.Fatal("accepted invalid rectangle")
 		}
 	}
@@ -77,7 +77,7 @@ func TestFirstFrameWaitsForAllRectangles(t *testing.T) {
 	c := client{out: make(chan []byte, 10), pixels: make([]byte, stride*height)}
 	err = c.read(bufio.NewReader(bytes.NewReader(data)))
 
-	if !errors.Is(err, io.EOF) || c.dirty || c.display.valid() {
+	if !errors.Is(err, io.EOF) || c.dirty.n > 0 || c.display.valid() {
 		t.Fatalf("published an incomplete initial frame: %v", err)
 	}
 }

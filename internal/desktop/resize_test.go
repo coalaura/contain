@@ -13,7 +13,7 @@ import (
 func TestResizeNegotiation(t *testing.T) {
 	c := client{out: make(chan []byte, 8)}
 	target := size{1280, 760}
-	c.resize(target)
+	c.resize(target, time.Now())
 
 	if len(c.out) != 0 {
 		t.Fatal("requested resize without server support")
@@ -41,7 +41,7 @@ func TestResizeNegotiation(t *testing.T) {
 
 	timer.update(&c, target, now.Add(2*time.Second))
 
-	c.resize(size{1920, 1080})
+	c.resize(size{1920, 1080}, now.Add(3*time.Second))
 
 	if len(c.out) != 1 {
 		t.Fatal("expected one outstanding resize")
@@ -60,13 +60,13 @@ func TestResizeNegotiation(t *testing.T) {
 		t.Fatal(gotSize, err)
 	}
 
-	c.resize(target)
+	c.resize(target, time.Now())
 
 	if len(c.out) != 0 {
 		t.Fatal("retried a rejected mode")
 	}
 
-	c.resize(size{1379, 817})
+	c.resize(size{1379, 817}, time.Now())
 
 	if len(c.out) != 1 {
 		t.Fatal("new dimensions should allow another request")
@@ -126,5 +126,40 @@ func TestResizeBounds(t *testing.T) {
 		if err == nil {
 			t.Fatalf("accepted dimensions %v", s)
 		}
+	}
+}
+
+func TestResizeTimeoutAndLateReply(t *testing.T) {
+	c := client{out: make(chan []byte, 4), layout: layout{supported: true, current: size{1280, 800}}}
+
+	now := time.Now()
+	first := size{1001, 701}
+	next := size{1333, 777}
+
+	c.resize(first, now)
+	c.resize(first, now.Add(6*time.Second))
+	c.resize(next, now.Add(7*time.Second))
+
+	if len(c.out) != 2 || c.layout.pending != next {
+		t.Fatal("resize stuck or retried", c.layout)
+	}
+
+	sizes := []size{first, next}
+
+	for _, s := range sizes {
+		body := append([]byte{1, 0, 0, 0}, c.layout.message(s)[8:]...)
+
+		got, err := c.readLayout(bytes.NewReader(body), 1, 0, s)
+		if err != nil || got != s {
+			t.Fatal(got, err)
+		}
+
+		if s == first && c.layout.pending != next {
+			t.Fatal("late ack cleared new resize")
+		}
+	}
+
+	if c.layout.pending.valid() {
+		t.Fatal("new resize not acknowledged")
 	}
 }

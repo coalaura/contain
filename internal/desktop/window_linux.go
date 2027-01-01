@@ -3,12 +3,16 @@ package desktop
 import (
 	"errors"
 	"fmt"
+	"image"
 
 	"github.com/jezek/xgb"
+	"github.com/jezek/xgb/render"
 	x "github.com/jezek/xgb/xproto"
 )
 
 const windowEventMask = x.EventMaskStructureNotify | x.EventMaskExposure | x.EventMaskKeyPress | x.EventMaskKeyRelease | x.EventMaskButtonPress | x.EventMaskButtonRelease | x.EventMaskPointerMotion | x.EventMaskFocusChange
+
+const maxUpload = 65535*4 - 24
 
 type window struct {
 	conn         *xgb.Conn
@@ -16,8 +20,12 @@ type window struct {
 	gc           x.Gcontext
 	depth        byte
 	deleteWindow x.Atom
-	keys         *x.GetKeyboardMappingReply
-	first        x.Keycode
+	keys         *keymap
+	xkb          byte
+	held         [256]uint32
+	argb         render.Pictformat
+	scratch      []byte
+	unmapped     bool
 	buttons      byte
 	viewport     size
 }
@@ -58,11 +66,7 @@ func (w *window) init() error {
 		return errors.New("desktop requires a 24-bit X11 screen")
 	}
 
-	w.first = setup.MinKeycode
-
-	var err error
-
-	w.keys, err = x.GetKeyboardMapping(conn, w.first, byte(setup.MaxKeycode-w.first)+1).Reply()
+	err := w.initKeyboard()
 	if err != nil {
 		return err
 	}
@@ -77,7 +81,7 @@ func (w *window) init() error {
 		return err
 	}
 
-	err = x.CreateWindowChecked(conn, w.depth, w.id, screen.Root, 0, 0, width, height, 0, x.WindowClassInputOutput, screen.RootVisual, x.CwEventMask, []uint32{windowEventMask}).Check()
+	err = x.CreateWindowChecked(conn, w.depth, w.id, screen.Root, 0, 0, width, height, 0, x.WindowClassInputOutput, screen.RootVisual, x.CwBackPixel|x.CwEventMask, []uint32{screen.BlackPixel, windowEventMask}).Check()
 	if err != nil {
 		return err
 	}
@@ -115,6 +119,13 @@ func (w *window) init() error {
 
 	x.ChangeProperty(conn, x.PropModeReplace, w.id, x.AtomWmNormalHints, x.AtomWmSizeHints, 32, 18, hints)
 
+	w.argb = w.cursorFormat()
+
+	err = w.setCursor(&cursorShape{})
+	if err != nil {
+		return err
+	}
+
 	return x.MapWindowChecked(conn, w.id).Check()
 }
 
@@ -123,22 +134,102 @@ func (w *window) close() {
 }
 
 func (w *window) area() size {
+	if w.unmapped {
+		return size{}
+	}
+
 	return w.viewport
 }
 
-func (w *window) draw(pixels []byte, frame size) {
-	width := frame.w
-	height := frame.h
-
+func putPixels(c *xgb.Conn, drawable x.Drawable, gc x.Gcontext, depth byte, left, top, width, height int, pixels []byte) {
 	stride := width * 4
-	chunk := (65535*4 - 24) / stride
 
-	// Stay within the core X11 request-length limit.
-	for y := 0; y < height; y += chunk {
-		rows := min(chunk, height-y)
-
-		x.PutImage(w.conn, x.ImageFormatZPixmap, x.Drawable(w.id), w.gc, uint16(width), uint16(rows), 0, int16(y), 0, w.depth, pixels[y*stride:(y+rows)*stride])
+	for y := 0; y < height; {
+		rows := min(maxUpload/stride, height-y)
+		x.PutImage(c, x.ImageFormatZPixmap, drawable, gc, uint16(width), uint16(rows), int16(left), int16(top+y), 0, depth, pixels[y*stride:(y+rows)*stride])
+		y += rows
 	}
+}
+
+func (w *window) draw(s surface, dest image.Rectangle, d damage) error {
+	drawable := x.Drawable(w.id)
+
+	if w.scratch == nil {
+		w.scratch = make([]byte, maxUpload)
+	}
+
+	scaled := dest != s.frame.bounds()
+
+	if dest.Dx()*4 > maxUpload {
+		return errors.New("X11 desktop too wide")
+	}
+
+	if d.rects[0] == s.frame.bounds() && dest != w.viewport.bounds() {
+		// Clear only the bars. Do not flash a blank frame while resizing.
+		bars := []image.Rectangle{
+			image.Rect(0, 0, w.viewport.w, dest.Min.Y), image.Rect(0, dest.Max.Y, w.viewport.w, w.viewport.h),
+			image.Rect(0, dest.Min.Y, dest.Min.X, dest.Max.Y), image.Rect(dest.Max.X, dest.Min.Y, w.viewport.w, dest.Max.Y),
+		}
+
+		for _, bar := range bars {
+			if !bar.Empty() {
+				x.ClearArea(w.conn, false, w.id, int16(bar.Min.X), int16(bar.Min.Y), uint16(bar.Dx()), uint16(bar.Dy()))
+			}
+		}
+	}
+
+	for _, r := range d.rects[:d.n] {
+		if !scaled && r.Dx() == s.frame.w {
+			putPixels(w.conn, drawable, w.gc, w.depth, 0, r.Min.Y, r.Dx(), r.Dy(), s.pixels[4*r.Min.Y*s.frame.w:])
+
+			continue
+		}
+
+		if scaled {
+			// Round up at each edge to match the inverse nearest-pixel
+			// transform below. A source rectangle can shrink to zero pixels.
+			r = image.Rect(
+				(r.Min.X*dest.Dx()+s.frame.w-1)/s.frame.w,
+				(r.Min.Y*dest.Dy()+s.frame.h-1)/s.frame.h,
+				(r.Max.X*dest.Dx()+s.frame.w-1)/s.frame.w,
+				(r.Max.Y*dest.Dy()+s.frame.h-1)/s.frame.h,
+			).Add(dest.Min)
+
+			if r.Empty() {
+				continue
+			}
+		}
+
+		stride := r.Dx() * 4
+
+		for top := r.Min.Y; top < r.Max.Y; {
+			rows := min(maxUpload/stride, r.Max.Y-top)
+
+			for i := range rows {
+				row := w.scratch[i*stride : (i+1)*stride]
+
+				if !scaled {
+					start := 4 * ((top+i)*s.frame.w + r.Min.X)
+					copy(row, s.pixels[start:start+stride])
+
+					continue
+				}
+
+				sourceY := (top + i - dest.Min.Y) * s.frame.h / dest.Dy()
+
+				for col := range r.Dx() {
+					start := 4 * (sourceY*s.frame.w + (r.Min.X+col-dest.Min.X)*s.frame.w/dest.Dx())
+					copy(row[4*col:4*col+4], s.pixels[start:start+4])
+				}
+			}
+
+			putPixels(w.conn, drawable, w.gc, w.depth, r.Min.X, top, r.Dx(), rows, w.scratch[:rows*stride])
+
+			top += rows
+		}
+	}
+
+	return nil
 }
 
 func (w *window) poll() (event, bool) {
@@ -155,6 +246,20 @@ func (w *window) poll() (event, bool) {
 			if e.Format == 32 && x.Atom(e.Data.Data32[0]) == w.deleteWindow {
 				return event{kind: quit}, true
 			}
+		case x.MapNotifyEvent:
+			w.unmapped = false
+
+			return event{kind: expose}, true
+		case x.UnmapNotifyEvent:
+			w.unmapped = true
+			w.buttons = 0
+
+			clear(w.held[:])
+
+			return event{kind: focusLost}, true
+		case x.MappingNotifyEvent, x.FocusInEvent:
+			// Retain the previous table if a layout change races a remap.
+			_ = w.loadKeys()
 		case x.ConfigureNotifyEvent:
 			w.viewport = size{int(e.Width), int(e.Height)}
 
@@ -162,13 +267,15 @@ func (w *window) poll() (event, bool) {
 		case x.ExposeEvent:
 			return event{kind: expose}, true
 		case x.FocusOutEvent:
+			clear(w.held[:])
+
 			w.buttons = 0
 
 			return event{kind: focusLost}, true
 		case x.KeyPressEvent:
-			return w.key(e.Detail, true), true
+			return w.key(e.Detail, e.State, true), true
 		case x.KeyReleaseEvent:
-			return w.key(e.Detail, false), true
+			return w.key(e.Detail, e.State, false), true
 		case x.MotionNotifyEvent:
 			return event{kind: pointer, buttons: w.buttons, x: int(e.EventX), y: int(e.EventY)}, true
 		case x.ButtonPressEvent:
@@ -185,13 +292,4 @@ func (w *window) poll() (event, bool) {
 			return event{kind: pointer, buttons: w.buttons, x: int(e.EventX), y: int(e.EventY)}, true
 		}
 	}
-}
-
-func (w *window) key(code x.Keycode, down bool) event {
-	i := int(code-w.first) * int(w.keys.KeysymsPerKeycode)
-	if i >= len(w.keys.Keysyms) {
-		return event{}
-	}
-
-	return event{kind: keyboard, down: down, key: uint32(w.keys.Keysyms[i])}
 }

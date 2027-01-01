@@ -22,15 +22,17 @@ const (
 )
 
 type client struct {
-	out     chan []byte
-	mutex   sync.Mutex
-	pixels  []byte
-	display size
-	layout  layout
-	dirty   bool
+	out          chan []byte
+	mutex        sync.Mutex
+	pixels       []byte
+	display      size
+	layout       layout
+	dirty        damage
+	cursor       *cursorShape
+	serverCursor bool
 }
 
-func Run(input io.Reader, output io.Writer) error {
+func Run(input io.Reader, output io.Writer, ready func() error) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -46,11 +48,19 @@ func Run(input io.Reader, output io.Writer) error {
 		return err
 	}
 
-	c := &client{out: make(chan []byte, 256)}
+	c := &client{out: make(chan []byte, 32), serverCursor: !window.localCursor()}
+
 	done := make(chan error, 2)
+	stopped := make(chan struct{})
 
 	go func() {
+		defer close(stopped)
+
 		for msg := range c.out {
+			if msg == nil {
+				return
+			}
+
 			_, err := output.Write(msg)
 			if err != nil {
 				done <- err
@@ -68,17 +78,21 @@ func Run(input io.Reader, output io.Writer) error {
 	defer ticker.Stop()
 
 	var (
-		pixels []byte
-		frame  size
-		resize resizeTimer
+		screen   surface
+		resize   resizeTimer
+		state    inputState
+		shown    bool
+		fallback bool
 	)
-
-	pressed := make(map[uint32]bool)
 
 	for {
 		select {
 		case err := <-done:
 			if errors.Is(err, io.EOF) {
+				if !shown {
+					return errors.New("desktop disconnected before the first frame")
+				}
+
 				return nil
 			}
 
@@ -86,76 +100,81 @@ func Run(input io.Reader, output io.Writer) error {
 		case <-ticker.C:
 		}
 
-		c.mutex.Lock()
+		repaint := false
+		area := window.area()
+		view := viewport(screen.frame, area)
 
-		paint := c.dirty
-		if paint {
-			if frame != c.display {
-				frame = c.display
-				pixels = make([]byte, len(c.pixels))
-			}
-
-			copy(pixels, c.pixels)
-
-			c.dirty = false
-		}
-
-		c.mutex.Unlock()
-
-		for range 256 {
-			event, ok := window.poll()
+		for i := 0; i < 512 && len(state.pending) < 64<<10; i++ {
+			e, ok := window.poll()
 			if !ok {
 				break
 			}
 
-			if len(pixels) == 0 && event.kind != quit {
-				continue
-			}
-
-			switch event.kind {
+			switch e.kind {
 			case quit:
+				state.handle(event{kind: focusLost}, screen.frame, view)
+				state.drain(c, stopped)
+
 				return nil
 			case expose:
-				paint = true
-			case focusLost:
-				for key := range pressed {
-					if !c.send(keyMessage(key, false)) {
-						return errors.New("desktop input stalled")
-					}
-				}
+				repaint = true
 
-				clear(pressed)
-
-				if !c.send([]byte{5, 0, 0, 0, 0, 0}) {
-					return errors.New("desktop input stalled")
-				}
-			case keyboard:
-				if event.down {
-					pressed[event.key] = true
-				} else {
-					delete(pressed, event.key)
-				}
-
-				if !c.send(keyMessage(event.key, event.down)) {
-					return errors.New("desktop input stalled")
-				}
-			case pointer:
-				data := []byte{5, event.buttons}
-				data = binary.BigEndian.AppendUint16(data, uint16(min(frame.w-1, max(0, event.x))))
-				data = binary.BigEndian.AppendUint16(data, uint16(min(frame.h-1, max(0, event.y))))
-
-				if !c.send(data) {
-					return errors.New("desktop input stalled")
+				area = window.area()
+				view = viewport(screen.frame, area)
+			default:
+				if screen.frame.valid() {
+					state.handle(e, screen.frame, view)
 				}
 			}
 		}
 
-		if frame.valid() {
-			resize.update(c, window.area(), time.Now())
+		now := time.Now()
+		if !state.flush(c, now) {
+			return errors.New("desktop input stalled for 5 seconds")
 		}
 
-		if paint && len(pixels) > 0 {
-			window.draw(pixels, frame)
+		dirty, cursor := c.snapshot(&screen, area.w > 0 && area.h > 0)
+		if cursor != nil && !fallback {
+			err := window.setCursor(cursor)
+			if err != nil {
+				// A native driver can reject a particular shape. Let TigerVNC
+				// composite it instead, and ignore in-flight local cursor updates.
+				if window.setCursor(&cursorShape{}) != nil || !c.send(encodings(false)) {
+					return fmt.Errorf("set desktop cursor: %w", err)
+				}
+
+				fallback = true
+			}
+		}
+
+		if !screen.frame.valid() || area.w <= 0 || area.h <= 0 {
+			continue
+		}
+
+		resize.update(c, area, now)
+		dest := viewport(screen.frame, area)
+
+		if repaint {
+			dirty.n = 0
+			dirty.add(screen.frame.bounds())
+		}
+
+		if dirty.n == 0 {
+			continue
+		}
+
+		err := window.draw(screen, dest, dirty)
+		if err != nil {
+			return err
+		}
+
+		if !shown {
+			err := ready()
+			if err != nil {
+				return err
+			}
+
+			shown = true
 		}
 	}
 }
@@ -168,6 +187,7 @@ const (
 	keyboard
 	pointer
 	focusLost
+	captureLost
 )
 
 type event struct {
@@ -195,6 +215,17 @@ func (c *client) send(data []byte) bool {
 	default:
 		return false
 	}
+}
+
+func encodings(localCursor bool) []byte {
+	data := binary.BigEndian.AppendUint32([]byte{2, 0, 0, 2, 0, 0, 0, 0}, extendedDesktopSize)
+
+	if localCursor {
+		data[3]++
+		data = binary.BigEndian.AppendUint32(data, richCursor)
+	}
+
+	return data
 }
 
 func (c *client) read(r *bufio.Reader) error {
@@ -278,9 +309,9 @@ func (c *client) read(r *bufio.Reader) error {
 	c.mutex.Unlock()
 
 	// Little-endian BGRX, raw rectangles and ExtendedDesktopSize.
-	// TigerVNC renders the cursor into the framebuffer.
+	// Without Cursor support the server composites the pointer.
 	c.out <- []byte{0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0}
-	c.out <- binary.BigEndian.AppendUint32([]byte{2, 0, 0, 2, 0, 0, 0, 0}, extendedDesktopSize)
+	c.out <- encodings(!c.serverCursor)
 	c.out <- dimensions.request(false)
 
 	// Decode privately. Never expose a partial update to the paint thread.
@@ -300,7 +331,8 @@ func (c *client) read(r *bufio.Reader) error {
 			}
 
 			var (
-				dirty   image.Rectangle
+				dirty   damage
+				cursor  *cursorShape
 				resized = false
 			)
 
@@ -318,6 +350,13 @@ func (c *client) read(r *bufio.Reader) error {
 				h := int(binary.BigEndian.Uint16(header[6:]))
 
 				switch binary.BigEndian.Uint32(header[8:]) {
+				case richCursor:
+					cursor, err = readCursor(r, x, y, w, h)
+					if err != nil {
+						return err
+					}
+
+					continue
 				case extendedDesktopSize:
 					next, err := c.readLayout(r, x, y, size{w, h})
 					if err != nil {
@@ -328,7 +367,7 @@ func (c *client) read(r *bufio.Reader) error {
 						dimensions = next
 						back = nil
 						resized = true
-						dirty = image.Rectangle{}
+						dirty.n = 0
 					}
 
 					continue
@@ -354,24 +393,29 @@ func (c *client) read(r *bufio.Reader) error {
 					}
 				}
 
-				dirty = dirty.Union(image.Rect(x, y, x+w, y+h))
+				dirty.add(image.Rect(x, y, x+w, y+h))
 			}
 
-			if !dirty.Empty() {
+			if dirty.n > 0 || cursor != nil {
 				c.mutex.Lock()
 
-				if c.display != dimensions {
+				if cursor != nil {
+					c.cursor = cursor
+				}
+
+				if dirty.n > 0 && (c.display != dimensions || resized) {
 					c.display = dimensions
 					c.pixels = make([]byte, len(back))
+					c.dirty.n = 0
+					c.dirty.add(dimensions.bounds())
 				}
 
-				for y := dirty.Min.Y; y < dirty.Max.Y; y++ {
-					start := (y*dimensions.w + dirty.Min.X) * 4
-					end := start + dirty.Dx()*4
-					copy(c.pixels[start:end], back[start:end])
+				for _, r := range dirty.rects[:dirty.n] {
+					copyRect(c.pixels, back, dimensions, r)
+
+					c.dirty.add(r)
 				}
 
-				c.dirty = true
 				c.mutex.Unlock()
 			}
 
