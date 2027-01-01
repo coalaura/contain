@@ -13,7 +13,7 @@ Contain boots an Alpine VM, shares your current directory and runs a shell or co
 - **Host-managed credentials:** use selected providers from OpenCode or host environment variables without copying secrets into the VM.
 - **Concurrent sessions:** invocations targeting the same persistent image share one VM and writable system disk, with independent mounts, processes, terminals and networks. The last session triggers bounded VM shutdown.
 
-**Contents:** [Install](#installation-and-quick-start) | [CLI](#cli-usage-and-examples) | [Configuration](#configuration) | [File sharing](#workspaces-mounts-and-snapshots) | [Networking](#networking-and-port-publishing) | [Credentials](#credential-integration) | [Images](#image-management) | [Sessions and logs](#session-lifecycle-and-logging) | [Security](#security-boundaries-and-limitations) | [Build](#building-from-source)
+**Contents:** [Install](#installation-and-quick-start) | [CLI](#cli-usage-and-examples) | [Configuration](#configuration) | [File sharing](#workspaces-mounts-and-snapshots) | [Networking](#networking-and-port-publishing) | [Credentials](#credential-integration) | [Images](#image-management) | [Sessions and logs](#session-lifecycle-and-logging) | [Security](#security-boundaries-and-limitations) | [Graphical](#graphical-sessions) | [Build](#building-from-source)
 
 ## Installation and quick start
 
