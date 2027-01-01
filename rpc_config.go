@@ -41,7 +41,9 @@ func vmConfig(layout *machineLayout) ([]byte, int) {
 	serial := rpcSerial(resizePort, sockets.resize)
 
 	if layout.boot.legacyConsole {
-		root.add(rpcPort("console", 5, vmrpc.Bytes(1, vmrpc.Bytes(1, vmrpc.String(1, sockets.console)))))
+		// SerialRelay.connect is field 2, unlike SerialConfig.Config.connect.
+		relay := vmrpc.Message(vmrpc.String(1, sockets.console), vmrpc.Number(2, 1))
+		root.add(rpcPort("console", 5, vmrpc.Bytes(1, vmrpc.Bytes(1, relay))))
 	} else {
 		serial = append(serial, rpcSerial(consolePort, sockets.console)...)
 	}
@@ -83,7 +85,15 @@ func vmConfig(layout *machineLayout) ([]byte, int) {
 }
 
 func rpcSerial(index uint64, path string) []byte {
-	return vmrpc.Bytes(3, vmrpc.Message(vmrpc.Number(1, index), vmrpc.String(2, path)))
+	port := vmrpc.Message(vmrpc.Number(1, index), vmrpc.String(2, path))
+
+	// Only the boot console is preconnected. COM2 still listens for the
+	// resize and shutdown channel that Contain opens before bootstrap.
+	if index == consolePort {
+		port = append(port, vmrpc.Number(3, 1)...)
+	}
+
+	return vmrpc.Bytes(3, port)
 }
 
 func rpcHotplugPort(name string) []byte {

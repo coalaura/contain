@@ -363,7 +363,7 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		warnDiskUsage(output)
 	}()
 
-	log.Subln("Connecting to guest console...")
+	log.Subln("Connecting to OpenVMM...")
 
 	connection, err := connectVMRPC(startupCtx, sockets.rpc, processExited)
 	if err != nil {
@@ -384,16 +384,36 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		imageOwner.firstBus = firstBus
 	}
 
-	err = client.CallContext(startupCtx, "CreateVM", vmrpc.Bytes(1, configuration))
-	if err != nil {
-		return startupResult(ctx, startupCtx, fmt.Errorf("create OpenVMM VM: %w", err))
+	device := "ttyS0"
+
+	if boot.legacyConsole {
+		device = "hvc0"
 	}
+
+	connectStart := time.Now()
+
+	conn, err := openBootConsole(startupCtx, sockets.console, func() error {
+		return client.CallContext(startupCtx, "CreateVM", vmrpc.Bytes(1, configuration))
+	})
+
+	if err != nil {
+		logger.Error("console_setup_failed", "device", device, "elapsed_ms", time.Since(connectStart).Milliseconds(), "error", err)
+
+		return startupResult(ctx, startupCtx, err)
+	}
+
+	con := newConsole(conn, output)
+	defer con.Close()
+
+	logger.Info("console_connected", "device", device, "elapsed_ms", time.Since(connectStart).Milliseconds())
 
 	// Validated joins can now use the removable ports. Don't hold up ResumeVM
 	// waiting for a frontend: later joins can still hotplug during guest boot.
 	if imageOwner != nil && imageOwner.fuse == nil {
 		close(imageOwner.hotplug)
 	}
+
+	resumeStart := time.Now()
 
 	err = client.CallContext(startupCtx, "ResumeVM", nil)
 	if err != nil {
@@ -416,16 +436,9 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 		})
 	}
 
-	con, err := ConnectConsole(consoleCtx, sockets.console, output)
-	if err != nil {
-		return startupError(ctx, exited, &processErr, err)
-	}
-
-	defer con.Close()
-
 	logStartupStep(timer, "Waiting for guest login prompt...")
 
-	err = loginGuest(consoleCtx, con, config.Machine.Login, timer)
+	err = loginGuest(consoleCtx, con, config.Machine.Login, timer, logger, resumeStart)
 	if err != nil {
 		return startupError(ctx, exited, &processErr, err)
 	}

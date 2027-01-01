@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"regexp"
 	"strings"
@@ -182,11 +183,7 @@ func ConnectConsole(ctx context.Context, address string, output io.Writer) (*con
 	for {
 		conn, err := dialConsole(ctx, address)
 		if err == nil {
-			// Log before buffering so startup and read-ahead bytes are recorded exactly once.
-			return &console{
-				conn:   conn,
-				reader: bufio.NewReader(io.TeeReader(conn, output)),
-			}, nil
+			return newConsole(conn, output), nil
 		}
 
 		lastErr = err
@@ -211,7 +208,77 @@ func ConnectConsole(ctx context.Context, address string, output io.Writer) (*con
 	}
 }
 
-func loginGuest(ctx context.Context, con *console, login appconfig.Login, timer *minimal.Timer) error {
+// Measure the first byte observed by the prompt reader relative to ResumeVM.
+// Only counts and timings belong in the health log, never the console text.
+func (c *console) waitLoginPrompt(ctx context.Context, timeout time.Duration, logger *slog.Logger, resume time.Time) error {
+	var (
+		prompt   consolePrompt
+		received int64
+	)
+
+	_, _, err := c.readUntil(ctx, timeout, func(character byte) (bool, consoleSignal) {
+		received++
+
+		if received == 1 {
+			logger.Info("console_first_byte", "elapsed_ms", time.Since(resume).Milliseconds())
+		}
+
+		return prompt.push(character) && prompt.login(), signalLogin
+	})
+
+	elapsed := time.Since(resume).Milliseconds()
+
+	if err == nil {
+		logger.Info("console_login_prompt", "elapsed_ms", elapsed, "bytes", received)
+
+		return nil
+	}
+
+	if ctx.Err() != nil || !errors.Is(err, os.ErrDeadlineExceeded) {
+		return fmt.Errorf("wait for guest login prompt: %w", err)
+	}
+
+	logger.Warn("console_login_timeout", "elapsed_ms", elapsed, "bytes", received)
+
+	if received == 0 {
+		return fmt.Errorf("wait for guest login prompt: console connected but received no bytes in %s: %w", timeout, err)
+	}
+
+	return fmt.Errorf("wait for guest login prompt: received %d bytes in %s without recognizing a login prompt (check getty on the boot console): %w", received, timeout, err)
+}
+
+// OpenVMM connects during CreateVM. Accept while paused to avoid losing boot output.
+func openBootConsole(ctx context.Context, address string, createVM func() error) (consoleConn, error) {
+	listener, err := listenGuest(address)
+	if err != nil {
+		return nil, fmt.Errorf("listen for guest boot console: %w", err)
+	}
+
+	defer listener.Close()
+
+	err = createVM()
+	if err != nil {
+		return nil, fmt.Errorf("create OpenVMM VM: %w", err)
+	}
+
+	conn, err := acceptGuest(ctx, listener)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+
+		return nil, fmt.Errorf("accept guest boot console before resume: %w", err)
+	}
+
+	return conn, nil
+}
+
+func newConsole(conn consoleConn, output io.Writer) *console {
+	// Log before buffering so startup and read-ahead bytes are recorded exactly once.
+	return &console{conn: conn, reader: bufio.NewReader(io.TeeReader(conn, output))}
+}
+
+func loginGuest(ctx context.Context, con *console, login appconfig.Login, timer *minimal.Timer, logger *slog.Logger, resume time.Time) error {
 	if login.Username == "" {
 		login.Username = "root"
 	}
@@ -220,16 +287,9 @@ func loginGuest(ctx context.Context, con *console, login appconfig.Login, timer 
 		return errors.New("invalid guest username")
 	}
 
-	_, err := con.waitSignal(ctx, 90*time.Second, func(prompt *consolePrompt) consoleSignal {
-		if prompt.login() {
-			return signalLogin
-		}
-
-		return signalNone
-	})
-
+	err := con.waitLoginPrompt(ctx, 90*time.Second, logger, resume)
 	if err != nil {
-		return fmt.Errorf("wait for guest login prompt (is getty configured on the boot console?): %w", err)
+		return err
 	}
 
 	logStartupStep(timer, "Authenticating guest...")
