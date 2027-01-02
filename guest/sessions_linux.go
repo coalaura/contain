@@ -506,9 +506,14 @@ func serveSessionBroker(firstBus int) error {
 		case "gui":
 			if frame.Desktop != nil {
 				go func() {
-					if broker.desktop.ensure(*frame.Desktop) == nil {
-						broker.deliver(frame)
+					err := broker.desktop.ensure(*frame.Desktop)
+					if err != nil {
+						broker.output.WriteWait(desktopFailure(frame, fmt.Errorf("prepare desktop cache: %w", err)))
+
+						return
 					}
+
+					broker.deliver(frame)
 				}()
 			}
 		case "input", "eof", "resize", "close":
@@ -632,7 +637,7 @@ func sessionInit() (result error) {
 			return err
 		}
 
-		command.Env = append(command.Env, "DISPLAY=:0")
+		command.Env = desktopEnvironment(command.Env)
 	}
 
 	ready := sessionwire.Frame{Kind: "ready"}
@@ -673,7 +678,7 @@ func sessionInit() (result error) {
 		go forwardGuestOutput(streams.stderr, "stderr", false, output, readDone)
 	}
 
-	go streams.receive(pid, &request, inputStopped, unix.Gettid())
+	go streams.receive(pid, &request, inputStopped, unix.Gettid(), output)
 
 	var relayErr error
 

@@ -647,7 +647,12 @@ func runOpenVMM(ctx context.Context, sessionID string, output, networkOutput io.
 
 		start := guestAgentCommand + " --desktop-temporary " + strconv.FormatUint(uint64(link.endpoint.Port), 10) + " " + shellQuote(link.endpoint.Token)
 
-		_, err = con.runShellOutputTimeout(startupCtx, start+" && export DISPLAY=:0", time.Minute)
+		// Temporary VMs run the command in the boot shell.
+		environment := `export DISPLAY=:0 FONTCONFIG_FILE="${FONTCONFIG_FILE:-/run/d/fonts.conf}"` +
+			` XDG_DATA_DIRS="/run/d/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"` +
+			` XDG_CONFIG_DIRS="/run/d/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}"`
+
+		_, err = con.runShellOutputTimeout(startupCtx, start+" && "+environment, time.Minute)
 		if err != nil {
 			return startupError(ctx, exited, &processErr, err)
 		}

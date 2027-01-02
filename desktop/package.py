@@ -40,12 +40,27 @@ for name in ("Xvnc", "jwm", "xterm", "xkbcomp"):
 
 shutil.copytree("/usr/share/X11/xkb", root / "xkb")
 shutil.copytree("/etc/terminfo/x", root / "terminfo/x")
-(root / "fonts").mkdir()
+# Firefox content processes can read fonts under XDG_DATA_DIRS/fonts.
+fonts = root / "share/fonts"
+fonts.mkdir(parents=True)
 for name in ("DejaVuSans", "DejaVuSans-Bold", "DejaVuSansMono", "DejaVuSansMono-Bold"):
-    shutil.copy("/usr/share/fonts/dejavu/" + name + ".ttf", root / "fonts")
+    shutil.copy("/usr/share/fonts/dejavu/" + name + ".ttf", fonts)
 (root / "fonts.conf").write_text("""<fontconfig>
-<dir>/run/d/fonts</dir><dir>/usr/share/fonts</dir><cachedir>/run/d/cache</cachedir>
+<cachedir>/run/d/cache</cachedir>
+<include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+<dir>/run/d/share/fonts</dir>
+<dir>/usr/share/fonts</dir>
+<alias><family>system-ui</family><default><family>sans-serif</family></default></alias>
+<alias><family>sans-serif</family><default><family>DejaVu Sans</family></default></alias>
+<alias><family>monospace</family><default><family>DejaVu Sans Mono</family></default></alias>
 </fontconfig>""")
+
+# GTK reads per-user settings after these desktop defaults.
+for version, setting in (("3.0", "gtk-application-prefer-dark-theme=1"),
+                         ("4.0", "gtk-interface-color-scheme=dark")):
+    directory = root / "xdg" / ("gtk-" + version)
+    directory.mkdir(parents=True)
+    (directory / "settings.ini").write_text(f"[Settings]\n{setting}\n")
 source = Path(__file__).parent
 for name in ("jwm.xml", "alpine.svg", "terminal.svg"):
     shutil.copyfile(source / name, root / name)

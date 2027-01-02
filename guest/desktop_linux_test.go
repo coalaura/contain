@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -59,5 +60,33 @@ func TestExtractDesktop(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDesktopEnvironment(t *testing.T) {
+	t.Setenv("XDG_DATA_DIRS", "/custom/data")
+	t.Setenv("XDG_CONFIG_DIRS", "/custom/config")
+	t.Setenv("FONTCONFIG_FILE", "")
+
+	env := desktopEnvironment(nil)
+
+	expected := []string{
+		"DISPLAY=:0",
+		"FONTCONFIG_FILE=/run/d/fonts.conf",
+		"XDG_DATA_DIRS=/run/d/share:/run/initdc-runtime/desktop/share:/custom/data",
+		"XDG_CONFIG_DIRS=/run/d/xdg:/custom/config",
+	}
+
+	for _, want := range expected {
+		if !slices.Contains(env, want) {
+			t.Errorf("missing %q in %v", want, env)
+		}
+	}
+
+	t.Setenv("FONTCONFIG_FILE", "/custom/fonts.conf")
+
+	env = desktopEnvironment([]string{"FONTCONFIG_FILE=/custom/fonts.conf"})
+	if slices.Contains(env, "FONTCONFIG_FILE=/run/d/fonts.conf") {
+		t.Fatal("replaced explicit font configuration")
 	}
 }

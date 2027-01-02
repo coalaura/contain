@@ -30,7 +30,7 @@ const (
 var desktopRuntime []byte
 
 type desktopSlot struct {
-	busy atomic.Bool
+	active atomic.Pointer[desktopLink]
 }
 
 type desktopLink struct {
@@ -117,21 +117,22 @@ func (owner *imageSupervisor) openDesktop(vm, id string) error {
 // A viewer never owns the session. A disconnect drops just this stream;
 // reopening a viewer connects to the same X server and applications.
 func (slot *desktopSlot) start(service *network.Service, done <-chan struct{}) (*desktopLink, error) {
-	if !slot.busy.CompareAndSwap(false, true) {
+	ctx, cancel := context.WithCancel(context.Background())
+	link := &desktopLink{endpoint: service.ReserveStream(), ready: make(chan error, 1), cancel: cancel}
+
+	if !slot.active.CompareAndSwap(nil, link) {
+		cancel()
+
 		return nil, errors.New("desktop viewer already active")
 	}
 
-	endpoint := service.ReserveStream()
-
-	listener, err := listenGuest(service.PortPath(endpoint.Port))
+	listener, err := listenGuest(service.PortPath(link.endpoint.Port))
 	if err != nil {
-		slot.busy.Store(false)
+		slot.active.Store(nil)
+		cancel()
 
 		return nil, err
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	link := &desktopLink{endpoint: endpoint, ready: make(chan error, 1), cancel: cancel}
 
 	go func() {
 		select {
@@ -142,7 +143,7 @@ func (slot *desktopSlot) start(service *network.Service, done <-chan struct{}) (
 	}()
 
 	go func() {
-		defer slot.busy.Store(false)
+		defer slot.active.Store(nil)
 		defer cancel()
 		defer listener.Close()
 
@@ -164,6 +165,21 @@ func (slot *desktopSlot) start(service *network.Service, done <-chan struct{}) (
 	}()
 
 	return link, nil
+}
+
+// The guest can fail before opening the desktop stream. A late reply for
+// a previous viewer must never cancel a new attachment to the same session.
+func (slot *desktopSlot) failed(port uint32, detail string) {
+	link := slot.active.Load()
+	if link == nil || link.endpoint.Port != port {
+		return
+	}
+
+	select {
+	case link.ready <- errors.New(detail):
+		link.cancel()
+	default:
+	}
 }
 
 func (link *desktopLink) serve(ctx context.Context, listener *net.UnixListener) error {

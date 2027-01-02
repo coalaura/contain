@@ -736,7 +736,7 @@ func (owner *imageSupervisor) serveGuest(reader io.Reader) error {
 		}
 
 		switch frame.Kind {
-		case "ready", "output", "stderr", "error", "cleaned":
+		case "ready", "output", "stderr", "error", "cleaned", "gui-error":
 		default:
 			return fmt.Errorf("invalid shared session frame kind %q", frame.Kind)
 		}
@@ -750,6 +750,12 @@ func (owner *imageSupervisor) serveGuest(reader io.Reader) error {
 		owner.mutex.Unlock()
 
 		if client == nil {
+			continue
+		}
+
+		if frame.Kind == "gui-error" {
+			client.desktop.failed(frame.Network.Port, frame.Error)
+
 			continue
 		}
 

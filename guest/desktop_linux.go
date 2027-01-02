@@ -69,28 +69,40 @@ func temporaryDesktop(port, token string) error {
 	return err
 }
 
+// Use the broker for failures before the viewer handshake. Only the
+// stream port is needed to correlate the request, never its secret token.
+func desktopFailure(frame sessionwire.Frame, err error) sessionwire.Frame {
+	return sessionwire.Frame{
+		Kind:    "gui-error",
+		ID:      frame.ID,
+		Network: sessionwire.Network{Port: frame.Desktop.Port},
+		Error:   err.Error(),
+	}
+}
+
 // Only session init's pinned thread entered the private network namespace.
 // Dial VSOCK in the original namespace, then join the workload's network
 // before forking. Retire this thread so it cannot service another dial.
-func attachGuestDesktop(endpoint sessionwire.Network, dir string, networkThread int) {
+func attachGuestDesktop(endpoint sessionwire.Network, dir string, networkThread int) error {
 	runtime.LockOSThread()
 
 	socket, err := dialDesktop(endpoint)
 	if err != nil {
-		return
+		return err
 	}
 
 	defer socket.Close()
 
 	ns, err := unix.Open(fmt.Sprintf("/proc/self/task/%d/ns/net", networkThread), unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return
+		return err
 	}
 
 	defer unix.Close(ns)
 
-	if unix.Setns(ns, unix.CLONE_NEWNET) != nil {
-		return
+	err = unix.Setns(ns, unix.CLONE_NEWNET)
+	if err != nil {
+		return err
 	}
 
 	// PID 1 already has a Wait4 loop. The supervisor reads readiness
@@ -101,15 +113,21 @@ func attachGuestDesktop(endpoint sessionwire.Network, dir string, networkThread 
 
 	sink, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {
-		return
+		return err
 	}
 
 	defer sink.Close()
 
 	cmd.ExtraFiles = []*os.File{sink, socket}
-	if cmd.Start() == nil {
-		cmd.Process.Release()
+
+	err = cmd.Start()
+	if err != nil {
+		return err
 	}
+
+	cmd.Process.Release()
+
+	return nil
 }
 
 type desktopArchive struct {
@@ -375,6 +393,29 @@ func desktopServer(env []string, gpu bool) ([]string, []string) {
 	return server, append(args, "+extension", "GLX", "-iglx")
 }
 
+// Include the session path and the real read-only cache path. Sandboxed
+// clients can resolve font symlinks before consulting XDG_DATA_DIRS.
+func desktopEnvironment(env []string) []string {
+	data := os.Getenv("XDG_DATA_DIRS")
+	if data == "" {
+		data = "/usr/local/share:/usr/share"
+	}
+
+	config := os.Getenv("XDG_CONFIG_DIRS")
+	if config == "" {
+		config = "/etc/xdg"
+	}
+
+	if os.Getenv("FONTCONFIG_FILE") == "" {
+		env = append(env, "FONTCONFIG_FILE="+desktopRoot+"/fonts.conf")
+	}
+
+	dataDirs := "XDG_DATA_DIRS=" + desktopRoot + "/share:" + sharedDesktop + "/share:" + data
+	configDirs := "XDG_CONFIG_DIRS=" + desktopRoot + "/xdg:" + config
+
+	return append(env, "DISPLAY=:0", dataDirs, configDirs)
+}
+
 func openDisplay(dir string) (net.Conn, error) {
 	conn, err := net.DialTimeout("unix", desktopAddress, time.Second)
 	if err == nil {
@@ -383,7 +424,7 @@ func openDisplay(dir string) (net.Conn, error) {
 
 	os.Remove(desktopAddress)
 
-	env := append(os.Environ(), "DISPLAY=:0", "FONTCONFIG_FILE=/run/d/fonts.conf", "TERMINFO=/run/d/terminfo", "XDG_DATA_DIRS=/run/d/share:/usr/local/share:/usr/share", "XDG_RUNTIME_DIR=/run/user/0")
+	env := append(desktopEnvironment(os.Environ()), "TERMINFO=/run/d/terminfo", "XDG_RUNTIME_DIR=/run/user/0")
 
 	var (
 		processes []*os.Process
